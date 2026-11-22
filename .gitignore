@@ -1,0 +1,24 @@
+# Données personnelles : jamais dans le dépôt
+config.json
+library.json
+rekordbox.xml
+oauth_token.txt
+.cache.json
+.links.json
+.webview/
+
+# Python
+__pycache__/
+*.pyc
+
+# Fichiers temporaires
+*.tmp
+*.part
+
+# Planche des pistes de logo (générée : python branding/build.py --concepts)
+branding/concepts.html
+
+# Builds PyInstaller locaux (les releases sont compilées par GitHub Actions)
+build/
+dist/
+*.spec

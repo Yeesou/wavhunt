@@ -1,0 +1,111 @@
+# Builds Wavhunt for Windows, macOS and Linux, and publishes a GitHub Release.
+#
+#   git tag v0.3.0 && git push origin v0.3.0   -> build + release "v0.3.0"
+#   Actions tab -> Release -> Run workflow     -> build only (files under the run's "Artifacts")
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows
+            os: windows-latest
+          - target: macos
+            os: macos-latest   # Apple Silicon
+          - target: linux
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6.10" pillow
+
+      - name: Check the code loads
+        env:
+          WAVHUNT_DATA: ${{ runner.temp }}/wavhunt-data
+        run: python -c "import manager; print('Wavhunt', manager.__version__)"
+
+      # Windows: a single Wavhunt.exe (window via WebView2, included in Windows 10/11)
+      - name: Build (Windows)
+        if: matrix.target == 'windows'
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed --name Wavhunt
+          --icon branding/wavhunt.ico
+          --add-data "ui.html:." --add-data "branding/wavhunt.ico:branding"
+          Wavhunt.pyw
+          && move dist\Wavhunt.exe Wavhunt-windows.exe
+        shell: cmd
+
+      # macOS: Wavhunt.app in a zip (window via WebKit)
+      - name: Build (macOS)
+        if: matrix.target == 'macos'
+        run: |
+          pyinstaller --noconfirm --clean --windowed --name Wavhunt \
+            --icon branding/png/wavhunt-512.png --osx-bundle-identifier io.github.wavhunt \
+            --add-data "ui.html:." --add-data "branding/wavhunt.ico:branding" \
+            Wavhunt.pyw
+          ditto -c -k --keepParent dist/Wavhunt.app Wavhunt-macos.zip
+
+      # Linux: a single binary; the interface opens in the default browser (no GUI toolkit to bundle)
+      - name: Build (Linux)
+        if: matrix.target == 'linux'
+        run: |
+          pyinstaller --noconfirm --clean --onefile --name wavhunt \
+            --exclude-module webview \
+            --add-data "ui.html:." \
+            Wavhunt.pyw
+          tar -czf Wavhunt-linux.tar.gz -C dist wavhunt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wavhunt-${{ matrix.target }}
+          path: |
+            Wavhunt-windows.exe
+            Wavhunt-macos.zip
+            Wavhunt-linux.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            ## Download
+
+            | System | File | First launch |
+            |---|---|---|
+            | Windows 10/11 | `Wavhunt-windows.exe` | Windows may say *"Windows protected your PC"* (the app isn't signed): **More info → Run anyway**. |
+            | macOS (Apple Silicon) | `Wavhunt-macos.zip` | Unzip, move **Wavhunt** to Applications, then **right-click → Open** the first time (the app isn't signed). |
+            | Linux (x86-64) | `Wavhunt-linux.tar.gz` | Extract, run `./wavhunt` in a terminal: the interface opens in your browser. |
+
+            Your settings and library are kept between versions (see *Your data and your privacy* in the README).
