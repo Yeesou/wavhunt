@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wavhunt</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/layout.css">
+<link rel="stylesheet" href="css/views.css">
+<link rel="stylesheet" href="css/settings.css">
+<link rel="stylesheet" href="css/overlays.css">
+<script>
+/* thème mémorisé appliqué avant l'affichage (évite un flash de la couleur par défaut) */
+try { const t = JSON.parse(localStorage.getItem("hq:theme") || "null");
+  if (t) { const r = document.documentElement; r.style.setProperty("--primary", t.hex); r.style.setProperty("--primary-hi", t.hi);
+    r.style.setProperty("--p-rgb", t.rgb); r.classList.toggle("compact", t.density === "compact"); } } catch (e) {}
+</script>
+<script defer src="js/core.js"></script>
+<script defer src="js/tracks.js"></script>
+<script defer src="js/drawer.js"></script>
+<script defer src="js/sc-find.js"></script>
+<script defer src="js/files.js"></script>
+<script defer src="js/settings.js"></script>
+<script defer src="js/player.js"></script>
+<script defer src="js/app.js"></script>
+</head>
+<body>
+<!-- icônes : <svg class="i"><use href="#i-nom"/></svg> (en JS : ic("nom")) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.5"/><path d="m20.5 20.5-4.2-4.2"/></symbol>
+  <symbol id="i-sync" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+  <symbol id="i-cart" viewBox="0 0 24 24"><circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+  <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2.5a9.5 9.5 0 0 1 9.5 9.5"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M21 15V6"/><path d="M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z"/><path d="M12 12H3"/><path d="M16 6H3"/><path d="M12 18H3"/></symbol>
+  <symbol id="i-unlink" viewBox="0 0 24 24"><path d="m18.84 12.25 1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71"/><path d="M8 2v3"/><path d="M2 8h3"/><path d="M16 19v3"/><path d="M19 16h3"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></symbol>
+  <symbol id="i-usb" viewBox="0 0 24 24"><rect x="7" y="9" width="10" height="13" rx="2"/><path d="M9 9V3h6v6"/><path d="M11 5.5h.01"/><path d="M13 5.5h.01"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-zip" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
+  <symbol id="i-vol-2" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></symbol>
+  <symbol id="i-vol-1" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></symbol>
+  <symbol id="i-vol-x" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/></symbol>
+  <symbol id="i-search-x" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.5"/><path d="m20.5 20.5-4.2-4.2"/><path d="m13.5 8.5-5 5"/><path d="m8.5 8.5 5 5"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c7 0 10 7 10 7a13.2 13.2 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3 7 10 7a9.7 9.7 0 0 0 5.39-1.61"/><path d="m2 2 20 20"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-msg" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="side" id="side" aria-label="Navigation">
+    <div class="brand">
+      <!-- logo généré par branding/build.py (app-logo.html) : la couleur suit l'accent -->
+      <svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="lgg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A1A20"/><stop offset="1" stop-color="#09090B"/></linearGradient><radialGradient id="lgr" cx=".5" cy=".52" r=".42"><stop offset="0" style="stop-color:var(--primary)" stop-opacity=".16"/><stop offset="1" style="stop-color:var(--primary)" stop-opacity="0"/></radialGradient><clipPath id="lgt"><rect x="16" y="16" width="480" height="480" rx="112"/></clipPath></defs><rect x="16" y="16" width="480" height="480" rx="112" fill="url(#lgg)"/><rect x="16" y="16" width="480" height="480" rx="112" fill="url(#lgr)"/><rect x="17" y="17" width="478" height="478" rx="111" fill="none" stroke="#fff" stroke-opacity=".1" stroke-width="10"/><clipPath id="lgb"><rect x="-300" y="0" width="700" height="100"/></clipPath><g transform="translate(119.6,103) scale(3.1)" clip-path="url(#lgb)"><path d="M0,-20 L24,100 L44,0 L64,100 L88,-20" fill="none" style="stroke:var(--primary)" stroke-width="21" stroke-linejoin="miter" stroke-miterlimit="10"/></g></svg>
+      <div><div class="brand-name"><svg class="wordmark" viewBox="-4 0 538 100" role="img" aria-label="Wavhunt"><clipPath id="lgw"><rect x="-20" y="0" width="570" height="100"/></clipPath><g clip-path="url(#lgw)" fill="none" stroke-width="15" stroke-linejoin="miter" stroke-miterlimit="10"><path transform="translate(0,0)" d="M0,-20 L24,100 L44,0 L64,100 L88,-20" style="stroke:var(--primary)"/><path transform="translate(100,0)" d="M0,120 L24,0 L48,120" style="stroke:var(--primary)"/><path transform="translate(160,0)" d="M0,-20 L24,100 L48,-20" style="stroke:var(--primary)"/><path transform="translate(226,0)" d="M7.5,-20 V120 M56.5,-20 V120 M7.5,49 H56.5" style="stroke:var(--fg)"/><path transform="translate(308,0)" d="M7.5,-20 V68 A24.5,24.5 0 0 0 56.5,68 V-20" style="stroke:var(--fg)"/><path transform="translate(390,0)" d="M7.5,120 V0 L56.5,100 V-20" style="stroke:var(--fg)"/><path transform="translate(470,0)" d="M0,7.5 H60 M30,0 V120" style="stroke:var(--fg)"/></g></svg></div><div class="brand-sub" id="sub">Chargement…</div></div>
+    </div>
+    <div class="meter-card">
+      <div class="meter-num"><b id="mLocal">0</b><span>/ <span id="mTotal">0</span> en local</span><em id="mPct">0%</em></div>
+      <div class="meter" id="meter" role="img"></div>
+      <div class="legend" id="legend"></div>
+    </div>
+    <nav class="nav">
+      <div class="nav-label">Bibliothèque</div>
+      <button class="nav-item" data-nav="all"><svg class="i" aria-hidden="true"><use href="#i-disc"/></svg><span class="lbl">Tous les sons</span><span class="count" id="nAll"></span></button>
+      <button class="nav-item" data-nav="__likes"><svg class="i" aria-hidden="true"><use href="#i-heart"/></svg><span class="lbl">Likes gardés</span><span class="count" id="nKept"></span></button>
+      <button class="nav-item" data-nav="__manual" hidden title="Sons ajoutés à la main, qui ne sont dans aucune de tes playlists"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg><span class="lbl">Hors playlists</span><span class="count" id="nManual"></span></button>
+
+      <div class="nav-label">Playlists
+        <button class="btn-icon" id="plNew" title="Suivre une playlist SoundCloud" aria-label="Ajouter une playlist"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg></button>
+      </div>
+      <form class="pl-add" id="plAdd" hidden>
+        <input type="url" id="plUrl" placeholder="Lien de la playlist SoundCloud" aria-label="Lien de la playlist SoundCloud">
+        <div class="row"><button class="btn btn-primary sm" type="submit">Ajouter</button><button class="btn sm" type="button" id="plCancel">Annuler</button></div>
+      </form>
+      <div id="playlists"></div>
+
+      <div class="nav-label">À traiter</div>
+      <button class="nav-item" data-tab="likes"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg><span class="lbl">Likes à trier</span><span class="count" id="nLikes"></span></button>
+      <button class="nav-item" data-tab="buy"><svg class="i" aria-hidden="true"><use href="#i-cart"/></svg><span class="lbl">À acheter</span><span class="count" id="nBuy"></span></button>
+      <button class="nav-item" data-tab="none"><svg class="i" aria-hidden="true"><use href="#i-search-x"/></svg><span class="lbl">Introuvables</span><span class="count" id="nNone"></span></button>
+      <button class="nav-item" data-tab="inbox"><svg class="i" aria-hidden="true"><use href="#i-inbox"/></svg><span class="lbl">Inbox</span><span class="count" id="nInbox"></span></button>
+      <button class="nav-item" data-tab="orphans"><svg class="i" aria-hidden="true"><use href="#i-unlink"/></svg><span class="lbl">Fichiers non liés</span><span class="count" id="nOrph"></span></button>
+      <button class="nav-item" data-tab="log"><svg class="i" aria-hidden="true"><use href="#i-term"/></svg><span class="lbl">Journal</span></button>
+      <button class="nav-item" data-tab="settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg><span class="lbl">Paramètres</span></button>
+    </nav>
+    <div class="side-foot">
+      <button class="btn" id="btnXml" style="width:100%"><svg class="i" aria-hidden="true"><use href="#i-usb"/></svg>Export rekordbox</button>
+      <p>Génère <a href="#" id="xmlLink" title="Afficher le fichier"><code>rekordbox.xml</code></a> (playlists + artistes/titres). Importe-le dans rekordbox, puis exporte vers ta clé USB depuis rekordbox.</p>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim"></div>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="btn-icon menu" id="menuBtn" aria-label="Ouvrir la navigation"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+      <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="q" placeholder="Rechercher un son, un artiste, un label…" aria-label="Rechercher"><kbd>/</kbd></label>
+      <div class="syncline" id="syncLine" aria-live="polite"></div>
+      <label class="switch" id="optDlWrap"><input type="checkbox" id="optDl" checked><span class="track"></span><span class="lbl">DL SoundCloud</span></label>
+      <button class="btn btn-primary" id="btnSync"><svg class="i" aria-hidden="true"><use href="#i-sync"/></svg><span class="lbl">Synchroniser</span></button>
+    </header>
+    <div class="notice" id="tokenWarn" hidden></div>
+
+    <main class="content">
+      <section class="view" id="tab-tracks">
+        <div class="view-head">
+          <div><h1 id="viewTitle">Tous les sons</h1><div class="view-sub" id="viewSub"></div></div>
+          <div class="view-actions"><button class="btn" id="btnCopy" title="Copie artiste - titre + lien des sons manquants affichés"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Copier les manquants</button></div>
+        </div>
+        <div class="filterbar">
+          <div class="chips" id="statusChips" role="group" aria-label="Filtrer par statut"></div>
+          <div class="toggles">
+            <label class="chk"><input type="checkbox" id="hideIgnored"> cacher les ignorés</label>
+            <label class="chk"><input type="checkbox" id="hideRemoved"> cacher les retirés</label>
+            <label class="chk"><input type="checkbox" id="onlyNew"> nouveaux</label>
+            <span class="count-lbl" id="count"></span>
+          </div>
+        </div>
+        <table class="tbl">
+          <thead><tr>
+            <th class="c-cover"></th>
+            <th data-sort="title">Son</th>
+            <th data-sort="playlist" class="c-pl">Playlists</th>
+            <th data-sort="status">Statut</th>
+            <th data-sort="duration" class="c-dur">Durée</th>
+            <th data-sort="genre" class="c-genre">Genre</th>
+            <th data-sort="file" class="c-file">Fichier</th>
+            <th data-sort="date" class="c-date">Upload</th>
+            <th></th>
+          </tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div class="empty" id="noRows" hidden><svg class="i" aria-hidden="true"><use href="#i-search"/></svg>Aucun son ne correspond aux filtres.</div>
+      </section>
+
+      <section class="view" id="tab-likes" hidden>
+        <div class="view-head">
+          <div><h1>Likes à trier</h1>
+            <div class="view-sub">Tes likes SoundCloud hors playlists et pas encore en local. Ils restent hors de ta liste et de rekordbox (pas de cover, pas comptés comme manquants). <b>Je le veux</b> les fait passer dans ta bibliothèque avec leur lien Buy it.</div></div>
+        </div>
+        <div class="filterbar">
+          <label class="chk"><input type="checkbox" id="likesFree"> free DL seulement</label>
+          <div class="toggles"><span class="count-lbl" id="likesCount"></span></div>
+        </div>
+        <table class="tbl" id="likesTable">
+          <thead><tr>
+            <th class="c-cover"></th>
+            <th data-lsort="title">Son</th>
+            <th data-lsort="liked">Liké le</th>
+            <th data-lsort="status">Buy it</th>
+            <th data-lsort="duration" class="c-dur">Durée</th>
+            <th data-lsort="genre" class="c-genre">Genre</th>
+            <th></th>
+          </tr></thead>
+          <tbody id="likesRows"></tbody>
+        </table>
+      </section>
+
+      <section class="view" id="tab-buy" hidden>
+        <div class="view-head">
+          <div><h1>À acheter</h1>
+            <div class="view-sub">Sons dont le bouton Buy it mène à un store payant, regroupés par store pour tout prendre d'un coup. Une fois achetés et téléchargés, ils sont détectés dans tes Téléchargements.</div></div>
+          <div class="view-actions"><button class="btn" data-copy="buy"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Copier la liste</button></div>
+        </div>
+        <div class="filterbar">
+          <select class="todo-pl" aria-label="Filtrer par playlist"></select>
+          <div class="toggles"><label class="chk"><input type="checkbox" data-hide-ign> cacher les ignorés</label><span class="count-lbl" id="buyCount"></span></div>
+        </div>
+        <div id="buyList"></div>
+      </section>
+
+      <section class="view" id="tab-none" hidden>
+        <div class="view-head">
+          <div><h1>Introuvables</h1>
+            <div class="view-sub">Sons sans free DL ni lien d'achat, ou dont le Buy it ne mène qu'à du streaming. Cherche-les sur les stores, écris à l'artiste, ou ignore-les.</div></div>
+          <div class="view-actions"><button class="btn" data-copy="none"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Copier la liste</button></div>
+        </div>
+        <div class="filterbar">
+          <select class="todo-pl" aria-label="Filtrer par playlist"></select>
+          <div class="toggles"><label class="chk"><input type="checkbox" data-hide-ign> cacher les ignorés</label><span class="count-lbl" id="noneCount"></span></div>
+        </div>
+        <div id="noneList"></div>
+      </section>
+
+      <section class="view" id="tab-inbox" hidden>
+        <div class="view-head">
+          <div><h1>Inbox</h1>
+            <div class="view-sub">Fichiers audio de <b id="inboxDirs"></b> (zips compris) qui ressemblent à un son manquant. <b>Importer</b> déplace le fichier dans ton dossier de sons (ou l'extrait du zip), le renomme et le lie. Les nouveaux téléchargements apparaissent aussi en bas à droite.</div></div>
+          <div class="view-actions"><button class="btn" id="btnInbox"><svg class="i" aria-hidden="true"><use href="#i-sync"/></svg>Rescanner</button></div>
+        </div>
+        <div class="filterbar">
+          <label class="chk"><input type="checkbox" id="inboxLq"> afficher les rips / LQ</label>
+        </div>
+        <div id="inboxList"></div>
+      </section>
+
+      <section class="view" id="tab-orphans" hidden>
+        <div class="view-head">
+          <div><h1>Fichiers non liés</h1>
+            <div class="view-sub">Fichiers liés à aucun son de ta liste, dans ton dossier de sons et dans tes Téléchargements (zips compris) : sons hors playlists, autres versions, ou fichiers à retrouver sur SoundCloud.</div></div>
+        </div>
+        <div id="orphList"></div>
+      </section>
+
+      <section class="view" id="tab-settings" hidden>
+        <div class="view-head"><div><h1>Paramètres</h1><div class="view-sub">Chaque modification est enregistrée tout de suite.</div></div></div>
+        <div id="settingsBody"></div>
+      </section>
+
+      <section class="view" id="tab-log" hidden>
+        <div class="view-head"><div><h1>Journal</h1><div class="view-sub">Ce que font les synchros et les imports.</div></div></div>
+        <pre id="log">—</pre>
+      </section>
+    </main>
+  </div>
+</div>
+
+<aside class="drawer" id="drawer" hidden aria-label="Détail du son"></aside>
+<div class="tray" id="detect" aria-live="polite"></div>
+
+<footer class="deck" id="player" hidden aria-label="Lecteur">
+  <img id="plCover" alt="">
+  <div class="deck-meta"><div class="tt" id="plTitle"></div><div class="ta" id="plSub"></div></div>
+  <button class="btn-play" id="plPlay" aria-label="Lecture / pause"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>
+  <div class="deck-time"><b id="plCur">0:00</b> / <span id="plDur">0:00</span></div>
+  <div class="wave" id="wave" role="slider" tabindex="0" aria-label="Position de lecture" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><canvas id="waveCv"></canvas></div>
+  <div class="vol" id="vol" title="Volume (molette pour régler, M pour couper)">
+    <button class="btn-icon" id="volBtn" aria-label="Couper le son"><svg class="i" aria-hidden="true"><use href="#i-vol-2"/></svg></button>
+    <input type="range" id="volRange" min="0" max="100" step="1" value="80" aria-label="Volume">
+  </div>
+  <button class="btn-icon" id="plClose" aria-label="Fermer le lecteur"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+  <audio id="audio" preload="none"></audio>
+</footer>
+<div id="toast" aria-live="polite"></div>
+</body>
+</html>

@@ -1,0 +1,218 @@
+/* Wavhunt : thème et vue Paramètres */
+"use strict";
+
+/* ── thème ──────────────────────────────────────────────── */
+const ACCENTS = {
+  acid:    {name: "Acid",    hex: "#c6ff3d", hi: "#d6ff75", rgb: "198,255,61"},
+  menthe:  {name: "Menthe",  hex: "#3ee6a8", hi: "#7af0c4", rgb: "62,230,168"},
+  cyan:    {name: "Cyan",    hex: "#2fd8f5", hi: "#76e6fa", rgb: "47,216,245"},
+  glacier: {name: "Glacier", hex: "#8ab4ff", hi: "#b0cbff", rgb: "138,180,255"},
+  lavande: {name: "Lavande", hex: "#c4a7ff", hi: "#d9c7ff", rgb: "196,167,255"},
+  rose:    {name: "Rose",    hex: "#ff5fa8", hi: "#ff8cc2", rgb: "255,95,168"},
+  ambre:   {name: "Ambre",   hex: "#ffc23d", hi: "#ffd477", rgb: "255,194,61"},
+  blanc:   {name: "Blanc",   hex: "#f2f2f5", hi: "#ffffff", rgb: "242,242,245"},
+};
+function applyTheme(accent, density) {
+  const a = ACCENTS[accent] || ACCENTS.acid, r = document.documentElement;
+  r.style.setProperty("--primary", a.hex); r.style.setProperty("--primary-hi", a.hi); r.style.setProperty("--p-rgb", a.rgb);
+  r.classList.toggle("compact", density === "compact");
+  store.set("theme", {...a, density});
+  if (typeof drawWave === "function") drawWave();
+}
+
+/* ── vue Paramètres ─────────────────────────────────────── */
+let SETTINGS = null;
+const TPL_PRESETS = ["{artist} - {title}", "{title} - {artist}", "{artist} - {title} [{id}]", "{uploader} - {title}"];
+const tplExample = tpl => { try { return tpl.replace(/\{(\w+)\}/g, (_, k) => ({artist: "Restricted", title: "Crowd Operator", uploader: "Restricted", id: "1234567"})[k] ?? `{${k}}`) + ".wav"; } catch { return ""; } };
+const setRow = (title, desc, ctl) => `<div class="set-row"><div><div class="set-t">${title}</div>${desc ? `<div class="set-d">${desc}</div>` : ""}</div><div class="set-ctl">${ctl}</div></div>`;
+const pathCtl = (key, val, placeholder = "") => `<div class="path-ctl"><input type="text" data-set="${key}" value="${esc(val)}" placeholder="${esc(placeholder)}" spellcheck="false" aria-label="${key}">
+  ${SETTINGS.can_pick ? `<button class="btn sm" data-pick="${key}">${ic("folder", "sm")}Parcourir…</button>` : ""}
+  ${val ? `<button class="btn-icon" data-reveal="${esc(val)}" title="Afficher dans l'explorateur" aria-label="Afficher dans l'explorateur">${ic("ext")}</button>` : ""}</div>`;
+const sel = (key, val, opts) => `<select data-set="${key}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(val) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+const rangeCtl = (key, val, min, max) => `<div class="range-ctl"><input type="range" data-set="${key}" min="${min}" max="${max}" step="0.01" value="${val}" aria-label="${key}"><output>${Number(val).toFixed(2)}</output></div>`;
+
+async function renderSettings(refetch = true) {
+  const box = $("#settingsBody");
+  if (refetch || !SETTINGS) {
+    try { SETTINGS = await api("/api/settings"); } catch (e) { box.innerHTML = empty("info", esc(e.message)); return; }
+  }
+  const c = SETTINGS.config, pick = SETTINGS.can_pick;
+  const tokenCtl = () => {
+    const exp = SETTINGS.token_expires, env = SETTINGS.token_from_env;
+    const input = `<div class="path-ctl"><input type="password" id="tokenIn" placeholder="eyJ…" autocomplete="off" spellcheck="false" aria-label="Token SoundCloud"><button class="btn btn-primary sm" data-token-save>Enregistrer</button></div>`;
+    if (SETTINGS.token_configured && tokenExpired(exp))
+      return `<div class="set-warn">${ic("info", "sm")}<span>Ton token a expiré ${fmtWhen(exp)}. ${env ? "Mets à jour la variable SC_OAUTH_TOKEN." : "Recolle la valeur actuelle du cookie :"}</span></div>` + (env ? "" : input);
+    if (SETTINGS.token_configured)
+      return `<div class="token-ok">${ic("check")}Token enregistré${env ? " (variable SC_OAUTH_TOKEN)" : ""}${exp ? `<span class="set-note">· expire ${fmtWhen(exp)}</span>` : ""}${env ? "" : ` <button class="btn sm" data-token-del>Retirer</button>`}</div>`;
+    return input;
+  };
+  box.innerHTML = `<div class="set-wrap">
+    <section class="set-card"><h2>Dossiers</h2>
+      ${setRow("Dossier des sons", "Là où tes fichiers HQ sont rangés : les DL et les imports y arrivent, et il est scanné pour reconnaître ce que tu as déjà. Les fichiers déjà liés ne sont pas déplacés.", pathCtl("tracks_dir", c.tracks_dir))}
+      ${setRow("Dossiers surveillés", "L'Inbox regarde ces dossiers (et les zips dedans) pour trouver les sons que tu viens de télécharger. En général : ton dossier Téléchargements.",
+        (c.inbox_dirs.length ? c.inbox_dirs.map((d, i) => `<div class="inbox-dir"><code>${esc(d)}</code><button class="btn-icon" data-reveal="${esc(d)}" title="Afficher" aria-label="Afficher">${ic("folder")}</button><button class="btn-icon" data-inbox-del="${i}" title="Ne plus surveiller" aria-label="Ne plus surveiller">${ic("x")}</button></div>`).join("") : '<div class="set-note">Aucun dossier surveillé : l\'Inbox est désactivée.</div>')
+        + (pick ? `<div><button class="btn sm" data-inbox-add>${ic("plus", "sm")}Ajouter un dossier…</button></div>`
+                : `<div class="path-ctl"><input type="text" id="inboxNew" placeholder="Chemin complet d'un dossier à surveiller" spellcheck="false"><button class="btn sm" data-inbox-add>${ic("plus", "sm")}Ajouter</button></div>`))}
+      ${setRow("Dossier des covers", "Les pochettes téléchargées (500×500 par défaut).", pathCtl("covers_dir", c.covers_dir))}
+      ${setRow("Fichier rekordbox.xml", `Vide = dans le dossier des sons. Actuellement : <code>${esc(SETTINGS.xml_effective)}</code>`,
+        pathCtl("rekordbox_xml", c.rekordbox_xml, "(par défaut)") + (c.rekordbox_xml ? `<div><button class="btn sm" data-default="rekordbox_xml">Revenir à l'emplacement par défaut</button></div>` : ""))}
+      ${pick ? "" : '<div class="set-note" style="padding:0 0 14px">Astuce : dans l\'application (Wavhunt.pyw), un bouton « Parcourir… » ouvre l\'explorateur pour choisir les dossiers.</div>'}
+    </section>
+
+    <section class="set-card"><h2>SoundCloud</h2>
+      ${setRow("Tes likes", "Lien de ton profil pour suivre tes likes (onglet « Likes à trier »). Vide = pas de likes.",
+        `<input type="url" data-set="likes" value="${esc(c.likes)}" placeholder="https://soundcloud.com/ton-pseudo" spellcheck="false">`)}
+      ${setRow("Compte SoundCloud (token)", "Facultatif. Sert uniquement au téléchargement automatique des sons qui ont le bouton Download. Le token reste sur ton ordinateur.",
+        tokenCtl() + `<details class="howto"><summary>Comment le récupérer ?</summary><ol><li>Ouvre soundcloud.com dans ton navigateur, connecté à ton compte.</li><li>Appuie sur F12, onglet <b>Application</b> (Chrome/Edge) ou <b>Stockage</b> (Firefox) → <b>Cookies</b> → soundcloud.com.</li><li>Copie la valeur de <code>oauth_token</code> (elle commence par <code>eyJ</code>) et colle-la ici. Ne la partage avec personne.</li></ol><p>SoundCloud renouvelle ce token toutes les 24 h : le téléchargement automatique marche tant qu'il est valide. Une fois expiré, recolle la nouvelle valeur avant de synchroniser.</p></details>`)}
+      ${setRow("Synchroniser au démarrage", "Lance une synchro à chaque ouverture de l'application.",
+        `<label class="switch"><input type="checkbox" data-set="sync_on_start" ${c.sync_on_start ? "checked" : ""}><span class="track"></span><span>${c.sync_on_start ? "Activé" : "Désactivé"}</span></label>`)}
+    </section>
+
+    <section class="set-card"><h2>Apparence</h2>
+      ${setRow("Couleur principale", "Boutons, sélection, lecteur et forme d'onde. Les couleurs des statuts ne changent pas.",
+        `<div class="swatches">${Object.entries(ACCENTS).map(([k, a]) => `<button class="swatch" data-accent="${k}" style="--sw:${a.hex}" aria-pressed="${k === c.ui_accent}"><i></i>${a.name}</button>`).join("")}</div>`)}
+      ${setRow("Densité de la liste", "Compacte : lignes plus serrées et petites pochettes, pour voir plus de sons d'un coup.",
+        `<div class="seg-ctl">${[["comfortable", "Confortable"], ["compact", "Compacte"]].map(([v, l]) => `<button data-density="${v}" aria-pressed="${v === c.ui_density}">${l}</button>`).join("")}</div>`)}
+    </section>
+
+    <section class="set-card"><h2>Fichiers</h2>
+      ${setRow("Nom des fichiers", `Pour les sons téléchargés ou importés. Variables : <code>{artist}</code> <code>{title}</code> <code>{uploader}</code> <code>{id}</code>. Exemple : <code>${esc(tplExample(c.filename_template))}</code>`,
+        `<input type="text" data-set="filename_template" value="${esc(c.filename_template)}" spellcheck="false" style="font-family:var(--mono)"><div class="presets">${TPL_PRESETS.map(p => `<button class="chip" data-tpl="${esc(p)}" aria-pressed="${p === c.filename_template}">${esc(p)}</button>`).join("")}</div>`)}
+      ${setRow("Qualité minimum", "En dessous de ce débit, un fichier compressé (mp3, aac…) est marqué LQ et masqué par défaut dans l'Inbox.",
+        sel("lq_kbps", c.lq_kbps, [[128, "Moins de 128 kbps"], [192, "Moins de 192 kbps"], [250, "Moins de 256 kbps (recommandé)"], [320, "Tout ce qui n'est pas en 320 kbps"]]))}
+      ${setRow("Covers", "Quelles pochettes télécharger, et en quelle taille.",
+        sel("download_covers", c.download_covers, [["all", "Pour tous les sons de la liste"], ["downloaded", "Seulement pour les sons en local"]])
+        + sel("cover_size", c.cover_size, [["t500x500", "500 × 500 (léger, suffisant pour rekordbox)"], ["original", "Taille originale"]]))}
+    </section>
+
+    <section class="set-card"><h2>rekordbox</h2>
+      ${setRow("Titre, artiste et cover dans les fichiers", "rekordbox, Serato, Traktor et les CDJ lisent les infos <b>dans le fichier</b>. Beaucoup de fichiers de gates n'en ont pas (WAV sans tag, MP3 au tag vide) : titres vides, pas de pochette. Ce bouton complète titre, artiste, genre, label, lien SoundCloud et cover là où ils manquent, dans les WAV, AIFF et MP3. Le son n'est pas modifié et le reste des tags (cues Serato, BPM…) est gardé.",
+        `<div><button class="btn btn-primary sm" data-write-tags>${ic("check", "sm")}Écrire les tags</button></div>
+         <label class="switch"><input type="checkbox" data-set="write_tags" ${c.write_tags ? "checked" : ""}><span class="track"></span><span>Faire pareil pour chaque nouveau fichier (import, liaison, DL)</span></label>
+         <div class="set-note">WAV : titre, artiste et album vont aussi dans le bloc INFO, le seul que rekordbox lit pour ce format.</div>`)}
+      ${setRow("Dossier AIFF pour rekordbox <span class=\"tag\">covers des WAV</span>", `<b>Pourquoi ?</b> rekordbox et les CDJ n'affichent pas les pochettes des WAV : le format n'a pas de vraie place pour elles, rekordbox les garde seulement dans sa propre base. L'<b>AIFF</b> contient <b>exactement le même son</b> (non compressé, aucune perte : seul l'ordre des octets change) et garde titre, artiste et cover <i>dans le fichier</i>, lus partout (rekordbox, CDJ, Serato, Traktor).<br><br>
+        <b>Tes fichiers ne bougent pas.</b> Wavhunt prépare <b>à côté</b> un dossier où chaque WAV est copié en AIFF (vérifié échantillon par échantillon) et les autres formats copiés tels quels, tous avec leurs tags et leur cover. Dans rekordbox, tu importes ensuite le dossier que tu préfères. Il prend autant de place que tes sons.`,
+        `${pathCtl("aiff_dir", c.aiff_dir, SETTINGS.aiff_effective)}
+         <div><button class="btn btn-primary sm" data-build-aiff>${ic("sync", "sm")}Créer / mettre à jour le dossier AIFF</button></div>
+         <label class="switch"><input type="checkbox" data-set="aiff_enabled" ${c.aiff_enabled ? "checked" : ""}><span class="track"></span><span>Le tenir à jour tout seul (synchro, import, DL) et y faire pointer rekordbox.xml</span></label>
+         <div class="set-note">Les WAV en 32 bits flottants (illisibles sur CDJ) y sont copiés tels quels.</div>`)}
+      ${setRow("Importer dans rekordbox", "Dans rekordbox, <b>Import Folder</b> (menu Fichier → Importer), puis choisis <b>un</b> des deux dossiers : tes fichiers d'origine, ou le dossier AIFF (covers visibles pour les WAV). Titre, artiste et cover viennent des fichiers. Pour les sons déjà dans ta collection : sélectionne-les, clic droit → <i>Reload Tag</i>.",
+        `<div class="path-ctl"><code class="path-show">${esc(c.tracks_dir)}</code><button class="btn sm" data-copy-path="${esc(c.tracks_dir)}">${ic("copy", "sm")}Copier</button></div>
+         <div class="path-ctl"><code class="path-show">${esc(SETTINGS.aiff_effective)}</code><button class="btn sm" data-copy-path="${esc(SETTINGS.aiff_effective)}">${ic("copy", "sm")}Copier</button></div>`)}
+      <details class="set-sub"><summary>Optionnel : tes playlists SoundCloud avec rekordbox.xml</summary>
+        ${setRow("Fichier rekordbox.xml", "Pour retrouver tes playlists SoundCloud dans rekordbox : <b>Préférences → Avancé → Base de données → rekordbox xml → Bibliothèque importée</b>, choisis ce fichier, puis dans le nœud <i>rekordbox xml</i>, clic droit sur une playlist → <i>Importer la playlist</i>. Il est réécrit après chaque synchro, import ou liaison.",
+          `<div class="path-ctl"><code class="path-show">${esc(SETTINGS.xml_effective)}</code><button class="btn sm" data-copy-path="${esc(SETTINGS.xml_effective)}">${ic("copy", "sm")}Copier</button></div>`)}
+        ${setRow("Dossier de playlists", "Nom du dossier qui contient tes playlists SoundCloud dans rekordbox.xml.",
+          `<input type="text" data-set="rekordbox_folder" value="${esc(c.rekordbox_folder)}" maxlength="60">`)}
+      </details>
+    </section>
+
+    <details class="set-card"><summary>Reconnaissance (avancé)</summary>
+      ${setRow("Association automatique", "Ressemblance minimum pour lier tout seul un fichier à un son. Plus haut = plus prudent, plus bas = plus de liens automatiques (et d'erreurs).", rangeCtl("match_threshold", c.match_threshold, 0.6, 0.95))}
+      ${setRow("Autres versions", "Ressemblance minimum pour rattacher un fichier comme autre version d'un son déjà en local (Extended, Radio Edit…).", rangeCtl("alt_threshold", c.alt_threshold, 0.7, 0.98))}
+      <div class="set-row" style="border-top:0;padding-top:0"><div></div><div><button class="btn sm" data-default="match_threshold,alt_threshold">Valeurs par défaut</button></div></div>
+    </details>
+
+    <section class="set-card"><h2>Système</h2>
+      ${setRow("Version", "", `<span class="num">Wavhunt ${esc(SETTINGS.version)}</span>`)}
+      ${setRow("Dossier de données", "Réglages, bibliothèque et caches.", `<div class="path-ctl"><code class="path" style="flex:1">${esc(SETTINGS.data_dir)}</code><button class="btn-icon" data-reveal="${esc(SETTINGS.data_dir)}" title="Afficher" aria-label="Afficher">${ic("ext")}</button></div>`)}
+      ${setRow("Journal", "Le fichier à joindre si quelque chose ne marche pas.", `<div class="path-ctl"><code class="path" style="flex:1">${esc(SETTINGS.log_file)}</code><button class="btn-icon" data-reveal="${esc(SETTINGS.log_file)}" title="Afficher" aria-label="Afficher">${ic("ext")}</button></div>`)}
+      ${setRow("Réinitialiser l'affichage", "Remet à zéro les filtres, le tri, la vue et le volume. Tes sons et tes réglages ne changent pas.", `<div><button class="btn sm" data-reset-ui>Réinitialiser</button></div>`)}
+    </section>
+  </div>`;
+}
+
+async function buildAiff() {  // dossier AIFF « prêt pour rekordbox » : seulement ce qui a changé depuis la dernière fois
+  toast("Préparation du dossier AIFF… la première fois, compte une à deux minutes");
+  try {
+    const r = await api("/api/aiff-folder", {});
+    toast(`Dossier AIFF prêt : ${r.converted} WAV convertis en AIFF, ${r.copied} autres fichiers copiés`
+      + (r.uptodate ? `, ${r.uptodate} déjà à jour` : "") + (r.errors ? ` · ${r.errors} erreur(s), voir le Journal` : ""), !!r.errors);
+    await load();
+    if (S.tab === "settings") renderSettings(true);
+  } catch (err) { toast(err.message, true); }
+}
+async function saveSettings(patch, msg = "Enregistré") {
+  try {
+    SETTINGS = await api("/api/settings", patch);
+    if ("ui_accent" in patch || "ui_density" in patch) applyTheme(SETTINGS.config.ui_accent, SETTINGS.config.ui_density);
+    renderSettings(false);
+    if (msg) toast(msg);
+    if (Object.keys(patch).some(k => ["tracks_dir", "covers_dir", "inbox_dirs", "likes", "rekordbox_xml"].includes(k))) { INBOX = null; await load(); }
+  } catch (e) { toast(e.message, true); renderSettings(false); }
+}
+async function pickFolder(start) {
+  try { return (await api("/api/pick-folder", {start: start || ""})).path; } catch (e) { toast(e.message, true); return null; }
+}
+$("#settingsBody").addEventListener("click", async e => {
+  const el = e.target.closest("[data-pick],[data-inbox-add],[data-inbox-del],[data-accent],[data-density],[data-tpl],[data-default],[data-token-save],[data-token-del],[data-reset-ui],[data-write-tags],[data-copy-path],[data-build-aiff]");
+  if (!el || !SETTINGS) return;
+  const d = el.dataset, c = SETTINGS.config;
+  if ("copyPath" in d) {
+    try { await navigator.clipboard.writeText(d.copyPath); toast("Chemin copié : colle-le dans rekordbox"); }
+    catch { prompt("Copie ce chemin :", d.copyPath); }
+  } else if ("buildAiff" in d) {
+    el.disabled = true;
+    await buildAiff();
+    el.disabled = false;
+  } else if ("writeTags" in d) {
+    if (!confirm("Compléter les tags de tes fichiers (WAV, AIFF, MP3) : titre, artiste, genre, label et cover, seulement là où ils manquent ?\n\nLe son n'est pas modifié, les infos déjà présentes (cues Serato, BPM…) sont gardées, et un fichier qui a déjà titre, artiste et cover n'est pas touché.")) return;
+    el.disabled = true;
+    toast("Écriture des tags… ça peut prendre une minute ou deux");
+    try {
+      const r = await api("/api/tags", {});
+      toast(`Tags écrits dans ${r.ok} fichier${r.ok > 1 ? "s" : ""}` + (r.already ? ` · ${r.already} déjà complet${r.already > 1 ? "s" : ""}` : "")
+        + (r.unsupported ? ` · ${r.unsupported} flac/m4a/… non géré${r.unsupported > 1 ? "s" : ""}` : "") + (r.errors || r.odd ? ` · ${r.errors + r.odd} ignoré(s), voir le Journal` : ""));
+      if (r.needs_mutagen) toast(`${r.needs_mutagen} fichier(s) déjà tagués (MP3…) n'ont pas pu être complétés : il manque le module mutagen. Lance « python -m pip install -r requirements.txt », relance l'app et reclique.`, true);
+      await load();
+    } catch (err) { toast(err.message, true); }
+    el.disabled = false;
+  } else if ("pick" in d) {
+    const p = await pickFolder(c[d.pick] && !c[d.pick].endsWith(".xml") ? c[d.pick] : "");
+    if (p) saveSettings({[d.pick]: p});
+  } else if ("inboxAdd" in d) {
+    const p = SETTINGS.can_pick ? await pickFolder("") : $("#inboxNew")?.value.trim();
+    if (p) saveSettings({inbox_dirs: [...c.inbox_dirs, p]}, "Dossier ajouté à l'Inbox");
+  } else if ("inboxDel" in d) {
+    saveSettings({inbox_dirs: c.inbox_dirs.filter((_, i) => i !== +d.inboxDel)}, "Dossier retiré de l'Inbox");
+  } else if ("accent" in d) {
+    applyTheme(d.accent, c.ui_density);
+    saveSettings({ui_accent: d.accent}, "");
+  } else if ("density" in d) {
+    applyTheme(c.ui_accent, d.density);
+    saveSettings({ui_density: d.density}, "");
+  } else if ("tpl" in d) {
+    saveSettings({filename_template: d.tpl});
+  } else if ("default" in d) {
+    saveSettings(Object.fromEntries(d.default.split(",").map(k => [k, SETTINGS.defaults[k]])), "Valeur par défaut remise");
+  } else if ("tokenSave" in d || "tokenDel" in d) {
+    const token = "tokenSave" in d ? $("#tokenIn").value.trim() : "";
+    if ("tokenSave" in d && !token) return toast("Colle d'abord ton token", true);
+    if ("tokenDel" in d && !confirm("Retirer le token SoundCloud ? Les DL automatiques s'arrêteront.")) return;
+    el.disabled = true;
+    try {
+      const r = await api("/api/token", {token});
+      toast(r.username ? `Connecté à SoundCloud : ${r.username}${r.token_expires ? ` · le token expire ${fmtWhen(r.token_expires)}` : ""}` : "Token retiré");
+      await load(); renderSettings();
+    } catch (err) { toast(err.message, true); el.disabled = false; }
+  } else if ("resetUi" in d) {
+    if (!confirm("Remettre à zéro les filtres, le tri, la vue et le volume ?")) return;
+    ["state", "volume", "muted", "inboxLq", "noticeDismissed"].forEach(k => { try { localStorage.removeItem("hq:" + k); } catch {} });
+    location.reload();
+  }
+});
+$("#settingsBody").addEventListener("change", e => {
+  const el = e.target.closest("[data-set]");
+  if (!el) return;
+  const k = el.dataset.set;
+  const v = el.type === "checkbox" ? el.checked : el.type === "range" ? +el.value : el.value.trim();
+  saveSettings({[k]: v}, k === "likes" ? (v ? "Likes suivis : ils seront lus à la prochaine synchro" : "Likes désactivés") : "Enregistré");
+  if (k === "aiff_enabled" && v) setTimeout(buildAiff, 300);  // activé : on le remplit tout de suite
+});
+$("#settingsBody").addEventListener("input", e => {
+  if (e.target.matches("input[type=range]")) e.target.nextElementSibling.textContent = (+e.target.value).toFixed(2);
+});
+$("#settingsBody").addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.id === "tokenIn") $("[data-token-save]")?.click();
+  if (e.key === "Enter" && e.target.id === "inboxNew") $("[data-inbox-add]")?.click();
+});

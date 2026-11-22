@@ -1,0 +1,329 @@
+"""Tags dans les fichiers (titre, artiste, album, cover…), pour rekordbox, Serato ou Traktor."""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import struct
+from pathlib import Path
+
+from .core import log, within
+from .audio import wav_info
+
+
+# Les WAV / AIFF des gates n'ont souvent aucun tag : rekordbox (Explorateur, collection, clé USB), Serato ou Traktor
+# affichent alors des titres vides, même quand le rekordbox.xml est bon (rekordbox relit les tags du fichier).
+# On ajoute un tag ID3v2.3 dans un chunk « id3 » (WAV) ou « ID3 » (AIFF) à la FIN du fichier, comme Mp3tag ou Kid3 :
+# le son n'est pas réécrit, seule la taille dans l'en-tête change. Un tag ID3 existant est seulement complété
+# (complete_id3) ; pour les WAV, rekordbox lit le bloc RIFF INFO, écrit aussi (write_wav_info).
+
+
+def _id3_frame(fid: str, data: bytes) -> bytes:
+    return fid.encode() + struct.pack(">I", len(data)) + b"\x00\x00" + data
+
+
+def _id3_text(fid: str, text: str) -> bytes:
+    try:
+        return _id3_frame(fid, b"\x00" + text.encode("latin-1"))
+    except UnicodeEncodeError:  # accents hors latin-1, Ø, caractères japonais… : UTF-16 avec BOM
+        return _id3_frame(fid, b"\x01" + text.encode("utf-16"))
+
+
+def id3v23(title: str, artist: str, genre=None, label=None, url=None, cover: bytes | None = None,
+           cover_mime: str = "image/jpeg", album=None) -> bytes:
+    frames = b"".join(_id3_text(fid, str(v)) for fid, v in
+                      (("TIT2", title), ("TPE1", artist), ("TALB", album), ("TCON", genre), ("TPUB", label)) if v)
+    if url:
+        frames += _id3_frame("COMM", b"\x00eng\x00" + url.encode("latin-1", "replace"))
+    if cover:
+        frames += _id3_frame("APIC", b"\x00" + cover_mime.encode() + b"\x00\x03\x00" + cover)
+    n = len(frames)
+    return b"ID3\x03\x00\x00" + bytes([(n >> 21) & 0x7F, (n >> 14) & 0x7F, (n >> 7) & 0x7F, n & 0x7F]) + frames
+
+
+def _chunks(path: Path) -> dict | None:
+    """Structure d'un WAV (RIFF, petit-boutiste) ou AIFF (FORM, gros-boutiste) : liste des chunks."""
+    total = path.stat().st_size
+    with open(path, "rb") as f:
+        head = f.read(12)
+        if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+            kind, fmt = "wav", "<I"
+        elif head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"):
+            kind, fmt = "aiff", ">I"
+        else:
+            return None
+        declared = struct.unpack(fmt, head[4:8])[0] + 8
+        pos, ids = 12, []
+        while pos + 8 <= min(declared, total):
+            f.seek(pos)
+            h = f.read(8)
+            size = struct.unpack(fmt, h[4:])[0]
+            ids.append(h[:4])
+            pos += 8 + size + (size & 1)
+    return {"kind": kind, "fmt": fmt, "ids": ids, "end": pos, "declared": declared, "total": total}
+
+
+def write_file_tag(path: Path, tag: bytes) -> str:
+    """Ajoute le tag à un WAV/AIFF. Renvoie "ok", "already" (déjà un tag ID3), "unsupported" (autre format)
+    ou "odd" (structure inhabituelle : on ne touche pas)."""
+    info = _chunks(path)
+    if not info:
+        return "unsupported"
+    if any(i.strip().upper() in (b"ID3", b"ID32") for i in info["ids"]):
+        return "already"
+    total, fmt = info["total"], info["fmt"]
+    if info["declared"] not in (total, total + 1) or info["end"] not in (total, total + 1):
+        return "odd"
+    before = (wav_info(path) or {}).get("duration") if info["kind"] == "wav" else None
+    with open(path, "r+b") as f:
+        f.seek(4)
+        old_header = f.read(4)
+        try:
+            f.seek(total)
+            if info["end"] == total + 1:  # dernier chunk de taille impaire sans octet de bourrage
+                f.write(b"\x00")
+            f.write((b"id3 " if info["kind"] == "wav" else b"ID3 ") + struct.pack(fmt, len(tag))
+                    + tag + (b"\x00" if len(tag) & 1 else b""))
+            new_total = f.tell()
+            f.seek(4)
+            f.write(struct.pack(fmt, new_total - 8))
+            f.flush()
+            check = _chunks(path)
+            if not check or check["end"] != new_total or info["kind"] == "wav" and (wav_info(path) or {}).get("duration") != before:
+                raise OSError("vérification après écriture ratée")
+        except Exception:  # on remet le fichier exactement comme avant
+            f.truncate(total)
+            f.seek(4)
+            f.write(old_header)
+            raise
+    return "ok"
+
+
+# Pour les WAV, rekordbox (et Windows) lisent le bloc RIFF « LIST/INFO », pas le tag ID3 : sans INAM / IART, le son
+# s'affiche avec son nom de fichier. (rekordbox n'affiche pas non plus les pochettes intégrées aux WAV : pour les
+# covers, il faut de l'AIFF ou du MP3.) Les valeurs sont écrites en UTF-8, comme le font les logiciels récents.
+INFO_FIELDS = ((b"INAM", "title"), (b"IART", "artist"), (b"IPRD", "album"), (b"IGNR", "genre"), (b"ICMT", "url"))
+
+
+def _riff_layout(p: Path):
+    """Chunks d'un WAV : [(id, position, taille, type de LIST)], fin calculée, taille déclarée, taille réelle."""
+    total = p.stat().st_size
+    with open(p, "rb") as f:
+        head = f.read(12)
+        if head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+            return None
+        declared = struct.unpack("<I", head[4:8])[0] + 8
+        chunks, pos = [], 12
+        while pos + 8 <= min(declared, total):
+            f.seek(pos)
+            h = f.read(8)
+            n = struct.unpack("<I", h[4:])[0]
+            chunks.append((h[:4], pos, n, f.read(4) if h[:4] == b"LIST" else b""))
+            pos += 8 + n + (n & 1)
+    return chunks, pos, declared, total
+
+
+def _info_chunk(entries: list) -> bytes:
+    body = b"INFO" + b"".join(k + struct.pack("<I", len(v)) + v + (b"\x00" if len(v) & 1 else b"") for k, v in entries)
+    return b"LIST" + struct.pack("<I", len(body)) + body + (b"\x00" if len(body) & 1 else b"")
+
+
+def write_wav_info(p: Path, want: dict) -> str:
+    """Complète le bloc LIST/INFO d'un WAV (titre, artiste, album, genre, commentaire) sans toucher au son.
+    "ok", "already" (rien ne manque), "unsupported" ou "odd" (structure inhabituelle : on ne touche pas)."""
+    lay = _riff_layout(p)
+    if not lay:
+        return "unsupported"
+    chunks, end, declared, total = lay
+    if declared not in (total, total + 1) or end not in (total, total + 1):
+        return "odd"
+    data_i = next((i for i, c in enumerate(chunks) if c[0] == b"data"), None)
+    info_i = next((i for i, c in enumerate(chunks) if c[0] == b"LIST" and c[3] == b"INFO"), None)
+    if data_i is None:
+        return "odd"
+    existing = []
+    if info_i is not None:
+        _, off, n, _ = chunks[info_i]
+        with open(p, "rb") as f:
+            f.seek(off + 12)
+            body, q = f.read(n - 4), 0
+        while q + 8 <= len(body):
+            k, m = body[q:q + 4], struct.unpack("<I", body[q + 4:q + 8])[0]
+            existing.append((k, body[q + 8:q + 8 + m]))
+            q += 8 + m + (m & 1)
+    have = {k for k, v in existing if v.strip(b"\x00 \r\n\t")}
+    adds = [(k, str(want[key]).encode("utf-8") + b"\x00") for k, key in INFO_FIELDS if want.get(key) and k not in have]
+    if not adds:
+        return "already"
+    keys = {k for k, _ in adds}
+    new_info = _info_chunk([(k, v) for k, v in existing if k not in keys] + adds)
+    before = (wav_info(p) or {}).get("duration")
+
+    def check(path, expect_total):
+        lay2 = _riff_layout(path)
+        return (lay2 and lay2[1] in (expect_total, expect_total + 1) and (wav_info(path) or {}).get("duration") == before
+                and any(c[0] == b"LIST" and c[3] == b"INFO" for c in lay2[0]))
+
+    if info_i is None or info_i > data_i:
+        # bloc INFO absent, ou rangé après l'audio : on ne réécrit que la fin du fichier (l'audio ne bouge pas)
+        start = total if info_i is None else chunks[info_i][1]
+        with open(p, "r+b") as f:
+            f.seek(4)
+            old_header = f.read(4)
+            f.seek(start)
+            old_tail = f.read()
+            rest = b"" if info_i is None else old_tail[8 + chunks[info_i][2] + (chunks[info_i][2] & 1):]
+            pad = b"\x00" if end == total + 1 and info_i is None else b""
+            try:
+                f.seek(start)
+                f.write(pad + new_info + rest)
+                f.truncate()
+                new_total = f.tell()
+                f.seek(4)
+                f.write(struct.pack("<I", new_total - 8))
+                f.flush()
+                if not check(p, new_total):
+                    raise OSError("vérification après écriture ratée")
+            except Exception:
+                f.seek(start)
+                f.write(old_tail)
+                f.truncate()
+                f.seek(4)
+                f.write(old_header)
+                raise
+        return "ok"
+    # bloc INFO rangé avant l'audio : il faut décaler l'audio → réécriture complète sur une copie vérifiée
+    if shutil.disk_usage(p.parent).free < total + 50_000_000:
+        raise OSError("plus assez de place sur le disque pour écrire sans risque")
+    tmp = p.with_name(f".{p.name}.wavhunt.tmp")
+    try:
+        with open(p, "rb") as src, open(tmp, "wb") as dst:
+            dst.write(b"RIFF\x00\x00\x00\x00WAVE")
+            for i, (cid, off, n, _) in enumerate(chunks):
+                if i == info_i:
+                    dst.write(new_info)
+                    continue
+                src.seek(off)
+                remaining = 8 + n
+                while remaining:
+                    buf = src.read(min(remaining, 1 << 20))
+                    if not buf:
+                        break
+                    dst.write(buf)
+                    remaining -= len(buf)
+                if n & 1:
+                    dst.write(b"\x00")
+            new_total = dst.tell()
+            dst.seek(4)
+            dst.write(struct.pack("<I", new_total - 8))
+        if not check(tmp, new_total):
+            raise OSError("vérification après écriture ratée")
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return "ok"
+
+
+def complete_id3(p: Path, want: dict, cover: tuple | None) -> str:
+    """Fichier qui a déjà un tag ID3 (MP3, ou WAV/AIFF avec chunk id3) : complète titre, artiste, genre, label,
+    commentaire et cover s'ils manquent, sans toucher au reste (cues Serato, BPM…). Rien n'est modifié si titre,
+    artiste et cover sont déjà là. Écrit sur une copie vérifiée, puis remplace l'original."""
+    try:
+        import mutagen
+        from mutagen.id3 import APIC, COMM, TALB, TCON, TIT2, TPE1, TPUB
+    except ImportError:
+        raise RuntimeError("module mutagen manquant : python -m pip install -r requirements.txt")
+    f = mutagen.File(p)
+    if f is None or not hasattr(f, "add_tags"):
+        return "unsupported"
+    tags = f.tags
+    filled = lambda fid: bool(tags) and any(str(x).strip() for fr in tags.getall(fid) for x in getattr(fr, "text", []))
+    if not ((want["title"] and not filled("TIT2")) or (want["artist"] and not filled("TPE1"))
+            or (want["album"] and not filled("TALB")) or (cover and not (tags and tags.getall("APIC")))):
+        return "already"
+    before = (f.info.length, getattr(f.info, "sample_rate", None))
+    if shutil.disk_usage(p.parent).free < p.stat().st_size + 50_000_000:
+        raise OSError("plus assez de place sur le disque pour écrire sans risque")
+    tmp = p.with_name(f".{p.name}.wavhunt.tmp")
+    shutil.copy2(p, tmp)
+    try:
+        g = mutagen.File(tmp)
+        version = 4 if g.tags is not None and g.tags.version[:2] == (2, 4) else 3  # on garde v2.4 ; sinon v2.3
+        if g.tags is None:
+            g.add_tags()
+        t = g.tags
+        has = lambda fid: any(str(x).strip() for fr in t.getall(fid) for x in getattr(fr, "text", []))
+        for fid, cls, key in (("TIT2", TIT2, "title"), ("TPE1", TPE1, "artist"), ("TALB", TALB, "album"),
+                              ("TCON", TCON, "genre"), ("TPUB", TPUB, "label")):
+            if want[key] and not has(fid):
+                t.add(cls(encoding=1, text=[str(want[key])]))
+        if want["url"] and not any(c.desc == "" and any(str(x).strip() for x in c.text) for c in t.getall("COMM")):
+            t.add(COMM(encoding=1, lang="eng", desc="", text=[want["url"]]))
+        if cover and not t.getall("APIC"):
+            t.add(APIC(encoding=0, mime=cover[1], type=3, desc="", data=cover[0]))
+        g.save(v2_version=version)
+        h = mutagen.File(tmp)
+        if (abs(h.info.length - before[0]) > 0.5 or getattr(h.info, "sample_rate", None) != before[1]
+                or not h.tags or (want["title"] and not h.tags.getall("TIT2"))):
+            raise OSError("vérification après écriture ratée")
+        os.replace(tmp, p)  # échoue proprement si le fichier est ouvert ailleurs (lecture dans rekordbox…)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return "ok"
+
+
+def cover_of(t: dict) -> tuple:
+    cp = Path(t["cover_path"]) if t.get("cover_path") else None
+    if cp and cp.is_file() and cp.suffix.lower() in (".jpg", ".jpeg", ".png") and cp.stat().st_size < 2_000_000:
+        return cp.read_bytes(), "image/png" if cp.suffix.lower() == ".png" else "image/jpeg"
+    return None, "image/jpeg"
+
+
+def track_files(t: dict) -> list:
+    """[(chemin, titre)] : le fichier principal puis les autres versions (titre = nom du fichier sans l'artiste)."""
+    artist = t.get("artist") or ""
+    files = [(t["local_path"], t.get("title"))] if t.get("local_path") else []
+    for a in t.get("alt_paths") or []:
+        stem = Path(a).stem
+        files.append((a, re.sub(rf"^{re.escape(artist)}\s*-\s*", "", stem, flags=re.I) if artist else stem))
+    return files
+
+
+def tag_file(p: Path, t: dict, title, cover, mime) -> str:
+    """Complète les tags d'un fichier : "ok", "already", "unsupported" ou "odd". Lève une exception en cas d'erreur."""
+    ext = p.suffix.lower()
+    if ext not in (".wav", ".aif", ".aiff", ".mp3"):
+        return "unsupported"  # flac, m4a… : pas encore géré
+    artist = t.get("artist") or ""
+    # album = titre (usage des singles) : sinon les lecteurs rangent tout dans un même « album inconnu »
+    # et n'affichent qu'une seule pochette pour tous les sons
+    want = {"title": title or p.stem, "artist": artist, "album": title or p.stem, "genre": t.get("genre"),
+            "label": t.get("label"), "url": t.get("url")}
+    # WAV : bloc INFO d'abord (c'est lui que lisent rekordbox et Windows), puis le tag ID3 (Serato, Traktor…)
+    r_info = write_wav_info(p, want) if ext == ".wav" else "already"
+    r = "already"
+    if ext != ".mp3":  # WAV/AIFF sans aucun tag ID3 : ajout rapide à la fin du fichier
+        r = write_file_tag(p, id3v23(want["title"], artist, want["genre"], want["label"], want["url"],
+                                     cover, mime, album=want["album"]))
+    if r == "already":  # tag existant : on complète ce qui manque
+        r = complete_id3(p, want, (cover, mime) if cover else None)
+    return "ok" if "ok" in (r, r_info) else r
+
+
+def tag_track_files(t: dict, cfg: dict) -> dict:
+    """Complète les tags du fichier principal et des autres versions d'un son (seulement dans le dossier de sons)."""
+    out = {"ok": 0, "already": 0, "unsupported": 0, "odd": 0, "errors": 0}
+    cover, mime = cover_of(t)
+    for s_path, title in track_files(t):
+        p = Path(s_path)
+        if not p.is_file() or not within(p, [cfg["tracks_dir"]]):
+            continue
+        try:
+            out[tag_file(p, t, title, cover, mime)] += 1
+        except Exception as e:
+            if "mutagen" in str(e):  # module pas installé : un seul message clair au lieu d'une erreur par fichier
+                out["needs_mutagen"] = out.get("needs_mutagen", 0) + 1
+                continue
+            out["errors"] += 1
+            log(f"  ✗ tags {p.name} : {e}")
+    return out

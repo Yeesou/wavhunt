@@ -1,0 +1,82 @@
+/* Wavhunt : couleurs, typo et contrôles de base (boutons, champs, interrupteurs, statuts) */
+
+/* ── tokens ─────────────────────────────────────────────── */
+:root{
+  --bg:#09090b; --side:#0d0d10; --card:#131317; --card-2:#19191f; --hover:#1e1e25;
+  --border:#212128; --border-2:#2d2d36;
+  --fg:#ececf1; --muted:#9494a3; --faint:#62626f;
+  --primary:#c6ff3d; --primary-hi:#d6ff75; --primary-fg:#0a0a0b; --p-rgb:198,255,61; --ring:rgba(var(--p-rgb),.65);
+  --c-local:#c6ff3d; --c-sc:#a78bfa; --c-gate:#ffa53d; --c-buy:#60a5fa; --c-none:#5a5a66; --c-like:#ff7aa8; --danger:#ff5c6c;
+  --r-sm:6px; --r:8px; --r-lg:12px;
+  --mono:"Cascadia Mono","JetBrains Mono",Consolas,ui-monospace,monospace;
+  --sans:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
+  --side-w:256px; --top-h:58px; --deck-h:0px;
+  color-scheme:dark;
+}
+body.playing{--deck-h:78px}
+
+/* ── base ───────────────────────────────────────────────── */
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+a:hover{color:var(--primary)}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i.sm{width:13px;height:13px}
+.i.fill{fill:currentColor}
+.faint{color:var(--faint)} .muted{color:var(--muted)} .bad{color:var(--danger)}
+::selection{background:rgba(var(--p-rgb),.3)}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:#26262e;border-radius:10px;border:2px solid var(--bg)}
+::-webkit-scrollbar-track{background:transparent}
+
+/* ── controls ───────────────────────────────────────────── */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:34px;padding:0 13px;border-radius:var(--r);border:1px solid var(--border-2);background:var(--card-2);font-size:13px;font-weight:600;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}
+.btn:hover:not(:disabled){background:var(--hover);border-color:#3c3c47;color:var(--fg)}
+.btn-primary{background:var(--primary);border-color:var(--primary);color:var(--primary-fg)}
+.btn-primary:hover:not(:disabled){background:var(--primary-hi);border-color:var(--primary-hi);color:var(--primary-fg)}
+.btn-ghost{background:transparent;border-color:transparent;color:var(--muted)}
+.btn.sm{height:28px;padding:0 10px;font-size:12.5px;gap:6px}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.busy .i{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.btn-icon{display:inline-grid;place-items:center;width:30px;height:30px;padding:0;border-radius:var(--r);border:1px solid transparent;background:transparent;color:var(--muted);transition:background .12s,color .12s}
+.btn-icon:hover{background:var(--hover);color:var(--fg)}
+.btn-icon.boxed{border-color:var(--border-2);background:var(--card-2)}
+.btn-icon.on{color:var(--primary)}
+input,select,textarea{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--border-2);border-radius:var(--r);padding:7px 10px}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px rgba(var(--p-rgb),.12)}
+select{max-width:100%}
+textarea{width:100%;resize:vertical;min-height:72px}
+kbd{font:11px var(--mono);color:var(--faint);border:1px solid var(--border-2);border-bottom-width:2px;border-radius:5px;padding:1px 6px}
+.chk{display:inline-flex;align-items:center;gap:8px;color:var(--muted);font-size:12.5px;cursor:pointer;user-select:none;white-space:nowrap}
+.chk input{appearance:none;width:15px;height:15px;margin:0;padding:0;border:1px solid #44444f;border-radius:4px;background:var(--card);display:grid;place-items:center;cursor:pointer}
+.chk input:checked{background:var(--primary);border-color:var(--primary)}
+.chk input:checked::after{content:"";width:8px;height:4px;border:2px solid var(--primary-fg);border-top:0;border-right:0;transform:rotate(-45deg) translate(1px,-1px)}
+.chk:hover{color:var(--fg)}
+.switch{display:inline-flex;align-items:center;gap:9px;font-size:12.5px;color:var(--muted);cursor:pointer;user-select:none;white-space:nowrap}
+.switch input{position:absolute;opacity:0;pointer-events:none}
+.switch .track{width:30px;height:17px;border-radius:99px;background:#2a2a33;position:relative;transition:background .15s}
+.switch .track::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#8a8a96;transition:transform .15s,background .15s}
+.switch input:checked+.track{background:rgba(var(--p-rgb),.22)}
+.switch input:checked+.track::after{transform:translateX(13px);background:var(--primary)}
+.switch input:focus-visible+.track{outline:2px solid var(--ring);outline-offset:2px}
+
+/* ── status (LED) ───────────────────────────────────────── */
+.led{width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor;flex:none}
+.st{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;white-space:nowrap}
+.s-local{color:var(--c-local)} .s-sc{color:var(--c-sc)} .s-gate{color:var(--c-gate)} .s-buy{color:var(--c-buy)} .s-none{color:#a2a2ae}
+.s-none .led{background:var(--c-none);box-shadow:none}
+.b-local{background:var(--c-local)} .b-sc_download{background:var(--c-sc)} .b-free_gate{background:var(--c-gate)} .b-buy{background:var(--c-buy)} .b-none{background:var(--c-none)}
+.tag{display:inline-flex;align-items:center;gap:4px;font:600 10.5px/1 var(--mono);border:1px solid var(--border-2);color:var(--muted);border-radius:4px;padding:3px 5px;white-space:nowrap;vertical-align:1px}
+.tag.like{color:var(--c-like);border-color:rgba(255,122,168,.35)}
+.tag.new{color:var(--primary-fg);background:var(--primary);border-color:var(--primary)}
+.tag.zip{color:var(--c-sc);border-color:rgba(167,139,250,.35)}
+.q{font:12px var(--mono);color:var(--muted);white-space:nowrap}
+.q b{font-weight:600;color:var(--fg)}
+.q-hq b{color:var(--c-local)}
+.q-lq,.q-lq b{color:var(--danger)}
+
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

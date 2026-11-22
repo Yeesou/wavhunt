@@ -1,0 +1,232 @@
+/* Wavhunt : fichiers : Inbox, fichiers non liés et ignorés, champ « Correspond à », nouveaux téléchargements */
+"use strict";
+
+/* ── vue Inbox ──────────────────────────────────────────── */
+async function renderInbox(rescan = false) {
+  const box = $("#inboxList");
+  if (!INBOX || rescan) {
+    box.innerHTML = empty("inbox", "Analyse de tes Téléchargements…");
+    try { INBOX = await api("/api/inbox"); } catch (e) { box.innerHTML = empty("info", esc(e.message)); return; }
+  }
+  $("#inboxDirs").textContent = INBOX.dirs.join(" · ");
+  const lqOk = f => $("#inboxLq").checked || !f.file?.lq;
+  const matched = INBOX.files.filter(f => f.suggestions.length && lqOk(f));
+  $("#nInbox").textContent = matched.length || "";
+  $("#nInbox").classList.toggle("hot", matched.length > 0);
+  const files = matched;  // les fichiers sans correspondance sont dans « Fichiers non liés »
+  updateOrphBadge();
+  const hiddenLq = INBOX.files.filter(f => f.suggestions.length && f.file?.lq).length;
+  const nOther = unmatchedDownloads().length;
+  const toOrphans = nOther ? `<p class="muted inbox-more">${nOther} autre${nOther > 1 ? "s" : ""} fichier${nOther > 1 ? "s" : ""} ne ressemble${nOther > 1 ? "nt" : ""} à aucun son de ta liste : <a href="#" data-tab="orphans">voir dans Fichiers non liés</a> (tu peux les chercher sur SoundCloud).</p>` : "";
+  if (!files.length) { box.innerHTML = empty("check", `Rien à importer pour l'instant.${!$("#inboxLq").checked && hiddenLq ? ` <span class="faint">(${hiddenLq} rip(s) / LQ masqué(s))</span>` : ""}`) + toOrphans; return; }
+  box.innerHTML = fileTable(files) + toOrphans;
+}
+/* tableau de fichiers à importer (Inbox, et Téléchargements dans « Fichiers non liés ») */
+function fileTable(files, withSc = false) {
+  return `<table class="tbl"><thead><tr><th>Fichier</th><th>Qualité</th><th class="c-dur">Taille</th><th>Correspond à</th><th></th></tr></thead><tbody>${files.map(f => `
+    <tr data-file="${esc(f.path)}" data-member="${esc(f.member || "")}">
+      <td><div class="tt">${esc(f.name)}</div><div class="ta">${f.zip ? `<span class="tag zip">zip</span> ${esc(f.dir)}` : esc(f.dir)} · ${fmtDate(f.mtime * 1000)}</div></td>
+      <td>${fileBadge(f.file)}</td>
+      <td class="num c-dur">${fmtSize(f.size)}</td>
+      <td>${tpickHtml(f)}
+        ${f.duplicate_of && BYID.get(f.duplicate_of.id) ? `<div class="act">déjà en local : <a href="#" data-open="${f.duplicate_of.id}">${esc(BYID.get(f.duplicate_of.id).title)}</a></div>` : ""}</td>
+      <td class="row-act">${f.zip ? "" : `<button class="btn-icon" data-prev="${esc(f.path)}" aria-label="Écouter">${ic("play")}</button>`}<button class="btn-icon" data-reveal="${esc(f.path)}" aria-label="Afficher dans l'explorateur" title="Afficher dans l'explorateur">${ic("folder")}</button>${withSc ? `<button class="btn sm" data-sc-dl="${esc(tpKey(f))}" title="Chercher ce son sur SoundCloud ou coller son lien, puis l'importer">${ic("search", "sm")}SoundCloud…</button>` : ""}<button class="btn btn-primary sm" data-import-row data-lq="${f.file?.lq ? 1 : ""}">Importer</button>${withSc ? ignBtn(f) : ""}</td>
+    </tr>`).join("")}</tbody></table>`;
+}
+/* fichiers ignorés : on ne veut pas les lier (samples, doublons…) ; ils restent récupérables dans la section repliée */
+const isIgn = f => (LIB.ignored_files || []).includes(tpKey(f));
+const ignBtn = f => `<button class="btn-icon ign-x" data-ign-file="${esc(tpKey(f))}" title="Ignorer ce fichier (il passe dans « Fichiers ignorés », en bas)" aria-label="Ignorer ce fichier">${ic("x")}</button>`;
+const unmatchedDownloads = () => INBOX ? INBOX.files.filter(f => !f.suggestions.length && !isIgn(f)) : [];
+const visibleOrphans = () => LIB.orphans.map((f, i) => [f, i]).filter(([f]) => !isIgn(f));
+function updateOrphBadge() {
+  const folder = visibleOrphans().length, n = folder + unmatchedDownloads().length;
+  $("#nOrph").textContent = n || "";
+  $("#nOrph").classList.toggle("hot", folder > 0);  // les Téléchargements (samples…) ne « clignotent » pas
+}
+let IGN_OPEN = false;
+function ignoredHtml() {
+  const items = [...LIB.orphans.filter(isIgn).map(f => [f, "dossier de sons"]),
+                 ...(INBOX ? INBOX.files.filter(isIgn) : []).map(f => [f, f.zip ? `zip · ${f.dir}` : f.dir])];
+  if (!items.length) return "";
+  return `<details class="ign-sec" ${IGN_OPEN ? "open" : ""}><summary>Fichiers ignorés<b>${items.length}</b></summary>
+    <p class="muted orph-d">Tu ne veux pas les lier à un son. Les fichiers ne sont pas touchés ; « Ne plus ignorer » les remet dans la liste.</p>
+    ${items.map(([f, where]) => `<div class="list-row"><div class="grow"><div>${esc(f.name)}</div><div class="sub">${esc(where)}</div></div>
+      <div class="end">${f.member ? "" : `<button class="btn-icon" data-prev="${esc(f.path)}" aria-label="Écouter">${ic("play", "sm")}</button>`}<button class="btn sm" data-unign-file="${esc(tpKey(f))}">Ne plus ignorer</button></div></div>`).join("")}
+  </details>`;
+}
+document.addEventListener("toggle", e => { if (e.target.classList?.contains("ign-sec")) IGN_OPEN = e.target.open; }, true);
+
+/* ── vue Fichiers non liés ──────────────────────────────── */
+async function renderOrphans(loadDownloads = false) {
+  const box = $("#orphList");
+  if (!INBOX && loadDownloads) {  // les Téléchargements sont analysés à l'ouverture de la vue
+    box.innerHTML = orphanFolderHtml() + `<div class="orph-h">Dans tes Téléchargements</div>` + empty("inbox", "Analyse de tes Téléchargements…");
+    try { INBOX = await api("/api/inbox"); } catch (e) { box.innerHTML = orphanFolderHtml() + empty("info", esc(e.message)); return; }
+    if (S.tab === "inbox") renderInbox();
+  }
+  const dl = unmatchedDownloads();
+  updateOrphBadge();
+  box.innerHTML = orphanFolderHtml()
+    + `<div class="orph-h">Dans tes Téléchargements<b>${dl.length}</b><small>${INBOX ? esc(INBOX.dirs.join(" · ")) : ""}</small></div>`
+    + (!INBOX ? empty("inbox", "Analyse de tes Téléchargements…")
+       : dl.length ? `<p class="muted orph-d">Ils ne ressemblent à aucun son de ta liste. Choisis le bon son dans <i>Correspond à</i>, ou <b>SoundCloud…</b> pour le chercher (ou coller son lien) : il est ajouté à ta liste et le fichier importé. La croix ${ic("x", "sm")} les ignore.</p>` + fileTable(dl, true)
+       : empty("check", "Rien d'autre dans tes Téléchargements."))
+    + ignoredHtml();
+}
+function orphanFolderHtml() {
+  const list = visibleOrphans();
+  const head = `<div class="orph-h">Dans ton dossier de sons<b>${list.length}</b></div>`;
+  if (!list.length) return head + `<p class="muted orph-d">Tous les fichiers de ton dossier de sons sont liés à un son${LIB.orphans.length ? " (ou ignorés)" : ""}.</p>`;
+  return head + `<table class="tbl"><thead><tr><th>Fichier</th><th>Qualité</th><th class="c-dur">Durée</th><th>Ressemble à</th><th></th></tr></thead><tbody>${list.map(([f, i]) => {
+    const s = f.suggestion, t = s && BYID.get(s.id);
+    let sug = '<span class="faint">aucun son de ta liste : trouve-le sur SoundCloud →</span>';
+    if (t) sug = t.status === "local"
+      ? `autre version de <a href="#" data-open="${t.id}">${esc(t.title)}</a> ? <button class="btn sm" data-alt-link="${esc(f.path)}" data-id="${t.id}">Lier comme version</button>`
+      : `<a href="#" data-open="${t.id}">${esc(t.artist)} - ${esc(t.title)}</a> <span class="faint">(${s.score.toFixed(2)})</span> <button class="btn btn-primary sm" data-link="${esc(f.path)}" data-id="${t.id}">Lier</button>`;
+    return `<tr><td><div class="tt">${esc(f.name)}</div></td><td>${fileBadge(f.file)}</td><td class="num c-dur">${fmtDur(f.duration)}</td><td>${sug}</td>
+      <td class="row-act"><button class="btn-icon" data-prev="${esc(f.path)}" aria-label="Écouter">${ic("play")}</button><button class="btn-icon" data-reveal="${esc(f.path)}" aria-label="Afficher dans l'explorateur">${ic("folder")}</button><button class="btn sm" data-sc-orph="${i}" title="Chercher ce son sur SoundCloud ou coller son lien, puis l'ajouter à ta liste">${ic("search", "sm")}SoundCloud…</button>${ignBtn(f)}</td></tr>`;
+  }).join("")}</tbody></table>`;
+}
+
+/* ── « Correspond à » (Inbox) : champ de recherche parmi les sons manquants ──
+   Vide ou inchangé : les suggestions. Sinon, chaque mot tapé doit se trouver dans le titre, l'artiste,
+   l'uploader, le label… (comme la recherche principale). Le choix est gardé si la liste se redessine. */
+const PICKED = new Map();
+const tpLabel = t => `${t.artist} - ${t.title}`;
+const tpKey = f => f.path + "|" + (f.member || "");
+function tpickHtml(f) {
+  const sug = f.suggestions.filter(s => BYID.get(s.id));
+  const t = BYID.get(PICKED.get(tpKey(f))) || (sug[0] && BYID.get(sug[0].id));
+  const v = t ? esc(tpLabel(t)) : "";
+  return `<div class="tp"><input class="tp-in" data-tpick data-key="${esc(tpKey(f))}" data-id="${t ? t.id : ""}" data-sug="${sug.map(s => `${s.id}:${s.score.toFixed(2)}`).join(",")}"
+    value="${v}" title="${v}" placeholder="Chercher le son : artiste, titre, remix…" autocomplete="off" spellcheck="false"
+    role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="tpList" aria-label="Son correspondant">${ic("search", "sm")}</div>`;
+}
+const tpList = Object.assign(document.createElement("div"), {id: "tpList", className: "tp-list", hidden: true});
+tpList.setAttribute("role", "listbox");
+document.body.appendChild(tpList);
+const TP = {input: null, items: [], active: 0};
+
+function tpRender() {
+  const input = TP.input;
+  if (!input || !document.contains(input)) return tpClose();
+  const sel = BYID.get(+input.dataset.id), q = input.value.trim();
+  const sug = new Map((input.dataset.sug || "").split(",").filter(Boolean).map(x => x.split(":")).map(([id, s]) => [+id, +s]));
+  const order = [...sug.keys()];
+  const pool = LIB.tracks.filter(t => t.status !== "local" && !t.removed);
+  const browsing = !q;  // rien de tapé : le son choisi et les suggestions
+  const list = (browsing ? [...new Set([sel?.id, ...order])].map(id => BYID.get(id)).filter(Boolean) : pool.filter(t => matchQ(t, q)))
+    .sort((a, b) => ((sug.has(a.id) ? order.indexOf(a.id) : 99) - (sug.has(b.id) ? order.indexOf(b.id) : 99))
+      || (a.triage - b.triage) || norm(tpLabel(a)).localeCompare(norm(tpLabel(b))));
+  TP.items = list.slice(0, 50);
+  TP.active = Math.min(TP.active, Math.max(TP.items.length - 1, 0));
+  const note = s => `<div class="tp-h">${s}</div>`;
+  tpList.innerHTML = (browsing && TP.items.length ? note(order.length ? "Suggestions" : "Son choisi") :!browsing && list.length ? note(`${list.length} son${list.length > 1 ? "s" : ""} manquant${list.length > 1 ? "s" : ""}`) : "")
+    + TP.items.map((t, i) => `<div class="tp-o${i === TP.active ? " on" : ""}${sel && t.id === sel.id ? " cur" : ""}" role="option" id="tp-o${i}" data-i="${i}" aria-selected="${i === TP.active}">
+        <div class="tp-t">${esc(t.title)}</div>
+        <div class="tp-m">${esc(t.artist)}${t.uploader && !norm(t.artist).includes(norm(t.uploader)) ? ` · ${esc(t.uploader)}` : ""}${t.triage ? ' · <span class="lk">like à trier</span>' : t.liked_at && !t.playlists.length ? " · like" : ""}${sug.has(t.id) ? ` · <b>${sug.get(t.id).toFixed(2)}</b>` : ""}</div></div>`).join("")
+    + (list.length > TP.items.length ? note(`… et ${list.length - TP.items.length} autres : ajoute un mot pour affiner`) : "")
+    + (browsing ? note(`Tape un mot du titre, de l'artiste ou du remix pour chercher parmi les ${pool.length} sons manquants.`)
+       : !list.length ? note("Aucun son manquant de ta liste ne correspond.") : "")
+    + `<div class="tp-sc" role="option" id="tp-sc">${ic("search", "sm")}<span>Pas dans ta liste ? <b>Chercher ${q ? `« ${esc(q)} » ` : ""}sur SoundCloud</b> ou coller son lien</span></div>`;
+  input.setAttribute("aria-expanded", "true");
+  input.setAttribute("aria-activedescendant", TP.items.length ? `tp-o${TP.active}` : "");
+  tpList.hidden = false;
+  tpPlace();
+}
+function tpPlace() {
+  if (!TP.input) return;
+  const r = TP.input.getBoundingClientRect(), w = Math.min(Math.max(r.width, 360), innerWidth - 16);
+  const bottomLimit = innerHeight - (document.body.classList.contains("playing") ? 86 : 8);
+  const below = bottomLimit - r.bottom, above = r.top - 70;
+  const up = below < 220 && above > below;
+  Object.assign(tpList.style, {left: Math.max(8, Math.min(r.left, innerWidth - w - 8)) + "px", width: w + "px",
+    maxHeight: Math.max(140, Math.min(360, (up ? above : below) - 8)) + "px",
+    top: up ? "" : r.bottom + 4 + "px", bottom: up ? innerHeight - r.top + 4 + "px" : ""});
+}
+function tpPick(i) {
+  const t = TP.items[i], input = TP.input;
+  if (!t || !input) return;
+  input.dataset.id = t.id;
+  PICKED.set(input.dataset.key, t.id);
+  tpClose();
+}
+function tpClose() {
+  const input = TP.input;
+  tpList.hidden = true; TP.input = null;
+  if (!input) return;
+  const t = BYID.get(+input.dataset.id);
+  input.value = input.title = t ? tpLabel(t) : "";  // texte tapé sans choix : on revient au son choisi
+  input.setAttribute("aria-expanded", "false");
+}
+function tpOpen(input) {  // le champ se vide : on tape directement ; Échap ou un clic ailleurs remet le choix
+  if (TP.input && TP.input !== input) tpClose();
+  TP.input = input; TP.active = 0; input.value = ""; tpRender();
+}
+document.addEventListener("focusin", e => { if (e.target.matches?.("[data-tpick]")) tpOpen(e.target); });
+document.addEventListener("pointerdown", e => {  // champ déjà actif mais liste fermée (après un choix)
+  if (e.target.matches?.("[data-tpick]") && e.target === document.activeElement && !TP.input) tpOpen(e.target);
+});
+document.addEventListener("focusout", e => { if (e.target === TP.input) tpClose(); });
+document.addEventListener("input", e => { if (e.target === TP.input) { TP.active = 0; tpRender(); } });
+document.addEventListener("keydown", e => {
+  if (!TP.input && e.target.matches?.("[data-tpick]")
+      && (e.key === "ArrowDown" || e.key === "Backspace" || (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey))) {
+    tpOpen(e.target);  // le caractère tapé s'inscrit ensuite dans le champ vide
+    if (e.key === "ArrowDown" || e.key === "Backspace") e.preventDefault();
+    return;
+  }
+  if (!TP.input || e.target !== TP.input) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    if (!TP.items.length) return;
+    TP.active = (TP.active + (e.key === "ArrowDown" ? 1 : -1) + TP.items.length) % TP.items.length;
+    tpRender(); $(".tp-o.on", tpList)?.scrollIntoView({block: "nearest"});
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    if (TP.items.length) tpPick(TP.active);
+    else $(".tp-sc", tpList)?.dispatchEvent(new MouseEvent("mousedown", {bubbles: true, cancelable: true}));  // rien dans ta liste : SoundCloud
+  }
+  else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); const i = TP.input; tpClose(); i.blur(); }
+}, true);
+tpList.addEventListener("mousedown", e => {  // garde le focus dans le champ
+  e.preventDefault();
+  if (e.target.closest(".tp-sc") && TP.input) {  // le son n'est pas dans ta liste : recherche sur SoundCloud
+    const input = TP.input, q = input.value.trim();
+    const f = INBOX?.files.find(x => tpKey(x) === input.dataset.key);
+    tpClose(); input.blur();
+    if (f) openScFind(f, "import", q || undefined);
+    return;
+  }
+  const o = e.target.closest(".tp-o");
+  if (o) tpPick(+o.dataset.i);
+});
+addEventListener("scroll", e => { if (TP.input && e.target !== tpList) tpPlace(); }, true);
+addEventListener("resize", () => tpPlace());
+
+/* ── détection des nouveaux téléchargements ─────────────── */
+const DETECTED = new Map();
+let SINCE = null;
+const itemKey = f => f.path + "::" + (f.member || "");
+async function checkNew() {
+  if (SINCE == null || document.hidden) return;
+  try {
+    const r = await api("/api/inbox?since=" + SINCE);
+    SINCE = r.now;
+    let added = 0;
+    for (const f of r.files) if (!DETECTED.has(itemKey(f))) { DETECTED.set(itemKey(f), f); added++; }
+    if (added) { INBOX = null; renderDetect(); if (S.tab === "inbox") renderInbox(); }
+  } catch {}
+}
+function renderDetect() {
+  $("#detect").innerHTML = [...DETECTED.entries()].map(([k, f]) => {
+    const t = BYID.get(f.suggestions[0]?.id);
+    if (!t) return "";
+    return `<div class="det" role="status">
+      <div class="det-h">${ic("download", "sm")}Nouveau téléchargement</div>
+      <div class="det-name">${esc(f.name)} ${f.zip ? `<span class="tag zip">zip · ${esc(f.dir)}</span>` : ""}</div>
+      <div class="det-to">→ ${esc(t.artist)} - ${esc(t.title)} ${t.triage ? '<span class="tag like">like</span>' : ""}</div>
+      <div class="det-row">${fileBadge(f.file)}<button class="btn sm" data-det-skip="${esc(k)}">Ignorer</button><button class="btn btn-primary sm" data-det-import="${esc(k)}" data-lq="${f.file?.lq ? 1 : ""}">${ic("check", "sm")}Importer</button></div>
+    </div>`;
+  }).join("");
+}

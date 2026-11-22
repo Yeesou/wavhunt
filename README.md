@@ -33,8 +33,10 @@ which ones are nowhere to be found quickly turns into a spreadsheet nightmare. W
 - **Catches downloads as they land.** While the app is open it watches your Downloads folder, including the `.zip`
   files that gates hand out. One click moves the file into your folder, renames it `Artist - Title.wav` and links it.
 - **Flags low quality.** Stream rips and low-bitrate MP3s are marked *LQ*.
-- **Exports to rekordbox.** It writes a `rekordbox.xml` with one playlist per SoundCloud playlist and clean
-  artist/title/genre/label tags, which is handy for WAVs that have no tags at all.
+- **Gets your files ready for rekordbox.** It fills in title, artist, genre, label and artwork inside the files
+  (WAVs from gates usually have none), so *Import Folder* just works, and can keep an AIFF copy of your library
+  so WAVs show their artwork too, without touching your originals. Optionally, a `rekordbox.xml` brings your
+  SoundCloud playlists along.
 - **Handles files that aren't on your playlists.** Search SoundCloud or paste a track link: the track joins your
   library tagged *hors playlists* (off-playlist) and keeps syncing. Add it to a playlist later and the tag goes away.
 - And more: a player with waveform, covers, notes, *to buy* and *nowhere to be found* lists, duplicate detection,
@@ -103,19 +105,48 @@ Bandcamp and Beatport pages are not visited (they block bots): for those, Wavhun
 **Likes.** Your likes are synced too, but a liked track only enters your list if you already have the file or click
 *Je le veux* (I want it) in *Likes à trier*. The rest stays out of your counts and out of rekordbox.
 
-**Inbox.** *Inbox* lists the audio files in your watched folders (zips included) that look like a missing track. If a
-name means nothing (`YOSHI TOMSKU EDIT M1.wav`), tick *fichiers sans correspondance* and search in the
-*Correspond à* column, or search SoundCloud from there.
+**Inbox.** *Inbox* lists the audio files in your watched folders (zips included) that look like a missing track.
+Files that don't look like anything in your list (`YOSHI TOMSKU EDIT M1.wav`) go to *Fichiers non liés* (unlinked
+files), section *Dans tes Téléchargements*: pick the right track in the *Correspond à* column, or click
+**SoundCloud…** to search for it (or paste its link); it joins your list and the file is imported. Samples, stems or
+anything you don't want to link: click the **×** to ignore it. Ignored files go to a folded *Fichiers ignorés* section
+at the bottom of the page (nothing is deleted), where *Ne plus ignorer* brings them back.
 
 <p align="center"><img src="docs/screenshots/soundcloud-search.png" alt="Finding a local file's track on SoundCloud" width="900"></p>
 
 ## Importing into rekordbox
 
-`rekordbox.xml` contains the tracks you have, grouped in a **SoundCloud** folder with one playlist per SoundCloud
+DJ software and CDJs read title, artist and artwork **from the file itself**. Many files from gates don't have any
+(WAVs with no tag at all, MP3s whose tag only holds encoder info), so they show up untitled and without artwork.
+
+1. **Write the tags.** In *Paramètres* → *rekordbox*, click **Écrire les tags** (write tags). Wavhunt fills in title,
+   artist, genre, label, SoundCloud link and cover wherever they are missing, in WAV, AIFF and MP3 files. The audio is
+   never touched, existing tag data (Serato cues, BPM…) is kept, files that already have a title, an artist and a cover
+   are left alone, and every change is written to a verified copy first. New files (imports, links, downloads) get
+   the same treatment automatically; there's a switch to turn that off.
+   For WAV files, rekordbox (and Windows) read the RIFF *INFO* block, not ID3, so Wavhunt fills in title, artist and
+   album there too.
+2. **Optional, for WAV covers: an AIFF folder next to yours.** rekordbox and CDJs don't show artwork for WAV files:
+   the format has no proper place for it, so rekordbox only keeps it in its own database. AIFF holds **exactly the
+   same uncompressed audio** (no quality loss at all, only the byte order changes) and keeps title, artist and artwork
+   inside the file, where rekordbox, CDJs, Serato and Traktor all read them.
+   **Your files are never changed.** In *Paramètres* → *rekordbox*, **Créer / mettre à jour le dossier AIFF** builds a
+   folder next to your music folder (`<your folder> AIFF` by default, or any folder you pick) where every 16/24-bit WAV
+   is copied as AIFF (checked sample by sample) and every other file is copied as is, all with tags and artwork. Run it
+   again to add what's new, or turn on the switch to keep it up to date automatically (sync, imports, downloads); with
+   the switch on, `rekordbox.xml` points to that folder too. It takes as much disk space as your music.
+3. **Import a folder.** In rekordbox, *File* → *Import* → **Import Folder**, and pick **one** of the two: your music
+   folder (original files) or the AIFF folder (artwork for WAVs). Titles, artists and artwork come straight from the
+   files.
+4. **Tracks already in your collection:** select them → right-click → *Reload Tag*.
+
+### Optional: your SoundCloud playlists with rekordbox.xml
+
+Wavhunt also writes a `rekordbox.xml` with your tracks grouped in a **SoundCloud** folder, one playlist per SoundCloud
 playlist, plus *likes* and *hors playlists*. It is rewritten after every sync, import or link.
 
-1. rekordbox → *Preferences* → *Advanced* → *Database* → *rekordbox xml* → *Imported Library*: pick
-   `rekordbox.xml` (the *Export rekordbox* link at the bottom of the sidebar shows where it is).
+1. rekordbox → *Preferences* → *Advanced* → *Database* → *rekordbox xml* → *Imported Library*: pick `rekordbox.xml`
+   (its path is in *Paramètres* → *rekordbox*, with a *Copier* button).
 2. *Preferences* → *View* → *Layout*: tick *rekordbox xml* so it shows up in the tree.
 3. In the tree: *rekordbox xml* → *Playlists* → *SoundCloud*, right-click a playlist → *Import Playlist*.
 
@@ -180,6 +211,8 @@ Everything is editable in *Paramètres*, and stored in `config.json`:
 | `lq_kbps` | `250` | bitrate under which a file is flagged LQ |
 | `rekordbox_folder` | `SoundCloud` | name of the playlist folder in `rekordbox.xml` |
 | `sync_on_start` | `false` | sync when the app opens |
+| `aiff_enabled`, `aiff_dir` | `false`, `""` | keep an AIFF copy of your library up to date for rekordbox (empty folder = `<music folder> AIFF`) |
+| `write_tags` | `true` | fill in title/artist/cover in new WAV/AIFF/MP3 files (import, link, download) |
 | `ui_accent`, `ui_density` | `acid`, `comfortable` | accent colour and list density |
 
 ## Troubleshooting
@@ -191,6 +224,39 @@ Everything is editable in *Paramètres*, and stored in `config.json`:
 - **Something else.** Open an issue with what you did, what you expected, and the end of `app.log`. Never paste your
   token.
 
+## Code layout
+
+```
+manager.py        command-line entry point (python manager.py …)
+Wavhunt.pyw       double-click launcher (no console window)
+wavhunt/          the Python side, one module per job; each one only imports the ones above it:
+  core.py           app folders, settings, log, library file, SoundCloud token, paths
+  matching.py       title clean-up, matching files to tracks
+  audio.py          file format and quality, waveform, WAV → AIFF
+  soundcloud.py     SoundCloud API client
+  links.py          "Buy it" links (gates, stores)
+  library.py        a track's entry and status
+  tags.py           tags inside the files (title, artist, cover)
+  rekordbox.py      AIFF folder, rekordbox.xml
+  sync.py           SoundCloud sync
+  inbox.py          downloaded files waiting to be sorted
+  api.py            what the interface does to the library
+  adopt.py          tracks added by hand (not in your playlists)
+  settings.py       settings and token
+  server.py         local web server (interface, API, audio)
+  desktop.py        app window (pywebview)
+  cli.py            command line
+ui/index.html     the page structure and the icon set
+ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
+                  settings.css · overlays.css (track sheet, player, dialogs, notifications)
+ui/js/            core.js (helpers, state, API calls) · tracks.js · drawer.js · sc-find.js · files.js
+                  settings.js · player.js · app.js (navigation, events, start-up)
+branding/         logo sources and exports
+```
+
+There is no build step for the interface: `index.html` loads the scripts in order as plain `<script defer>` files that
+share one global scope, and `app.js` starts the app. A change shows up the next time the page loads.
+
 ## Building a release
 
 `.github/workflows/release.yml` builds the three versions with PyInstaller on GitHub's machines and publishes them:
@@ -200,7 +266,7 @@ git tag v0.3.1
 git push origin v0.3.1
 ```
 
-Keep `__version__` in `manager.py` in step with the tag. To try a build without publishing anything:
+Keep `__version__` in `wavhunt/__init__.py` in step with the tag. To try a build without publishing anything:
 *Actions* tab → *Release* → *Run workflow*; the files show up under the run's *Artifacts*.
 
 ## The logo
@@ -217,4 +283,7 @@ things. Respect the artists: get your files the way they offer them.
 
 ## License
 
-[MIT](LICENSE)
+Wavhunt is released under the [MIT](LICENSE) license. It relies on
+[requests](https://github.com/psf/requests) (Apache-2.0), [pywebview](https://github.com/r0x0r/pywebview) (BSD-3-Clause)
+and [mutagen](https://github.com/quodlibet/mutagen) (GPL-2.0-or-later, used to edit tags). The ready-to-run builds
+bundle these libraries; their source code is available at the links above.

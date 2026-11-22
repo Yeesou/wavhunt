@@ -1,0 +1,70 @@
+"""Fiche d'un son dans la bibliothèque : construite depuis SoundCloud, avec son statut."""
+from __future__ import annotations
+
+from .core import now_iso
+from .matching import split_artist_title
+from .soundcloud import artwork
+from .links import classify
+
+
+def build_entry(raw: dict, old: dict | None, cfg: dict, link_info=None) -> dict:
+    old = old or {}
+    keep = {k: old.get(k) for k in ("local_path", "match", "file", "cover_path")}
+    user_fields = {"notes": old.get("notes", ""), "ignored": old.get("ignored", False),
+                   "wanted": old.get("wanted", False), "alt_paths": old.get("alt_paths") or [],
+                   "alt_rejected": old.get("alt_rejected") or [], "liked_at": None,
+                   "first_seen": old.get("first_seen") or now_iso(),
+                   "manual": old.get("manual", False), "manual_at": old.get("manual_at")}
+    if "title" not in raw:  # son privé / supprimé : on garde ce qu'on savait
+        e = dict(old) if old else {"id": raw["id"], "url": None, "name": f"(indisponible) #{raw['id']}",
+                                   "artist": "", "title": f"(indisponible) #{raw['id']}", "acquire": "none"}
+        e.update(keep, **user_fields, playlists=[], removed=False, sc_unavailable=True)
+        return e
+    user = raw.get("user") or {}
+    name = raw.get("title") or ""
+    artist, title = split_artist_title(name, raw)
+    acq = classify(raw, link_info)
+    return {
+        "id": raw["id"],
+        "url": raw.get("permalink_url"),
+        "name": name,
+        "artist": artist,
+        "title": title,
+        "uploader": user.get("username"),
+        "uploader_url": user.get("permalink_url"),
+        "playlists": [],
+        "duration": round((raw.get("full_duration") or raw.get("duration") or 0) / 1000, 1),
+        "genre": (raw.get("genre") or "").strip() or None,
+        "tags": raw.get("tag_list") or "",
+        "label": raw.get("label_name") or None,
+        "release_date": raw.get("release_date") or raw.get("display_date"),
+        "created_at": raw.get("created_at"),
+        "plays": raw.get("playback_count"),
+        "likes": raw.get("likes_count"),
+        "policy": raw.get("policy"),
+        "artwork_url": artwork(raw.get("artwork_url") or user.get("avatar_url"), cfg["cover_size"]),
+        **acq,
+        "purchase_url": raw.get("purchase_url") or None,
+        "purchase_title": (raw.get("purchase_title") or "").strip() or None,
+        **keep,
+        **user_fields,
+        "removed": False,
+        "sc_unavailable": False,
+    }
+
+
+def status_of(t: dict) -> str:
+    return "local" if t.get("local_path") else (t.get("acquire") or "none")
+
+
+def in_scope(t: dict) -> bool:
+    """Ce qui fait partie de ta liste : sons des playlists, sons déjà en local, likes marqués « je le veux »,
+    sons ajoutés à la main (et les anciens sons retirés). Les autres likes restent « à trier » : pas de cover,
+    pas dans rekordbox."""
+    return bool(t.get("playlists") or t.get("local_path") or t.get("wanted") or t.get("manual") or t.get("removed"))
+
+
+def derive(t: dict) -> dict:
+    t["status"] = status_of(t)
+    t["triage"] = not in_scope(t)
+    return t

@@ -1,0 +1,249 @@
+/* Wavhunt : barre latérale, filtres, vue Sons, À acheter / Introuvables, Likes à trier */
+"use strict";
+
+/* ── filtres / tri ──────────────────────────────────────── */
+function pass(t) {
+  if (t.triage) return false;
+  if (S.hideIgnored && t.ignored) return false;
+  if (S.hideRemoved && t.removed) return false;
+  if (S.onlyNew && !isNew(t)) return false;
+  if (S.playlist === LIKES ? !t.liked_at : S.playlist === MANUAL ? !offPl(t) : S.playlist && !t.playlists.includes(S.playlist)) return false;
+  return matchQ(t, S.q);
+}
+const visible = () => LIB.tracks.filter(t => pass(t) && (!S.statuses.length || S.statuses.includes(t.status)));
+const SORTS = {
+  title: t => norm(t.title), status: t => ORDER.indexOf(t.status), duration: t => t.duration || 0,
+  genre: t => norm(t.genre || "~"), date: t => t.created_at || "",
+  file: t => t.file ? (t.file.lossless ? 10000 : 0) + (t.file.kbps || 0) : -1,
+  playlist: t => { const i = LIB.playlists.findIndex(p => t.playlists.includes(p.slug)); return i < 0 ? 99 : i; },
+};
+const LSORTS = {title: t => norm(t.title), liked: t => t.liked_at || "", status: t => ORDER.indexOf(t.status), duration: t => t.duration || 0, genre: t => norm(t.genre || "~")};
+function sortBy(list, fns, s) {
+  const f = fns[s.key] || Object.values(fns)[0];
+  return list.slice().sort((a, b) => { const x = f(a), y = f(b); return ((x < y) ? -1 : (x > y) ? 1 : 0) * s.dir || norm(a.title).localeCompare(norm(b.title)); });
+}
+function markSort(sel, attr, s) {
+  $$(sel).forEach(th => {
+    const on = th.dataset[attr] === s.key;
+    th.classList.toggle("sorted", on);
+    th.setAttribute("aria-sort", on ? (s.dir > 0 ? "ascending" : "descending") : "none");
+    th.textContent = th.textContent.replace(/ [▲▼]$/, "") + (on ? (s.dir > 0 ? " ▲" : " ▼") : "");
+  });
+}
+
+/* ── sidebar ────────────────────────────────────────────── */
+function renderSide() {
+  const live = LIB.tracks.filter(t => !t.removed && !t.triage && !(S.hideIgnored && t.ignored));
+  const total = live.length, local = live.filter(t => t.status === "local").length;
+  const counts = ORDER.map(k => live.filter(t => t.status === k).length);
+  $("#mLocal").textContent = local;
+  $("#mTotal").textContent = total;
+  $("#mPct").textContent = (total ? Math.round(local * 100 / total) : 0) + "%";
+  const SEG = 48;
+  let segs = counts.map(c => total ? c * SEG / total : 0), whole = segs.map(Math.floor);
+  segs.map((v, i) => [v - whole[i], i]).sort((a, b) => b[0] - a[0]).slice(0, SEG - whole.reduce((a, b) => a + b, 0)).forEach(([, i]) => whole[i]++);
+  $("#meter").innerHTML = total ? ORDER.flatMap((k, i) => Array(whole[i]).fill(`<i class="seg b-${k}"></i>`)).join("") : '<i class="seg"></i>'.repeat(SEG);
+  $("#meter").setAttribute("aria-label", ORDER.map((k, i) => `${STATUS[k].label} : ${counts[i]}`).join(", "));
+  $("#legend").innerHTML = ORDER.map((k, i) => counts[i] ? `<span title="${STATUS[k].label}"><i class="dot b-${k}"></i>${counts[i]}</span>` : "").join("");
+  const ls = LIB.last_sync;
+  $("#sub").textContent = ls ? `Synchro ${new Date(ls.at).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"})}` : "Jamais synchronisé";
+  $("#nAll").textContent = LIB.tracks.filter(t => !t.triage && !t.removed).length;
+  const kept = LIB.tracks.filter(t => t.liked_at && !t.triage && !t.removed);
+  $("#nKept").textContent = `${kept.filter(t => t.status === "local").length}/${kept.length}`;
+  $("[data-nav='__likes']").hidden = !LIB.likes;
+  const off = LIB.tracks.filter(t => offPl(t) && !(S.hideIgnored && t.ignored));
+  $("[data-nav='__manual']").hidden = !off.length;
+  $("#nManual").textContent = `${off.filter(t => t.status === "local").length}/${off.length}`;
+  if (!off.length && S.playlist === MANUAL) { S.playlist = null; persist(); }
+  $("#nLikes").textContent = LIB.tracks.filter(t => t.triage).length || "";
+  $("#xmlLink").dataset.reveal = LIB.xml_path;
+  $("#xmlLink").title = LIB.xml_path;
+  const todoN = st => LIB.tracks.filter(t => t.status === st && !t.triage && !t.removed && !t.ignored).length || "";
+  $("#nBuy").textContent = todoN("buy");
+  $("#nNone").textContent = todoN("none");
+  const opts = `<option value="">Toutes les playlists</option>` + LIB.playlists.map(p => `<option value="${esc(p.slug)}">${esc(p.title)}</option>`).join("")
+    + (LIB.likes ? `<option value="${LIKES}">♥ Likes gardés</option>` : "")
+    + (off.length ? `<option value="${MANUAL}">Hors playlists</option>` : "");
+  $$(".todo-pl").forEach(s => { s.innerHTML = opts; s.value = S.todoPl || ""; });
+  $$("[data-hide-ign]").forEach(c => c.checked = S.hideIgnored);
+  updateOrphBadge();
+  $("#playlists").innerHTML = LIB.playlists.map(p => {
+    const ts = p.track_ids.map(id => BYID.get(id)).filter(t => t && !(S.hideIgnored && t.ignored));
+    const loc = ts.filter(t => t.status === "local").length;
+    return `<div class="nav-item pl-item" role="button" tabindex="0" data-nav="${esc(p.slug)}" title="${esc(p.title)}">
+      ${ic("list")}<span class="lbl">${esc(p.title)}</span><span class="count">${loc}/${ts.length}</span>
+      <span class="bar"><i style="width:${ts.length ? loc * 100 / ts.length : 0}%"></i></span>
+      <button class="btn-icon pl-x" data-pl-remove="${esc(p.source || p.url)}" data-slug="${esc(p.slug)}" data-title="${esc(p.title)}" aria-label="Ne plus suivre ${esc(p.title)}" title="Ne plus suivre">${ic("x", "sm")}</button></div>`;
+  }).join("");
+  markNav();
+}
+function markNav() {
+  $$("[data-nav]").forEach(b => b.classList.toggle("active", S.tab === "tracks" && (b.dataset.nav === "all" ? !S.playlist : S.playlist === b.dataset.nav)));
+  $$(".nav-item[data-tab]").forEach(b => b.classList.toggle("active", S.tab === b.dataset.tab));
+}
+const tokenExpired = exp => !!exp && exp * 1000 < Date.now();
+function fmtWhen(ts) {
+  const d = new Date(ts * 1000), t = d.toLocaleTimeString("fr-FR", {hour: "2-digit", minute: "2-digit"});
+  return (d.toDateString() === new Date().toDateString() ? "aujourd'hui" : "le " + d.toLocaleDateString("fr-FR", {day: "2-digit", month: "2-digit"})) + " à " + t;
+}
+function renderNotice() {
+  const n = LIB.tracks.filter(t => t.status === "sc_download" && !t.triage && !t.ignored && !t.removed).length;
+  const w = $("#tokenWarn"), expired = LIB.token_configured && tokenExpired(LIB.token_expires);
+  const ok = LIB.token_configured && !expired;
+  w.hidden = ok || !n || store.get("noticeDismissed", -1) === (expired ? -n : n);
+  w.innerHTML = `${ic("info")}<div>${n} son(s) ont le bouton Download SoundCloud. Clique-le sur SoundCloud : le fichier sera détecté ici. ${expired
+      ? `Ton token SoundCloud a expiré ${fmtWhen(LIB.token_expires)} : recolle-le dans <a href="#" id="noticeGo">Paramètres</a> pour le téléchargement automatique.`
+      : `Pour le téléchargement automatique, ajoute ton token dans <a href="#" id="noticeGo">Paramètres</a>.`}</div>
+    <button class="btn-icon" id="noticeX" aria-label="Masquer">${ic("x", "sm")}</button>`;
+  $("#noticeX").onclick = () => { store.set("noticeDismissed", expired ? -n : n); w.hidden = true; };
+  $("#noticeGo").onclick = e => { e.preventDefault(); go("settings"); };
+  $("#optDlWrap").title = ok ? "Télécharge les sons qui ont le bouton Download SoundCloud"
+    : expired ? "Token SoundCloud expiré (Paramètres)" : "Aucun token SoundCloud configuré";
+}
+
+/* ── vue Sons ───────────────────────────────────────────── */
+function renderTracksHead() {
+  const pl = LIB.playlists.find(p => p.slug === S.playlist);
+  $("#viewTitle").textContent = S.playlist === LIKES ? "Likes gardés" : S.playlist === MANUAL ? "Hors playlists" : pl ? pl.title : "Tous les sons";
+  if (pl) {
+    const ts = pl.track_ids.map(id => BYID.get(id)).filter(Boolean);
+    $("#viewSub").innerHTML = `${ts.filter(t => t.status === "local").length} / ${ts.length} en local · <a ${ext(pl.url)}>Ouvrir sur SoundCloud</a>`;
+  } else {
+    $("#viewSub").textContent = S.playlist === LIKES ? "Tes likes qui sont dans une playlist, en local, ou marqués « Je le veux »."
+      : S.playlist === MANUAL ? "Sons ajoutés à la main depuis un fichier local. Ajoute-les à une de tes playlists sur SoundCloud : ils quittent cette liste à la synchro suivante."
+      : "Tes playlists SoundCloud, les likes que tu gardes et les sons ajoutés à la main.";
+  }
+  const pool = LIB.tracks.filter(pass);
+  $("#statusChips").innerHTML = ORDER.map(k => `<button class="chip" data-status="${k}" aria-pressed="${S.statuses.includes(k)}"><i class="dot b-${k}"></i>${STATUS[k].label}<b>${pool.filter(t => t.status === k).length}</b></button>`).join("")
+    + (S.statuses.length ? `<button class="chip" data-status="">${ic("x", "sm")}Tout</button>` : "");
+}
+function renderRows() {
+  const list = sortBy(visible(), SORTS, S.sort);
+  markSort(".tbl th[data-sort]", "sort", S.sort);
+  $("#count").textContent = `${list.length} son${list.length > 1 ? "s" : ""}`;
+  $("#noRows").hidden = list.length > 0;
+  const fresh = !LIB.playlists.length && !LIB.tracks.some(t => !t.triage);
+  $("#noRows").innerHTML = fresh
+    ? `${ic("list")}<b>Aucune playlist suivie pour l'instant.</b><span class="muted">Clique sur <b>+</b> à côté de « Playlists » dans la barre de gauche et colle le lien d'une de tes playlists SoundCloud.</span>`
+    : `${ic("search")}Aucun son ne correspond aux filtres.`;
+  $("#rows").innerHTML = list.map(t => `
+    <tr class="click ${t.ignored ? "ign" : ""} ${OPEN === t.id ? "sel" : ""} ${PLAYING?.id === t.id ? "playing" : ""}" data-id="${t.id}" tabindex="0">
+      <td class="c-cover"><div class="cover-wrap"><img class="cover" loading="lazy" src="${esc(thumb(t))}" alt="">${t.local_path ? `<button class="cover-play" data-play="${t.id}" aria-label="Écouter ${esc(t.title)}">${ic(PLAYING?.id === t.id && !audio.paused ? "pause" : "play")}</button>` : ""}</div></td>
+      <td><div class="tt">${esc(t.title)}${isNew(t) ? ' <span class="tag new">NEW</span>' : ""}</div><div class="ta">${esc(t.artist)}</div></td>
+      <td class="c-pl">${plChips(t)}</td>
+      <td>${stPill(t)}${actionLink(t)}</td>
+      <td class="num c-dur">${fmtDur(t.duration)}</td>
+      <td class="c-genre ta">${esc(t.genre || "")}</td>
+      <td class="c-file">${fileBadge(t.file)}</td>
+      <td class="num c-date">${fmtDate(t.created_at)}</td>
+      <td class="row-act"><a class="btn-icon" ${ext(t.url)} aria-label="Ouvrir sur SoundCloud" title="Ouvrir sur SoundCloud">${ic("ext")}</a></td>
+    </tr>`).join("");
+}
+function plChips(t) {
+  return t.playlists.map(p => `<span class="plt">${esc(plTitle(p))}</span>`).join("")
+    + (offPl(t) ? '<span class="plt off" title="Ajouté à la main : dans aucune de tes playlists. Le tag disparaît dès que le son est dans une de tes playlists.">hors playlists</span>' : "")
+    + (t.liked_at ? `<span class="plt like">♥ like</span>` : "")
+    + (!t.playlists.length && !t.liked_at && !t.manual ? '<span class="faint">retiré</span>' : "")
+    + (t.alt_paths?.length ? `<span class="plt" title="autres versions en local">+${t.alt_paths.length} version${t.alt_paths.length > 1 ? "s" : ""}</span>` : "");
+}
+
+/* ── vues À acheter / Introuvables ─────────────────────── */
+const inTodoPl = t => !S.todoPl || (S.todoPl === LIKES ? !!t.liked_at : S.todoPl === MANUAL ? offPl(t) : t.playlists.includes(S.todoPl));
+const todoList = status => LIB.tracks.filter(t => t.status === status && !t.triage && !t.removed
+  && !(S.hideIgnored && t.ignored) && inTodoPl(t) && matchQ(t, S.q));
+const byArtist = (a, b) => norm(a.artist + a.title).localeCompare(norm(b.artist + b.title));
+const STORE_RANK = ["Beatport", "Bandcamp", "Traxsource", "Juno"];
+function storeOf(t) {
+  const svc = (t.stores || []).find(s => s.url === t.acquire_url);
+  if (!svc) return {name: host(t.acquire_url) || "lien", other: true, key: "Autres liens", rank: 80};
+  const lossy = svc.kind === "store_lossy";
+  return {name: svc.name, lossy, key: lossy ? `${svc.name} · mp3/aac seulement` : svc.name,
+          rank: lossy ? 90 : (STORE_RANK.indexOf(svc.name) + 1 || 50)};
+}
+function groups(list, keyFn, rankFn) {
+  const m = new Map();
+  for (const t of list) { const k = keyFn(t); if (!m.has(k)) m.set(k, []); m.get(k).push(t); }
+  return [...m].sort(([a, x], [b, y]) => rankFn(a, x) - rankFn(b, y) || y.length - x.length || a.localeCompare(b));
+}
+function todoRow(t, cell) {
+  return `<tr class="click ${t.ignored ? "ign" : ""} ${OPEN === t.id ? "sel" : ""}" data-id="${t.id}" tabindex="0">
+    <td class="c-cover"><img class="cover" loading="lazy" src="${esc(thumb(t))}" alt=""></td>
+    <td><div class="tt">${esc(t.title)}</div><div class="ta">${esc(t.artist)}</div></td>
+    <td class="c-pl">${plChips(t)}</td>
+    <td class="num c-dur">${fmtDur(t.duration)}</td>
+    <td>${cell}</td>
+    <td class="row-act"><a class="btn-icon" ${ext(t.url)} aria-label="Écouter sur SoundCloud" title="Écouter sur SoundCloud">${ic("ext")}</a><button class="btn-icon" data-ignore="${t.id}" aria-label="${t.ignored ? "Ne plus ignorer" : "Ignorer"}" title="${t.ignored ? "Ne plus ignorer" : "Ignorer (je n'en veux plus / je l'ai ailleurs)"}">${ic(t.ignored ? "eye" : "eye-off")}</button></td>
+  </tr>`;
+}
+const todoTable = (head, body) => `<table class="tbl"><thead><tr><th class="c-cover"></th><th>Son</th><th class="c-pl">Playlists</th><th class="c-dur">Durée</th><th>${head}</th><th></th></tr></thead>${body}</table>`;
+const grpRow = (label, n, note = "") => `<tr class="grp"><td colspan="6">${esc(label)}<b>${n}</b>${note ? `<small>${note}</small>` : ""}</td></tr>`;
+function searchLinks(t) {
+  const q = encodeURIComponent(`${t.artist} ${t.title}`);
+  return `<div class="srch"><a ${ext("https://www.beatport.com/search?q=" + q)}>Beatport</a><a ${ext("https://bandcamp.com/search?q=" + q)}>Bandcamp</a><a ${ext("https://www.google.com/search?q=" + q + "+free+download")}>Google</a>${t.uploader_url ? `<a class="contact" ${ext(t.uploader_url)} title="Profil SoundCloud de ${esc(t.uploader)} : demande-lui le fichier">${ic("msg", "sm")}${esc(t.uploader)}</a>` : ""}</div>`;
+}
+function renderBuy() {
+  const list = todoList("buy");
+  const g = groups(list, t => storeOf(t).key, (k, ts) => storeOf(ts[0]).rank);
+  $("#buyCount").textContent = `${list.length} son${list.length > 1 ? "s" : ""}`;
+  $("#buyList").innerHTML = list.length ? todoTable("Lien", g.map(([k, ts]) => `<tbody>${grpRow(k, ts.length, k === "Autres liens" ? "boutiques de label ou liens multi-plateformes sans store reconnu" : "")}${ts.sort(byArtist).map(t => {
+      const s = storeOf(t);
+      return todoRow(t, `<a class="btn sm" ${ext(t.acquire_url)}>${s.other ? `${ic("ext", "sm")}${esc(s.name)}` : `${ic("cart", "sm")}Acheter`}</a>${t.acquire_note ? `<div class="act">${esc(t.acquire_note)}</div>` : ""}`);
+    }).join("")}</tbody>`).join(""))
+    : empty("check", "Rien à acheter" + (S.todoPl ? " dans cette playlist." : "."));
+}
+function renderNone() {
+  const list = todoList("none");
+  const g = groups(list, t => t.acquire_note ? "Buy it → streaming seulement" : "Aucun lien", k => k === "Aucun lien" ? 1 : 0);
+  $("#noneCount").textContent = `${list.length} son${list.length > 1 ? "s" : ""}`;
+  $("#noneList").innerHTML = list.length ? todoTable("Chercher / demander", g.map(([k, ts]) => `<tbody>${grpRow(k, ts.length, k === "Aucun lien" ? "ni free DL, ni Buy it, ni lien dans la description" : "le Buy it ne mène qu'à Spotify, Apple Music…")}${ts.sort(byArtist).map(t =>
+      todoRow(t, searchLinks(t))).join("")}</tbody>`).join(""))
+    : empty("check", "Aucun son introuvable" + (S.todoPl ? " dans cette playlist." : "."));
+}
+function renderTodo() { if (S.tab === "buy") renderBuy(); if (S.tab === "none") renderNone(); }
+function copyTodo(kind) {
+  const list = todoList(kind).sort(byArtist);
+  const lines = [];
+  if (kind === "buy") for (const [k, ts] of groups(list, t => storeOf(t).key, () => 0)) lines.push(`# ${k}`, ...ts.map(t => `${t.artist} - ${t.title}\t${t.acquire_url}`), "");
+  else lines.push(...list.map(t => `${t.artist} - ${t.title}\t${t.acquire_note || "aucun lien"}\t${t.url}`));
+  navigator.clipboard.writeText(lines.join("\n").trim()).then(() => toast(`${list.length} son(s) copiés`), () => toast("Copie impossible", true));
+}
+function setHideIgnored(v) {
+  S.hideIgnored = v; persist();
+  $("#hideIgnored").checked = v;
+  $$("[data-hide-ign]").forEach(c => c.checked = v);
+  renderSide(); renderTracksHead(); renderRows(); renderTodo();
+}
+
+function syncRowPlay() {
+  $$("#rows tr[data-id]").forEach(tr => {
+    const on = PLAYING?.id === +tr.dataset.id;
+    tr.classList.toggle("playing", on);
+    $(".cover-play use", tr)?.setAttribute("href", on && !audio.paused ? "#i-pause" : "#i-play");
+  });
+}
+
+/* ── vue Likes à trier ──────────────────────────────────── */
+function renderLikes() {
+  const free = $("#likesFree").checked;
+  const list = sortBy(LIB.tracks.filter(t => t.triage && (!free || t.status === "free_gate" || t.status === "sc_download") && matchQ(t, S.q)), LSORTS, S.lsort);
+  markSort("#likesTable th[data-lsort]", "lsort", S.lsort);
+  $("#likesCount").textContent = `${list.length} like${list.length > 1 ? "s" : ""}`;
+  $("#likesRows").innerHTML = list.map(t => `
+    <tr class="click ${OPEN === t.id ? "sel" : ""}" data-id="${t.id}" tabindex="0">
+      <td class="c-cover"><img class="cover" loading="lazy" src="${esc(thumb(t))}" alt=""></td>
+      <td><div class="tt">${esc(t.title)}${isNew(t) ? ' <span class="tag new">NEW</span>' : ""}</div><div class="ta">${esc(t.artist)}</div></td>
+      <td class="num">${fmtDate(t.liked_at)}</td>
+      <td>${stPill(t)}${actionLink(t)}</td>
+      <td class="num c-dur">${fmtDur(t.duration)}</td>
+      <td class="c-genre ta">${esc(t.genre || "")}</td>
+      <td class="row-act"><a class="btn-icon" ${ext(t.url)} aria-label="Écouter sur SoundCloud" title="Écouter sur SoundCloud">${ic("ext")}</a><button class="btn-want" data-want="${t.id}">Je le veux</button></td>
+    </tr>`).join("") || `<tr><td colspan="7">${empty("check", "Plus aucun like à trier.")}</td></tr>`;
+}
+async function setWanted(id, wanted) {
+  try {
+    const r = await api("/api/track", {id, wanted});
+    Object.assign(BYID.get(id), r.track);
+    renderAll();
+    toast(wanted ? `« ${r.track.title} » ajouté à ta bibliothèque (${STATUS[r.track.status].label})` : `« ${r.track.title} » renvoyé dans les likes à trier`);
+  } catch (e) { toast(e.message, true); }
+}

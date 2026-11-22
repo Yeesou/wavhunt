@@ -42,7 +42,7 @@ jobs:
       - name: Check the code loads
         env:
           WAVHUNT_DATA: ${{ runner.temp }}/wavhunt-data
-        run: python -c "import manager; print('Wavhunt', manager.__version__)"
+        run: python -c "import wavhunt; print('Wavhunt', wavhunt.__version__)"
 
       # Windows: a single Wavhunt.exe (window via WebView2, included in Windows 10/11)
       - name: Build (Windows)
@@ -50,7 +50,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --clean --onefile --windowed --name Wavhunt
           --icon branding/wavhunt.ico
-          --add-data "ui.html:." --add-data "branding/wavhunt.ico:branding"
+          --add-data "ui:ui" --add-data "branding/wavhunt.ico:branding"
           Wavhunt.pyw
           && move dist\Wavhunt.exe Wavhunt-windows.exe
         shell: cmd
@@ -61,7 +61,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --clean --windowed --name Wavhunt \
             --icon branding/png/wavhunt-512.png --osx-bundle-identifier io.github.wavhunt \
-            --add-data "ui.html:." --add-data "branding/wavhunt.ico:branding" \
+            --add-data "ui:ui" --add-data "branding/wavhunt.ico:branding" \
             Wavhunt.pyw
           ditto -c -k --keepParent dist/Wavhunt.app Wavhunt-macos.zip
 
@@ -71,7 +71,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --clean --onefile --name wavhunt \
             --exclude-module webview \
-            --add-data "ui.html:." \
+            --add-data "ui:ui" \
             Wavhunt.pyw
           tar -czf Wavhunt-linux.tar.gz -C dist wavhunt
 
