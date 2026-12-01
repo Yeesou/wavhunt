@@ -3,15 +3,23 @@
 
 /* ── lecteur (deck) + forme d'onde ──────────────────────── */
 let PLAYING = null, PEAKS = null, raf = 0;
+let SEL = null;           // passage sélectionné {id, start, end} (secondes) : analyse de tonalité d'un passage
+let PENDING_SEEK = null, STOP_AT = null;
 const audio = $("#audio");
-function play(path, title, sub, cover, id = null) {
+function play(path, title, sub, cover, id = null, autoplay = true, coverFallback = "") {
   PLAYING = {path, id}; PEAKS = null;
   document.body.classList.add("playing");
   $("#player").hidden = false;
   $("#plTitle").textContent = title; $("#plSub").textContent = sub || "";
-  $("#plCover").src = cover || ""; $("#plCover").style.visibility = cover ? "visible" : "hidden";
+  const img = $("#plCover");
+  img.src = cover || coverFallback || "";
+  if (cover && coverFallback) img.dataset.coverFallback = coverFallback;
+  else delete img.dataset.coverFallback;
+  img.style.visibility = (cover || coverFallback) ? "visible" : "hidden";
+  audio.preload = autoplay ? "none" : "metadata";  // chargé sans jouer : il faut la durée pour afficher un passage
   audio.src = media(path);
-  audio.play().catch(() => {});
+  if (autoplay) audio.play().catch(() => {});
+  else audio.load();
   fetch("/api/peaks?path=" + encodeURIComponent(path)).then(r => r.json()).then(j => {
     if (PLAYING?.path !== path || !j.peaks) return;
     const mx = Math.max(...j.peaks.map(p => p[0]), 0.01);
@@ -21,7 +29,23 @@ function play(path, title, sub, cover, id = null) {
   syncRowPlay();
   drawWave();
 }
-function playTrack(t) { play(t.local_path, t.title, t.artist, thumb(t), t.id); }
+function playTrack(t, autoplay = true) {
+  play(t.local_path, t.title, t.artist, thumb(t), t.id, autoplay, t.cover_path ? remoteCover(t) : "");
+}
+function setSelection(sel, from = "code") {
+  SEL = sel;
+  drawWave();
+  document.dispatchEvent(new CustomEvent("wh:selection", {detail: {sel, from}}));
+}
+function seekTo(sec) { if (audio.readyState >= 1) { audio.currentTime = sec; drawWave(); } else PENDING_SEEK = sec; }
+/* charge le son dans le lecteur (sans le lancer) et affiche le passage ; play = true : l'écoute jusqu'à la fin du passage */
+function showPassage(t, sel, playIt = false) {
+  if (PLAYING?.id !== t.id) playTrack(t, false);
+  setSelection({id: t.id, start: sel.start, end: sel.end});
+  seekTo(sel.start);
+  STOP_AT = playIt ? sel.end : null;
+  if (playIt) audio.play().catch(() => {});
+}
 function drawWave() {
   const box = $("#wave"), cv = $("#waveCv");
   if ($("#player").hidden) return;
@@ -48,6 +72,11 @@ function drawWave() {
     ctx.fillStyle = "#2a2a33"; ctx.fillRect(0, mid - 1, w, 2);
     ctx.fillStyle = `rgb(${P})`; ctx.fillRect(0, mid - 1, px, 2);
   }
+  if (SEL && PLAYING && SEL.id === PLAYING.id && audio.duration) {  // passage sélectionné
+    const x0 = w * SEL.start / audio.duration, x1 = w * SEL.end / audio.duration;
+    ctx.fillStyle = `rgba(${P},.16)`; ctx.fillRect(x0, 0, x1 - x0, h);
+    ctx.fillStyle = `rgba(${P},.9)`; ctx.fillRect(x0, 0, 1.5, h); ctx.fillRect(Math.max(x0, x1 - 1.5), 0, 1.5, h);
+  }
   ctx.fillStyle = "#fff"; ctx.fillRect(Math.min(px, w - 1.5), 0, 1.5, h);
   $("#plCur").textContent = fmtDur(audio.currentTime);
   $("#plDur").textContent = fmtDur(audio.duration);
@@ -56,15 +85,37 @@ function drawWave() {
 function tick() { drawWave(); if (!audio.paused) raf = requestAnimationFrame(tick); }
 audio.addEventListener("play", () => { $("#plPlay use").setAttribute("href", "#i-pause"); syncRowPlay(); cancelAnimationFrame(raf); tick(); });
 audio.addEventListener("pause", () => { $("#plPlay use").setAttribute("href", "#i-play"); syncRowPlay(); drawWave(); });
-audio.addEventListener("loadedmetadata", drawWave);
+audio.addEventListener("loadedmetadata", () => { if (PENDING_SEEK != null) { audio.currentTime = PENDING_SEEK; PENDING_SEEK = null; } drawWave(); });
+audio.addEventListener("timeupdate", () => { if (STOP_AT != null && audio.currentTime >= STOP_AT) { audio.pause(); STOP_AT = null; } });
 audio.addEventListener("ended", () => { $("#plPlay use").setAttribute("href", "#i-play"); syncRowPlay(); drawWave(); });
 $("#plPlay").addEventListener("click", () => audio.paused ? audio.play().catch(() => {}) : audio.pause());
-$("#wave").addEventListener("click", e => {
-  if (!audio.duration) return;
-  const r = e.currentTarget.getBoundingClientRect();
-  audio.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * audio.duration;
+/* clic : aller à cet endroit ; glisser : sélectionner un passage (pour l'analyse de tonalité) */
+let waveDrag = null;
+const waveTime = (x, r) => Math.max(0, Math.min(1, (x - r.left) / r.width)) * audio.duration;
+$("#wave").addEventListener("pointerdown", e => {
+  if (!audio.duration || e.button !== 0) return;
+  waveDrag = {x0: e.clientX, r: e.currentTarget.getBoundingClientRect(), moved: false};
+  e.currentTarget.setPointerCapture(e.pointerId);
+});
+$("#wave").addEventListener("pointermove", e => {
+  if (!waveDrag) return;
+  if (Math.abs(e.clientX - waveDrag.x0) > 5) waveDrag.moved = true;
+  if (waveDrag.moved && PLAYING?.id) {
+    const a = waveTime(waveDrag.x0, waveDrag.r), b = waveTime(e.clientX, waveDrag.r);
+    SEL = {id: PLAYING.id, start: Math.min(a, b), end: Math.max(a, b)};
+    drawWave();
+  }
+});
+$("#wave").addEventListener("pointerup", e => {
+  if (!waveDrag) return;
+  const d = waveDrag;
+  waveDrag = null;
+  if (d.moved && SEL && PLAYING?.id) return setSelection(SEL, "drag");
+  STOP_AT = null;
+  audio.currentTime = waveTime(e.clientX, d.r);
   drawWave();
 });
+$("#wave").addEventListener("pointercancel", () => { waveDrag = null; });
 $("#wave").addEventListener("keydown", e => {
   if (!audio.duration || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
   e.preventDefault();

@@ -1,3 +1,8 @@
 requests>=2.31
 pywebview>=5.0
 mutagen>=1.47
+# tonalité des fichiers (modèle d'OpenKeyScan, sans PyTorch) : facultatif, l'app marche sans
+numpy>=1.26
+onnxruntime>=1.17
+soundfile>=0.12
+# m4a/aac/opus : ffmpeg doit être dans le PATH, ou `pip install imageio-ffmpeg` (facultatif)

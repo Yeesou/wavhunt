@@ -9,6 +9,7 @@ import time
 from . import core
 from .core import APP_TITLE, DATA, RES, load_config, log
 from .sync import start_sync
+from . import analysis
 from .server import serve, start_server
 
 
@@ -47,6 +48,8 @@ def run_app(port: int, smoke_test: bool = False) -> int:
     core.APP_WINDOW = win
     if httpd and not smoke_test and load_config().get("sync_on_start"):
         start_sync(download=True)
+    elif httpd and not smoke_test:
+        analysis.start()  # tonalités des fichiers pas encore analysés (la synchro la lance à sa fin)
     result = {"ok": not smoke_test}
 
     def smoke():  # test automatique : la page charge-t-elle la bibliothèque ?

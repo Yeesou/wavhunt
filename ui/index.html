@@ -99,8 +99,15 @@ try { const t = JSON.parse(localStorage.getItem("hq:theme") || "null");
       <button class="nav-item" data-tab="settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg><span class="lbl">Paramètres</span></button>
     </nav>
     <div class="side-foot">
-      <button class="btn" id="btnXml" style="width:100%"><svg class="i" aria-hidden="true"><use href="#i-usb"/></svg>Export rekordbox</button>
-      <p>Génère <a href="#" id="xmlLink" title="Afficher le fichier"><code>rekordbox.xml</code></a> (playlists + artistes/titres). Importe-le dans rekordbox, puis exporte vers ta clé USB depuis rekordbox.</p>
+      <section class="rb-card" aria-labelledby="rbTitle">
+        <div class="rb-head"><span id="rbTitle">rekordbox</span>
+          <button class="btn-icon" id="rbHelp" title="Comment importer dans rekordbox" aria-label="Comment importer dans rekordbox"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg></button></div>
+        <div class="rb-status" id="rbStatus" aria-live="polite"></div>
+        <button class="btn" id="btnTags" title="Complète titre, artiste, tonalité, BPM et cover dans tes fichiers, là où ils manquent"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Écrire les tags</button>
+        <button class="btn" id="btnAiff" title="Copie chaque WAV en AIFF (même son, covers visibles dans rekordbox et sur CDJ) dans un dossier à côté : tes fichiers ne bougent pas"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg><span class="lbl">Dossier AIFF</span></button>
+        <button class="btn" id="btnXml"><svg class="i" aria-hidden="true"><use href="#i-usb"/></svg>Export rekordbox</button>
+        <p><a href="#" id="xmlLink" title="Afficher le fichier"><code>rekordbox.xml</code></a> : playlists, tonalités et grilles<span id="aiffNote"></span>. <a href="#" id="rbHelpLink">Comment l'importer</a></p>
+      </section>
     </div>
   </aside>
   <div class="scrim" id="scrim"></div>
@@ -127,6 +134,9 @@ try { const t = JSON.parse(localStorage.getItem("hq:theme") || "null");
             <label class="chk"><input type="checkbox" id="hideIgnored"> cacher les ignorés</label>
             <label class="chk"><input type="checkbox" id="hideRemoved"> cacher les retirés</label>
             <label class="chk"><input type="checkbox" id="onlyNew"> nouveaux</label>
+            <label class="chk" id="onlyCheckWrap" title="Tonalité incertaine ou grille laissée à rekordbox : à vérifier à l'oreille"><input type="checkbox" id="onlyCheck"> à vérifier <b class="count-lbl" id="nCheck"></b></label>
+            <div class="seg-ctl sm" id="keyNot" role="group" aria-label="Notation des tonalités" title="Notation des tonalités">
+              <button data-notation="camelot">8A</button><button data-notation="classic">Am</button><button data-notation="openkey">1m</button></div>
             <span class="count-lbl" id="count"></span>
           </div>
         </div>
@@ -137,6 +147,8 @@ try { const t = JSON.parse(localStorage.getItem("hq:theme") || "null");
             <th data-sort="playlist" class="c-pl">Playlists</th>
             <th data-sort="status">Statut</th>
             <th data-sort="duration" class="c-dur">Durée</th>
+            <th data-sort="key" class="c-key" title="Tonalité (analyse OpenKeyScan) · « ? » = incertaine">Clé</th>
+            <th data-sort="bpm" class="c-bpm" title="BPM calé sur le kick · « ? » = kick pas assez régulier">BPM</th>
             <th data-sort="genre" class="c-genre">Genre</th>
             <th data-sort="file" class="c-file">Fichier</th>
             <th data-sort="date" class="c-date">Upload</th>
@@ -237,7 +249,7 @@ try { const t = JSON.parse(localStorage.getItem("hq:theme") || "null");
   <div class="deck-meta"><div class="tt" id="plTitle"></div><div class="ta" id="plSub"></div></div>
   <button class="btn-play" id="plPlay" aria-label="Lecture / pause"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>
   <div class="deck-time"><b id="plCur">0:00</b> / <span id="plDur">0:00</span></div>
-  <div class="wave" id="wave" role="slider" tabindex="0" aria-label="Position de lecture" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><canvas id="waveCv"></canvas></div>
+  <div class="wave" id="wave" role="slider" tabindex="0" aria-label="Position de lecture (glisser pour sélectionner un passage)" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><canvas id="waveCv"></canvas></div>
   <div class="vol" id="vol" title="Volume (molette pour régler, M pour couper)">
     <button class="btn-icon" id="volBtn" aria-label="Couper le son"><svg class="i" aria-hidden="true"><use href="#i-vol-2"/></svg></button>
     <input type="range" id="volRange" min="0" max="100" step="1" value="80" aria-label="Volume">

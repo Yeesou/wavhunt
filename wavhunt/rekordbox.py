@@ -10,7 +10,8 @@ from xml.sax.saxutils import quoteattr
 
 from .core import log, norm_path, now_iso, within, xml_path
 from .audio import can_aiff, probe_audio, wav_to_aiff
-from .tags import cover_of, tag_file, track_files
+from .tags import bpm_for_tag, cover_of, key_for_tag, tag_file, track_files
+from . import keys
 
 
 def aiff_folder(cfg: dict) -> Path:
@@ -43,6 +44,11 @@ def mirror_track(t: dict, cfg: dict, taken: set | None = None) -> dict:
                 dest, i = d / f"{src.stem} ({i}){ext}", i + 1
         new[src_s] = str(dest)
         if dest.exists() and dest.stat().st_mtime >= src.stat().st_mtime:
+            try:  # copie déjà à jour : on complète quand même les tags (cover/tonalité arrivés depuis)
+                tag_file(dest, t, title, cover, mime, key_for_tag(t, src, cfg), bpm_for_tag(src, cfg))
+            except Exception as e:
+                if "mutagen" not in str(e):
+                    log(f"  ⚠ tags {dest.name} : {e}")
             out["uptodate"] += 1
             continue
         try:
@@ -56,7 +62,7 @@ def mirror_track(t: dict, cfg: dict, taken: set | None = None) -> dict:
                 finally:
                     tmp.unlink(missing_ok=True)
             try:
-                tag_file(dest, t, title, cover, mime)
+                tag_file(dest, t, title, cover, mime, key_for_tag(t, src, cfg), bpm_for_tag(src, cfg))
             except Exception as e:
                 if "mutagen" not in str(e):
                     log(f"  ⚠ tags {dest.name} : {e}")
@@ -92,6 +98,14 @@ def file_url(p: Path) -> str:
     return "file://localhost/" + up.quote(p.resolve().as_posix().lstrip("/"), safe="/:")
 
 
+def _grid(p: Path, cfg: dict) -> dict | None:
+    """Grille à donner à rekordbox : seulement si elle est sûre (kick régulier) et que l'option est active."""
+    if not (cfg.get("detect_keys", True) and cfg.get("export_grid", True)):
+        return None
+    g = keys.grid(p)
+    return g if g and g.get("sure") else None
+
+
 def export_rekordbox(lib: dict, cfg: dict) -> Path:
     entries = [t for t in lib["tracks"] if t.get("local_path") and Path(t["local_path"]).exists()]
     q = lambda v: quoteattr(_CTRL.sub("", str(v if v is not None else "")))
@@ -100,11 +114,14 @@ def export_rekordbox(lib: dict, cfg: dict) -> Path:
         files = [(Path(t["local_path"]), t.get("file") or {}, t.get("title"))]
         files += [(Path(p), probe_audio(Path(p), None, cfg["lq_kbps"]), Path(p).stem)
                   for p in t.get("alt_paths") or [] if Path(p).exists()]
+        # tonalité et grille du fichier d'origine (les copies du dossier AIFF ont le même son)
+        files = [(pa, f, nm, key_for_tag(t, pa, cfg), _grid(pa, cfg)) for pa, f, nm in files]
         if cfg.get("aiff_enabled"):  # le dossier AIFF est ta bibliothèque rekordbox : on pointe vers ses copies
             mirror = t.get("mirror") or {}
-            files = [(Path(mirror[str(pa)]), probe_audio(Path(mirror[str(pa)]), None, cfg["lq_kbps"]), nm)
-                     if str(pa) in mirror and Path(mirror[str(pa)]).exists() else (pa, f, nm) for pa, f, nm in files]
-        for path, f, name in files:
+            files = [(Path(mirror[str(pa)]), probe_audio(Path(mirror[str(pa)]), None, cfg["lq_kbps"]), nm, k, g)
+                     if str(pa) in mirror and Path(mirror[str(pa)]).exists() else (pa, f, nm, k, g)
+                     for pa, f, nm, k, g in files]
+        for path, f, name, tonality, grid in files:
             key = len(rows) + 1
             ids.setdefault(t["id"], []).append(key)
             rows.append({
@@ -113,15 +130,24 @@ def export_rekordbox(lib: dict, cfg: dict) -> Path:
                 "Grouping": "", "Genre": t.get("genre") or "", "Kind": _KIND.get(f.get("ext", ""), ""),
                 "Size": f.get("size") or 0, "TotalTime": int(f.get("duration") or t.get("duration") or 0),
                 "DiscNumber": 0, "TrackNumber": 0, "Year": int(y.group()) if (y := re.match(r"\d{4}", t.get("release_date") or "")) else 0,
-                "AverageBpm": "0.00", "DateAdded": (t.get("first_seen") or now_iso())[:10],
+                "AverageBpm": f"{grid['bpm']:.2f}" if grid else "0.00", "DateAdded": (t.get("first_seen") or now_iso())[:10],
                 "BitRate": f.get("kbps") or 0, "SampleRate": f.get("sample_rate") or 0,
                 "Comments": t.get("url") or "", "PlayCount": 0, "Rating": 0, "Location": file_url(path),
-                "Remixer": "", "Tonality": "", "Label": t.get("label") or "", "Mix": "",
+                "Remixer": "", "Tonality": tonality or "", "Label": t.get("label") or "", "Mix": "",
+                "_grid": grid,
             })
     out = ['<?xml version="1.0" encoding="UTF-8"?>', '<DJ_PLAYLISTS Version="1.0.0">',
            '  <PRODUCT Name="rekordbox" Version="6.0.0" Company="AlphaTheta"/>',
            f'  <COLLECTION Entries="{len(rows)}">']
-    out += ["    <TRACK " + " ".join(f"{k}={q(v)}" for k, v in r.items()) + "/>" for r in rows]
+    for r in rows:
+        g = r.pop("_grid")
+        attrs = " ".join(f"{k}={q(v)}" for k, v in r.items())
+        if g:  # grille : premier temps (s), BPM, temps 1-4 de ce premier temps dans la mesure
+            out += [f"    <TRACK {attrs}>",
+                    f'      <TEMPO Inizio="{g["inizio"]:.3f}" Bpm="{g["bpm"]:.2f}" Metro="4/4" Battito="{g["battito"]}"/>',
+                    "    </TRACK>"]
+        else:
+            out.append(f"    <TRACK {attrs}/>")
     out.append("  </COLLECTION>")
     pls = list(lib.get("playlists", []))
     if lib.get("likes"):  # seulement les likes que tu as en local

@@ -22,3 +22,6 @@ branding/concepts.html
 build/
 dist/
 *.spec
+
+# Bilan local de tools/keymodel/parity.py (noms de tes fichiers)
+tools/keymodel/parity-last.json

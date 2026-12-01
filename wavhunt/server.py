@@ -16,13 +16,16 @@ from pathlib import Path
 import requests
 
 from . import __version__
-from .core import ApiError, IMG_EXT, LOG, RES, SYNC_STATE, load_config, log, within
+from .core import (
+    ApiError, IMG_EXT, LIB_PATH, LOG, RES, SYNC_STATE, load_config, load_lib, log, norm_path, within
+)
 from .audio import pcm_layout, swap_pcm, wav_peaks
 from .sync import start_sync
+from . import analysis
 from .inbox import api_candidates, api_inbox
 from .api import (
-    api_build_aiff, api_ignore_file, api_import, api_library, api_link, api_playlists, api_rekordbox, api_reveal,
-    api_track, api_write_tags
+    api_build_aiff, api_ignore_file, api_import, api_key_passage, api_key_passages, api_library, api_link,
+    api_playlists, api_rekordbox, api_reveal, api_track, api_write_tags
 )
 from .adopt import api_adopt, api_sc_search
 from .settings import api_pick_folder, api_settings_get, api_settings_save, api_token
@@ -39,6 +42,27 @@ def ui_file(url_path: str) -> Path | None:
     if p.suffix.lower() in UI_TYPES and p.is_file() and within(p, [UI_DIR]):
         return p
     return None
+
+
+_COVERS_CACHE: tuple = (None, frozenset())
+
+
+def _stored_covers() -> frozenset:
+    """Pochettes enregistrées dans la bibliothèque. On continue de les servir même si le dossier des covers
+    a changé depuis : sinon leur ancien chemin sort des dossiers autorisés et l'interface les affiche cassées."""
+    global _COVERS_CACHE
+    try:
+        st = LIB_PATH.stat()
+    except OSError:
+        return frozenset()
+    stamp = (st.st_mtime_ns, st.st_size)
+    if _COVERS_CACHE[0] != stamp:
+        try:
+            paths = frozenset(norm_path(t["cover_path"]) for t in load_lib()["tracks"] if t.get("cover_path"))
+        except (OSError, ValueError, TypeError):
+            paths = frozenset()
+        _COVERS_CACHE = (stamp, paths)
+    return _COVERS_CACHE[1]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -79,12 +103,14 @@ class Handler(BaseHTTPRequestHandler):
                 ok = (p.suffix.lower() in (".wav", ".aif", ".aiff") and p.is_file()
                       and within(p, [cfg["tracks_dir"], *cfg["inbox_dirs"]]))
                 return self._json({"peaks": wav_peaks(p) if ok else None})
+            if u.path == "/api/key-passages":
+                return self._json(api_key_passages(int(q["id"][0])))
             if u.path == "/api/candidates":
                 return self._json(api_candidates(int(q["id"][0])))
             if u.path == "/api/sc-search":
                 return self._json(api_sc_search(q.get("q", [""])[0]))
             if u.path == "/api/status":
-                return self._json({**SYNC_STATE, "log": LOG[-300:]})
+                return self._json({**SYNC_STATE, "log": LOG[-300:], "keys": analysis.status()})
             if u.path == "/media":
                 return self._media(q.get("path", [""])[0])
             f = ui_file(u.path)
@@ -110,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
                       "/api/track": api_track, "/api/link": api_link, "/api/import": api_import,
                       "/api/reveal": api_reveal, "/api/rekordbox": api_rekordbox, "/api/adopt": api_adopt,
                       "/api/tags": api_write_tags, "/api/aiff-folder": api_build_aiff,
-                      "/api/ignore-file": api_ignore_file}
+                      "/api/ignore-file": api_ignore_file, "/api/key-passage": api_key_passage}
             if u.path == "/api/playlists":  # modifie config.json puis relance une synchro
                 res = api_playlists(body)
                 start_sync(bool(body.get("download", True)))
@@ -130,7 +156,8 @@ class Handler(BaseHTTPRequestHandler):
     def _media(self, path: str):
         cfg = load_config()
         p = Path(path) if path else None
-        if not p or not p.is_file() or not within(p, [cfg["tracks_dir"], cfg["covers_dir"], *cfg["inbox_dirs"]]):
+        roots = [cfg["tracks_dir"], cfg["covers_dir"], *cfg["inbox_dirs"]]
+        if not p or not p.is_file() or not (within(p, roots) or norm_path(p) in _stored_covers()):
             return self.send_error(404)
         if p.suffix.lower() in (".aif", ".aiff"):
             return self._media_aiff(p)
@@ -245,6 +272,8 @@ def serve(port: int, open_browser: bool = True):
     log(f"Interface : {url}  (Ctrl+C pour arrêter)")
     if load_config().get("sync_on_start"):
         start_sync(download=True)
+    else:
+        analysis.start()  # tonalités des fichiers pas encore analysés (la synchro la lance à sa fin)
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:

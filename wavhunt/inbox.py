@@ -1,6 +1,7 @@
 """Inbox : fichiers téléchargés à trier, et les sons manquants qui leur correspondent."""
 from __future__ import annotations
 
+import os
 import time
 import zipfile
 from pathlib import Path
@@ -13,14 +14,26 @@ from .audio import probe_audio
 _PROBE_CACHE: dict = {}
 
 
+def _walk_files(d: Path):
+    """(fichier, dossier affiché) de tous les fichiers d'un dossier surveillé, sous-dossiers compris.
+    JDownloader range chaque paquet dans son propre sous-dossier : sans ça, ses sons restent invisibles."""
+    for root, dirs, files in os.walk(d):
+        dirs[:] = [x for x in dirs if not x.startswith(".") and x != "__MACOSX"]
+        rel = Path(root).relative_to(d)
+        label = rel.as_posix() if rel.parts else d.name
+        for name in files:
+            yield Path(root) / name, label
+
+
 def scan_inbox(cfg: dict, since: float | None = None) -> list[dict]:
-    """Fichiers audio des dossiers inbox, plus les fichiers audio rangés dans des .zip (sans rien extraire)."""
+    """Fichiers audio des dossiers inbox (sous-dossiers compris), plus les fichiers audio rangés dans
+    des .zip (sans rien extraire)."""
     items = []
     for d in cfg["inbox_dirs"]:
         d = Path(d)
         if not d.is_dir():
             continue
-        for p in d.iterdir():
+        for p, folder in _walk_files(d):
             try:
                 if not p.is_file():
                     continue
@@ -32,7 +45,7 @@ def scan_inbox(cfg: dict, since: float | None = None) -> list[dict]:
             if since and arrived <= since:
                 continue
             ext = p.suffix.lower()
-            base = {"path": str(p), "dir": p.parent.name, "mtime": int(arrived)}
+            base = {"path": str(p), "dir": folder, "mtime": int(arrived)}
             if ext in AUDIO_EXT:
                 items.append({**base, "member": None, "name": p.name, "stem": p.stem, "size": st.st_size})
             elif ext == ".zip":
@@ -41,6 +54,7 @@ def scan_inbox(cfg: dict, since: float | None = None) -> list[dict]:
                         infos = z.infolist()
                 except (zipfile.BadZipFile, OSError, ValueError):
                     continue
+                zip_label = p.relative_to(d).as_posix()
                 for i in infos:
                     name = i.filename.replace("\\", "/")
                     leaf = name.rsplit("/", 1)[-1]
@@ -48,7 +62,7 @@ def scan_inbox(cfg: dict, since: float | None = None) -> list[dict]:
                             or Path(leaf).suffix.lower() not in AUDIO_EXT):
                         continue
                     items.append({**base, "member": i.filename, "name": leaf, "stem": Path(leaf).stem,
-                                  "dir": p.name, "zip": True, "size": i.file_size})
+                                  "dir": zip_label, "zip": True, "size": i.file_size})
     return items
 
 

@@ -17,11 +17,12 @@ from .core import (
 )
 from .soundcloud import SoundCloud, clean_sc_url
 from .rekordbox import aiff_folder, export_rekordbox
+from . import analysis
 
 
 SETTINGS_KEYS = ("tracks_dir", "covers_dir", "inbox_dirs", "rekordbox_xml", "likes", "sync_on_start", "write_tags", "aiff_enabled", "aiff_dir",
                  "filename_template", "cover_size", "download_covers", "lq_kbps", "match_threshold",
-                 "alt_threshold", "rekordbox_folder", "ui_accent", "ui_density")
+                 "alt_threshold", "rekordbox_folder", "ui_accent", "ui_density", "detect_keys", "key_notation", "export_grid")
 
 
 def _sc_me(token: str) -> str | None:
@@ -137,14 +138,20 @@ def api_settings_save(body: dict) -> dict:
             if not v or len(v) > 60:
                 raise ApiError("Nom du dossier rekordbox : 1 à 60 caractères")
             ch[k] = v
-        elif k in ("sync_on_start", "write_tags", "aiff_enabled"):
+        elif k in ("sync_on_start", "write_tags", "aiff_enabled", "detect_keys", "export_grid"):
             ch[k] = bool(v)
+        elif k == "key_notation":
+            if v not in ("camelot", "classic", "openkey"):
+                raise ApiError("Notation de tonalité inconnue")
+            ch[k] = v
         else:
             raise ApiError(f"Réglage inconnu : {k}")
     raw = read_json(CONFIG_PATH, {}) or {}
     raw.update(ch)
     write_json(CONFIG_PATH, raw)
-    if ch.keys() & {"tracks_dir", "rekordbox_xml", "rekordbox_folder"}:
+    if "detect_keys" in ch:  # activée : on analyse ce qui manque ; désactivée : on arrête après le fichier en cours
+        analysis.start() if ch["detect_keys"] else analysis.stop()
+    if ch.keys() & {"tracks_dir", "rekordbox_xml", "rekordbox_folder", "detect_keys", "export_grid"}:
         try:
             with LOCK:
                 export_rekordbox(load_lib(), load_config())

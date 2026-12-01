@@ -14,7 +14,8 @@ def build_entry(raw: dict, old: dict | None, cfg: dict, link_info=None) -> dict:
                    "wanted": old.get("wanted", False), "alt_paths": old.get("alt_paths") or [],
                    "alt_rejected": old.get("alt_rejected") or [], "liked_at": None,
                    "first_seen": old.get("first_seen") or now_iso(),
-                   "manual": old.get("manual", False), "manual_at": old.get("manual_at")}
+                   "manual": old.get("manual", False), "manual_at": old.get("manual_at"),
+                   "key_manual": old.get("key_manual")}
     if "title" not in raw:  # son privé / supprimé : on garde ce qu'on savait
         e = dict(old) if old else {"id": raw["id"], "url": None, "name": f"(indisponible) #{raw['id']}",
                                    "artist": "", "title": f"(indisponible) #{raw['id']}", "acquire": "none"}

@@ -8,7 +8,7 @@ function ctaFor(t) {
   if (t.status === "local") return `<button class="btn btn-primary" data-play="${t.id}">${ic("play")}Écouter</button><button class="btn" data-reveal="${esc(t.local_path)}">${ic("folder")}Afficher le fichier</button>`;
   if (t.status === "sc_download") return `<a class="btn btn-primary" ${ext(t.url)}>${ic("download")}Download sur SoundCloud</a>${findBtn(t)}`;
   if (t.status === "free_gate") return `<a class="btn btn-primary" ${ext(t.acquire_url)}>${ic("download")}Free DL · ${esc(svcName(t, t.acquire_url))}</a>${findBtn(t)}`;
-  if (t.status === "buy") return `<a class="btn btn-primary" ${ext(t.acquire_url)}>${ic("cart")}Acheter · ${esc(svcName(t, t.acquire_url))}</a>${findBtn(t)}`;
+  if (t.status === "buy") return `<a class="btn btn-primary" ${ext(t.acquire_url)}>${ic("cart")}Acheter · ${esc(svcName(t, t.acquire_url))}${mainStore(t)?.price ? ` · ${esc(mainStore(t).price.text)}` : ""}</a>${findBtn(t)}`;
   return `<a class="btn" ${ext("https://www.beatport.com/search?q=" + q)}>${ic("search")}Beatport</a><a class="btn" ${ext("https://bandcamp.com/search?q=" + q)}>${ic("search")}Bandcamp</a>${findBtn(t)}`;
 }
 function acquireText(t) {
@@ -19,7 +19,8 @@ function acquireText(t) {
     manual: "Lié à la main."}[m.method] || "Fichier lié."}</p>`;
   if (t.status === "sc_download") return `<p>Bouton <b>Download</b> sur SoundCloud. ${LIB.token_configured ? "Il sera téléchargé à la prochaine synchro." : "Clique-le sur SoundCloud : le fichier sera détecté ici."}</p>`;
   if (t.status === "free_gate") return `<p><b>Buy it</b> → DL gratuit contre du support (follow, like, repost, parfois un email). Le fichier ou le zip est détecté dès qu'il arrive.</p>${note}${storeLinks(t)}`;
-  if (t.status === "buy") return `<p><b>Buy it</b> → store payant.</p>${note}${storeLinks(t)}`;
+  if (t.status === "buy") { const p = mainStore(t)?.price;
+    return `<p><b>Buy it</b> → store payant${p ? ` : <b>${esc(p.text)}</b>${p.what === "album" ? " pour l'album entier" : p.what === "sortie" ? " pour la sortie (WAV)" : ""}${p.from ? ", prix minimum : tu peux payer plus pour soutenir l'artiste" : ""}` : svcName(t, t.acquire_url) === "Beatport" ? " (Beatport ne donne pas ses prix aux applis)" : ""}.</p>${note}${storeLinks(t)}`; }
   return t.acquire_note ? `${note}${storeLinks(t)}` : `<p>Pas de Buy it ni de lien de DL : cherche ailleurs ou écris à l'artiste.</p>`;
 }
 function renderDrawer(id) {
@@ -32,7 +33,7 @@ function renderDrawer(id) {
   d.innerHTML = `
     <div class="d-top"><button class="btn-icon" data-close aria-label="Fermer (Échap)">${ic("x")}</button></div>
     <div class="d-hero">
-      <img src="${esc(bigCover(t))}" alt="">
+      <img ${coverSrc(t, true)} alt="">
       <div>
         ${stPill(t)}
         <h2>${esc(t.title)}</h2>
@@ -61,6 +62,7 @@ function renderDrawer(id) {
             <button class="btn sm" data-alt-remove="${esc(p)}" data-id="${t.id}" title="Ne plus la rattacher à ce son">Retirer</button></div></div>`).join("")}` : ""}`
       : `${t.missing_file ? `<p class="bad">Fichier introuvable : <span class="path">${esc(t.missing_file)}</span></p>` : '<p class="muted">Pas encore de fichier.</p>'}`}
     </section>
+    ${t.local_path ? keySection(t) : ""}
 
     <section class="d-sec"><h3>Infos</h3>
       <dl class="meta">
@@ -84,12 +86,55 @@ function renderDrawer(id) {
     </section>`;
   d.hidden = false;
   $("#notes").addEventListener("change", e => update(t.id, {notes: e.target.value}, "Note enregistrée"));
+  $("#keySel")?.addEventListener("change", e => setKey(t.id, e.target.value || null));
+  wirePassage(t);
   $("#ign").addEventListener("change", e => update(t.id, {ignored: e.target.checked}));
   $("#want")?.addEventListener("change", e => setWanted(t.id, e.target.checked));
   $$("tr.sel").forEach(r => r.classList.remove("sel"));
   $$(`tr[data-id="${id}"]`).forEach(r => r.classList.add("sel"));
 }
 function closeDrawer() { OPEN = null; $("#drawer").hidden = true; $$("tr.sel").forEach(r => r.classList.remove("sel")); }
+
+/* ── tonalité : affichage, origine, correction à la main ── */
+function keySection(t) {
+  const k = t.key, ks = LIB.keys || {};
+  let info;
+  if (!k) info = ks.unavailable ? `<p class="muted">Analyse indisponible : ${esc(ks.unavailable)}.</p>`
+    : !ks.enabled ? '<p class="muted">Analyse désactivée (Paramètres › rekordbox).</p>' : '<p class="muted">Pas encore analysé : l\'analyse tourne en tâche de fond.</p>';
+  else if (!k.camelot) info = `<p class="bad">${esc(k.error || "Analyse impossible")}</p>`;
+  else if (k.src === "manual") info = `<p class="muted">Corrigée à la main${k.auto ? ` · l'analyse donnait ${esc(fmtKey(k.auto))} (${esc(keyClassic(k.auto))})` : ""}.</p>`;
+  else info = `<p class="${keyUnsure(k) ? "warn" : "muted"}">Analyse OpenKeyScan · confiance ${Math.round(k.conf * 100)} %${keyUnsure(k)
+      ? ` : <b>incertaine</b>, vérifie à l'oreille. 2e choix : ${esc(fmtKey(k.second))} (${esc(keyClassic(k.second))}).` : "."}</p>`;
+  const tagNote = k?.tag && k.tag !== k.camelot ? `<p class="muted">Le fichier contenait déjà une tonalité : <b>${esc(fmtKey(k.tag))}</b> (${esc(keyClassic(k.tag))}), écrite par l'artiste, le label ou un autre logiciel. <button class="btn sm" data-key-use="${esc(k.tag)}" data-id="${t.id}">Utiliser celle-ci</button></p>` : "";
+  const opt = c => `<option value="${c}" ${k?.src === "manual" && k.camelot === c ? "selected" : ""}>${esc(fmtKey(c))}${LIB.config.key_notation === "classic" ? ` · ${c}` : ` · ${keyClassic(c)}`}</option>`;
+  const alts = Object.entries(t.alt_keys || {}).filter(([, c]) => c);
+  const g = t.grid;
+  const tempo = g ? `<dl class="meta" style="margin-top:14px">
+      <dt>BPM</dt><dd><b class="num" style="color:var(--fg);font-size:14px">${esc(fmtBpm(g.bpm))}</b></dd>
+      <dt>Grille</dt><dd>${g.sure
+        ? `calée sur le kick : premier temps à <span class="num">${(g.inizio * 1000).toFixed(0)} ms</span> (temps ${g.battito} de la mesure), écart moyen <span class="num">${g.res_ms.toFixed(1)} ms</span>.${LIB.config.export_grid ? " Envoyée à rekordbox par rekordbox.xml." : ""}`
+        : `<span class="warn">kick pas assez régulier (écart moyen ${g.res_ms.toFixed(1)} ms) : la grille de rekordbox est gardée.</span>`}</dd></dl>`
+    : t.grid_error ? `<p class="muted">Grille : ${esc(t.grid_error)}.</p>` : "";
+  return `<section class="d-sec"><h3>Tonalité et tempo</h3>
+    <div class="key-row">${keyBadge(t, true)}${k?.camelot ? `<span class="num">${esc(keyAll(k.camelot))}</span>` : ""}</div>
+    ${info}${tagNote}
+    <label class="key-fix">Corriger <select id="keySel" aria-label="Corriger la tonalité">
+      <option value="" ${k?.src !== "manual" ? "selected" : ""}>${k?.auto || (k?.src === "auto" && k.camelot) ? `Analyse (${esc(fmtKey(k.auto || k.camelot))})` : "Analyse automatique"}</option>
+      <optgroup label="Mineures (A)">${CAMELOT.slice(0, 12).map(opt).join("")}</optgroup>
+      <optgroup label="Majeures (B)">${CAMELOT.slice(12).map(opt).join("")}</optgroup></select></label>
+    ${alts.length ? `<div class="set-note">Autres versions : ${alts.map(([p, c]) => `${esc(p.split(/[\\/]/).pop())} → <b>${esc(fmtKey(c))}</b>`).join(" · ")}</div>` : ""}
+    ${tempo}
+    ${t.key && LIB.keys?.enabled && !LIB.keys.unavailable ? passageBlock(t) : ""}
+  </section>`;
+}
+async function setKey(id, key) {
+  try {
+    const r = await api("/api/track", {id, key});
+    Object.assign(BYID.get(id), r.track);
+    renderRows(); if (OPEN === id) renderDrawer(id);
+    toast(key ? `Tonalité corrigée : ${fmtKey(key)} (${keyClassic(key)})` : "Tonalité : retour à celle de l'analyse");
+  } catch (e) { toast(e.message, true); }
+}
 
 async function loadCandidates(id) {
   const box = $("#cands");
@@ -106,3 +151,90 @@ async function loadCandidates(id) {
       : '<p class="muted">Aucun fichier ressemblant dans ton dossier de sons ni dans tes Téléchargements.</p>');
   } catch (e) { box.innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
 }
+
+/* ── tonalité d'un passage : présélection de la mélodie, puis l'utilisateur ajuste sur la forme d'onde ── */
+let PSG = null;  // {id, passages, result, busy}
+const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+function parseMmss(v) {
+  const m = String(v).trim().match(/^(?:(\d+):)?(\d+(?:[.,]\d+)?)$/);
+  return m ? (+(m[1] || 0)) * 60 + parseFloat(m[2].replace(",", ".")) : NaN;
+}
+const psgSel = t => (SEL && SEL.id === t.id) ? SEL : null;
+function passageBlock(t) {
+  const ps = PSG?.id === t.id ? PSG : null, sel = psgSel(t), r = ps?.result;
+  const same = p => sel && Math.abs(sel.start - p.start) < 0.5 && Math.abs(sel.end - p.end) < 0.5;
+  const list = (ps?.passages || []).map((p, i) => `<button class="psg-chip${same(p) ? " on" : ""}" data-psg-pick="${i}" title="${p.kick_free ? "Passage sans kick" : "Passage avec kick"} : clique pour le sélectionner">
+      <span class="num">${mmss(p.start)} → ${mmss(p.end)}</span><small>${p.kick_free ? "sans kick" : "avec kick"}</small>${p.key ? `<b>${esc(fmtKey(p.key.camelot))}</b><small>${Math.round(p.key.confidence * 100)} %</small>` : ""}</button>`).join("");
+  const res = r ? `<div class="psg-res">
+      <span class="key big" style="--kh:${(parseInt(r.camelot) - 1) * 30}"><i></i>${esc(fmtKey(r.camelot))}</span>
+      <span class="num">${esc(keyAll(r.camelot))}</span>
+      <span class="muted">${mmss(r.start)} → ${mmss(r.end)} · confiance ${Math.round(r.confidence * 100)} % · 2e choix ${esc(fmtKey(r.second))}</span>
+      ${t.key?.camelot === r.camelot ? '<span class="muted">= tonalité actuelle</span>' : `<button class="btn btn-primary sm" data-psg-use="${esc(r.camelot)}">Utiliser cette tonalité</button>`}</div>` : "";
+  const findLbl = ps?.busy === "find" ? "Recherche…" : ps?.passages ? "Chercher à nouveau" : "Trouver la mélodie";
+  return `<div class="passage" id="passage">
+    <h4>Tonalité d'un passage</h4>
+    <p class="muted">Le kick saturé peut cacher la mélodie : analyse seulement un passage mélodique (un break, une intro). Wavhunt en propose, puis tu ajustes en glissant sur la forme d'onde du lecteur.</p>
+    <div class="btns"><button class="btn sm" data-psg-find ${ps?.busy ? "disabled" : ""}>${ic("search", "sm")}${findLbl}</button></div>
+    ${list ? `<div class="psg-list">${list}</div>` : ""}
+    <div class="psg-sel"><span>Passage</span>
+      <input id="psgStart" value="${sel ? mmss(sel.start) : ""}" placeholder="début" aria-label="Début du passage (m:ss)" spellcheck="false">
+      <span>→</span>
+      <input id="psgEnd" value="${sel ? mmss(sel.end) : ""}" placeholder="fin" aria-label="Fin du passage (m:ss)" spellcheck="false">
+      <button class="btn-icon boxed" data-psg-play title="Écouter le passage" aria-label="Écouter le passage" ${sel ? "" : "disabled"}>${ic("play", "sm")}</button>
+      <button class="btn sm" data-psg-analyse ${sel && !ps?.busy ? "" : "disabled"}>${ps?.busy === "analyse" ? "Analyse…" : "Analyser ce passage"}</button></div>
+    ${res}
+  </div>`;
+}
+function wirePassage(t) {
+  const box = $("#passage");
+  if (!box) return;
+  box.addEventListener("click", async e => {
+    const b = e.target.closest("button");
+    if (!b || b.disabled) return;
+    const d = b.dataset;
+    if ("psgFind" in d) {
+      PSG = {id: t.id, busy: "find", passages: PSG?.id === t.id ? PSG.passages : null};
+      renderDrawer(t.id);
+      try {
+        const r = await api(`/api/key-passages?id=${t.id}`);
+        PSG = {id: t.id, passages: r.passages, result: r.passages[0]?.key || null};
+        if (r.passages[0]) showPassage(t, r.passages[0]);
+        else toast("Aucun passage mélodique net trouvé : sélectionne-le à la main sur la forme d'onde", true);
+      } catch (err) { PSG = {id: t.id}; toast(err.message, true); }
+      if (OPEN === t.id) renderDrawer(t.id);
+    } else if ("psgPick" in d) {
+      const p = PSG.passages[+d.psgPick];
+      PSG.result = p.key || null;
+      showPassage(t, p);
+      renderDrawer(t.id);
+    } else if ("psgPlay" in d) {
+      const sel = psgSel(t);
+      if (sel) showPassage(t, sel, true);
+    } else if ("psgAnalyse" in d) {
+      const sel = psgSel(t);
+      if (!sel) return;
+      PSG = {...(PSG?.id === t.id ? PSG : {id: t.id}), busy: "analyse"};
+      renderDrawer(t.id);
+      try { PSG.result = await api("/api/key-passage", {id: t.id, start: sel.start, end: sel.end}); }
+      catch (err) { toast(err.message, true); }
+      PSG.busy = null;
+      if (OPEN === t.id) renderDrawer(t.id);
+    } else if ("psgUse" in d) {
+      setKey(t.id, d.psgUse);
+    }
+  });
+  box.addEventListener("change", e => {
+    if (!e.target.matches("#psgStart, #psgEnd")) return;
+    const a = parseMmss($("#psgStart").value), b = parseMmss($("#psgEnd").value);
+    if (!isFinite(a) || !isFinite(b) || b - a < 5) return toast("Passage : début et fin en m:ss, au moins 5 secondes d'écart", true);
+    if (PSG?.id === t.id) PSG.result = null;
+    showPassage(t, {start: a, end: b});
+    renderDrawer(t.id);
+  });
+}
+document.addEventListener("wh:selection", e => {  // passage choisi en glissant sur la forme d'onde : la fiche suit
+  const sel = e.detail.sel;
+  if (!sel || OPEN !== sel.id || e.detail.from !== "drag") return;
+  if (PSG?.id === sel.id) PSG.result = null;
+  renderDrawer(sel.id);
+});

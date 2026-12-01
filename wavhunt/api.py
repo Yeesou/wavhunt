@@ -21,8 +21,24 @@ from .audio import probe_audio
 from .soundcloud import SoundCloud, clean_sc_url
 from .links import classify, inspect_link
 from .library import derive
-from .tags import tag_track_files
+from . import keys
+from .tags import set_key_tag, tag_file, tag_track_files, track_files, cover_of
 from .rekordbox import aiff_folder, export_rekordbox, mirror_all, mirror_taken, mirror_track
+from . import analysis
+
+
+def annotate_keys(t: dict, cfg: dict) -> dict:
+    """Tonalité du son et de ses autres versions, pour l'interface (calculée à la volée, pas enregistrée)."""
+    k = keys.track_key(t)
+    if k and not cfg.get("detect_keys", True) and k.get("src") != "manual":
+        k = None  # détection désactivée : seulement les tonalités corrigées à la main
+    t["key"] = k
+    on = cfg.get("detect_keys", True)
+    t["alt_keys"] = {p: (keys.cached(p) or {}).get("camelot") for p in t.get("alt_paths") or []} if on else {}
+    e = keys.entry(t["local_path"]) if on and t.get("local_path") else None
+    t["grid"] = keys.grid(t["local_path"]) if e else None  # BPM + premier temps, calés sur le kick
+    t["grid_error"] = e.get("grid_error") if e else None
+    return t
 
 
 def api_library() -> dict:
@@ -34,11 +50,14 @@ def api_library() -> dict:
         lp = t.get("local_path")
         if lp and not Path(lp).exists():
             t["missing_file"], t["local_path"], t["file"] = lp, None, None
+        if t.get("cover_path") and not Path(t["cover_path"]).is_file():
+            t["cover_path"] = None  # supprimée : l'interface utilise l'artwork SoundCloud, la synchro la retélécharge
         if t.get("local_path"):
             linked.add(norm_path(t["local_path"]))
         t["alt_paths"] = [p for p in t.get("alt_paths") or [] if Path(p).exists()]
         linked |= {norm_path(p) for p in t["alt_paths"]}
         derive(t)
+        annotate_keys(t, cfg)
     orphans = [f for f in scan_files(cfg["tracks_dir"], AUDIO_EXT) if norm_path(f["path"]) not in linked]
     m = Matcher(lib["tracks"])
     for f in orphans:
@@ -53,16 +72,19 @@ def api_library() -> dict:
     lib["token_configured"] = bool(load_token())
     lib["token_expires"] = token_expiry(load_token())
     lib["config"] ={**{k: cfg[k] for k in ("tracks_dir", "covers_dir", "inbox_dirs", "match_threshold",
-                                            "ui_accent", "ui_density")},
+                                            "ui_accent", "ui_density", "detect_keys", "key_notation", "export_grid")},
                      "data_dir": str(DATA), "token_path": str(TOKEN_PATH)}
     lib["xml_path"] = str(xml_path(cfg))
+    aiff = aiff_folder(cfg)  # dossier AIFF « prêt pour rekordbox » (copies, originaux intacts)
+    lib["aiff"] = {"dir": str(aiff), "exists": aiff.is_dir(), "auto": bool(cfg.get("aiff_enabled"))}
     lib["sync"] = dict(SYNC_STATE)
+    lib["keys"] = analysis.status(lib)
     return lib
 
 
 def _after_change(lib, cfg, t):
-    if cfg.get("write_tags") and t.get("local_path"):  # réglage « taguer les nouveaux fichiers »
-        tag_track_files(t, cfg)
+    if cfg.get("write_tags") and t.get("local_path"):  # réglage « taguer les nouveaux fichiers » (avec la tonalité)
+        tag_track_files(t, cfg, analyze=True)
     t["file"] = probe_audio(Path(t["local_path"]), t.get("duration"), cfg["lq_kbps"]) if t.get("local_path") else None
     if not t.get("local_path"):
         t["alt_paths"] = []
@@ -77,6 +99,72 @@ def _after_change(lib, cfg, t):
         export_rekordbox(lib, cfg)
     except Exception as e:
         log(f"⚠ rekordbox.xml non mis à jour : {e}")
+    analysis.start()  # autres versions, ou tags désactivés : la tonalité suit en tâche de fond
+
+
+def _track_audio(tid: int):
+    """Fichier principal d'un son, prêt pour l'analyse de tonalité (sinon une erreur claire)."""
+    from . import keydetect
+    with LOCK:
+        t = find_track(load_lib(), tid)
+    p = Path(t.get("local_path") or "")
+    if not t.get("local_path") or not p.is_file():
+        raise ApiError("Ce son n'a pas de fichier local")
+    if not keys.can_analyze(p):
+        reason = keydetect.unsupported_reason(p) or "format non pris en charge pour la tonalité"
+        raise ApiError(reason[0].upper() + reason[1:])
+    reason = keydetect.available()
+    if reason:
+        raise ApiError(f"Analyse indisponible : {reason}")
+    return t, p, keydetect
+
+
+def api_key_passages(tid: int) -> dict:
+    """Passages mélodiques proposés pour un son (sans kick d'abord), chacun avec sa tonalité. ≈ 2 s."""
+    t, p, kd = _track_audio(tid)
+    y, sr = kd.load_mono(p)
+    out = kd.melodic_passages(y, sr)
+    for x in out:
+        try:
+            x["key"] = kd.passage_key(y, sr, x["start"], x["end"])
+        except Exception as e:
+            x["error"] = str(e)
+    return {"duration": round(len(y) / sr, 1), "passages": out}
+
+
+def api_key_passage(body: dict) -> dict:
+    """{id, start, end} : tonalité du passage choisi (secondes)."""
+    t, p, kd = _track_audio(int(body["id"]))
+    y, sr = kd.load_mono(p)
+    try:
+        return kd.passage_key(y, sr, float(body["start"]), float(body["end"]))
+    except ValueError as e:
+        raise ApiError(str(e))
+
+
+def _set_key(lib, cfg, t, camelot) -> None:
+    """Tonalité corrigée à la main (None = revenir à l'analyse). Avec « taguer les fichiers », elle remplace aussi
+    la tonalité écrite dans le fichier principal (et sa copie du dossier AIFF suit)."""
+    if camelot is not None and camelot not in keys.CAMELOT:
+        raise ApiError("Tonalité invalide")
+    t["key_manual"] = camelot
+    name = keys.classic(camelot or (keys.cached(t["local_path"]) or {}).get("camelot")) if t.get("local_path") else None
+    p = Path(t["local_path"]) if t.get("local_path") else None
+    if name and p and p.is_file() and cfg.get("write_tags") and within(p, [cfg["tracks_dir"]]):
+        try:
+            cover, mime = cover_of(t)
+            title = next((ti for sp, ti in track_files(t) if norm_path(sp) == norm_path(p)), t.get("title"))
+            tag_file(p, t, title, cover, mime, name)  # pas encore de tag : on l'ajoute avec la tonalité
+            if set_key_tag(p, name) == "ok":
+                log(f"Tonalité {name} écrite dans {p.name}")
+            t["file"] = probe_audio(p, t.get("duration"), cfg["lq_kbps"])
+        except Exception as e:
+            log(f"⚠ tonalité non écrite dans {p.name} : {e}")
+    if cfg.get("aiff_enabled") and t.get("local_path"):
+        try:
+            mirror_track(t, cfg, mirror_taken(lib, t))
+        except Exception as e:
+            log(f"⚠ dossier AIFF non mis à jour : {e}")
 
 
 def api_track(body: dict) -> dict:
@@ -100,6 +188,18 @@ def api_track(body: dict) -> dict:
                 log(f"⚠ rekordbox.xml non mis à jour : {e}")
             log(f"Retiré de ta liste : {t.get('name')} (fichier conservé)")
             return {"ok": True, "forgotten": gone}
+        if "key" in body:  # tonalité corrigée à la main ; null = revenir à l'analyse
+            cfg = load_config()
+            _set_key(lib, cfg, t, body["key"] or None)
+            derive(t)
+            save_lib(lib)
+            try:
+                export_rekordbox(lib, cfg)
+            except Exception as e:
+                log(f"⚠ rekordbox.xml non mis à jour : {e}")
+            log(f"Tonalité de « {t.get('title')} » : " + (f"{keys.classic(t['key_manual'])} ({t['key_manual']}), "
+                                                            f"corrigée à la main" if t["key_manual"] else "celle de l'analyse"))
+            return {"ok": True, "track": annotate_keys(t, cfg)}
         if "notes" in body:
             t["notes"] = str(body["notes"])[:4000]
         if "ignored" in body:
@@ -240,7 +340,8 @@ def api_import(body: dict) -> dict:
 def api_reveal(body: dict) -> dict:
     cfg = load_config()
     p = Path(body.get("path") or "")
-    roots = [cfg["tracks_dir"], cfg["covers_dir"], *cfg["inbox_dirs"], str(DATA), str(xml_path(cfg).parent)]
+    roots = [cfg["tracks_dir"], cfg["covers_dir"], *cfg["inbox_dirs"], str(DATA), str(xml_path(cfg).parent),
+             str(aiff_folder(cfg))]
     if not p.exists():
         raise ApiError("Ce fichier n'existe pas (encore) : lance une synchro ou un export")
     if not within(p, roots):
@@ -318,8 +419,11 @@ def api_write_tags(_body=None) -> dict:
             export_rekordbox(lib, cfg)
         except Exception as e:
             log(f"⚠ rekordbox.xml non mis à jour : {e}")
+    waiting = analysis.status(lib)
     log(f"Tags écrits dans {total['ok']} fichier(s) · {total['already']} déjà complet(s)"
-        + (f" · {total['unsupported']} autre format (flac, m4a…) non géré" if total["unsupported"] else "")
+        + (f" · tonalité pas encore connue pour {waiting['pending']} fichier(s) : analyse en cours, relance "
+           f"« Écrire les tags » quand elle sera finie" if waiting.get("pending") else "")
+        + (f" · {total['unsupported']} autre format (flac, opus…) non géré" if total["unsupported"] else "")
         + (f" · {total['odd']} ignoré(s) (structure inhabituelle)" if total["odd"] else "")
         + (f" · {total['errors']} erreur(s)" if total["errors"] else "")
         + (f" · {total['needs_mutagen']} fichier(s) déjà tagué(s) en attente du module mutagen "

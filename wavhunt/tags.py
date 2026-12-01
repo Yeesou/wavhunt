@@ -1,4 +1,4 @@
-"""Tags dans les fichiers (titre, artiste, album, cover…), pour rekordbox, Serato ou Traktor."""
+"""Tags dans les fichiers (titre, artiste, album, tonalité, cover…), pour rekordbox, Serato ou Traktor."""
 from __future__ import annotations
 
 import os
@@ -7,8 +7,9 @@ import shutil
 import struct
 from pathlib import Path
 
-from .core import log, within
+from .core import log, norm_path, within
 from .audio import wav_info
+from . import keys
 
 
 # Les WAV / AIFF des gates n'ont souvent aucun tag : rekordbox (Explorateur, collection, clé USB), Serato ou Traktor
@@ -30,9 +31,10 @@ def _id3_text(fid: str, text: str) -> bytes:
 
 
 def id3v23(title: str, artist: str, genre=None, label=None, url=None, cover: bytes | None = None,
-           cover_mime: str = "image/jpeg", album=None) -> bytes:
+           cover_mime: str = "image/jpeg", album=None, key=None, bpm=None) -> bytes:
     frames = b"".join(_id3_text(fid, str(v)) for fid, v in
-                      (("TIT2", title), ("TPE1", artist), ("TALB", album), ("TCON", genre), ("TPUB", label)) if v)
+                      (("TIT2", title), ("TPE1", artist), ("TALB", album), ("TCON", genre), ("TPUB", label),
+                       ("TKEY", key), ("TBPM", bpm)) if v)
     if url:
         frames += _id3_frame("COMM", b"\x00eng\x00" + url.encode("latin-1", "replace"))
     if cover:
@@ -224,13 +226,77 @@ def write_wav_info(p: Path, want: dict) -> str:
     return "ok"
 
 
+def _mp4_save(p: Path, edit) -> None:
+    """Applique edit(tags) à une copie vérifiée d'un fichier MP4 (m4a), puis remplace l'original."""
+    from mutagen.mp4 import MP4
+    f = MP4(p)
+    before = (f.info.length, f.info.sample_rate)
+    if shutil.disk_usage(p.parent).free < p.stat().st_size + 50_000_000:
+        raise OSError("plus assez de place sur le disque pour écrire sans risque")
+    tmp = p.with_name(f".{p.name}.wavhunt.tmp")
+    shutil.copy2(p, tmp)
+    try:
+        g = MP4(tmp)
+        if g.tags is None:
+            g.add_tags()
+        edit(g.tags)
+        g.save()
+        h = MP4(tmp)
+        if abs(h.info.length - before[0]) > 0.5 or h.info.sample_rate != before[1]:
+            raise OSError("vérification après écriture ratée")
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def complete_mp4(p: Path, want: dict, cover: tuple | None, mime: str) -> str:
+    """Complète les tags d'un m4a/mp4 (titre, artiste, album, genre, label, lien, tonalité, BPM, cover) seulement
+    là où ils manquent, sans toucher au reste. "ok", "already" ; lève une exception en cas d'erreur."""
+    try:
+        from mutagen.mp4 import MP4, MP4Cover, MP4FreeForm
+    except ImportError:
+        raise RuntimeError("module mutagen manquant : python -m pip install -r requirements.txt")
+    f = MP4(p)
+    tags = f.tags or {}
+    has = lambda atom: any(str(x).strip() for x in (tags.get(atom) or []))
+    has_free = lambda atom: any(bytes(x).strip() for x in (tags.get(atom) or []))
+    key_atom, label_atom = "----:com.apple.iTunes:initialkey", "----:com.apple.iTunes:LABEL"
+    if not ((want["title"] and not has("\xa9nam")) or (want["artist"] and not has("\xa9ART"))
+            or (want["album"] and not has("\xa9alb")) or (want.get("genre") and not has("\xa9gen"))
+            or (want.get("label") and not has_free(label_atom)) or (want["url"] and not has("\xa9cmt"))
+            or (want.get("key") and not has_free(key_atom)) or (want.get("bpm") and not has("tmpo"))
+            or (cover and not tags.get("covr"))):
+        return "already"
+
+    def edit(t):
+        for atom, k in (("\xa9nam", "title"), ("\xa9ART", "artist"), ("\xa9alb", "album"),
+                        ("\xa9gen", "genre"), ("\xa9cmt", "url")):
+            if want.get(k) and not any(str(x).strip() for x in (t.get(atom) or [])):
+                t[atom] = [str(want[k])]
+        if want.get("label") and not any(bytes(x).strip() for x in (t.get(label_atom) or [])):
+            t[label_atom] = [MP4FreeForm(str(want["label"]).encode("utf-8"))]
+        if want.get("key") and not any(bytes(x).strip() for x in (t.get(key_atom) or [])):
+            t[key_atom] = [MP4FreeForm(str(want["key"]).encode("utf-8"))]
+        if want.get("bpm") and not t.get("tmpo"):
+            try:
+                t["tmpo"] = [int(round(float(want["bpm"])))]
+            except (TypeError, ValueError):
+                pass
+        if cover and not t.get("covr"):
+            fmt = MP4Cover.FORMAT_PNG if mime == "image/png" else MP4Cover.FORMAT_JPEG
+            t["covr"] = [MP4Cover(cover, imageformat=fmt)]
+
+    _mp4_save(p, edit)
+    return "ok"
+
+
 def complete_id3(p: Path, want: dict, cover: tuple | None) -> str:
     """Fichier qui a déjà un tag ID3 (MP3, ou WAV/AIFF avec chunk id3) : complète titre, artiste, genre, label,
-    commentaire et cover s'ils manquent, sans toucher au reste (cues Serato, BPM…). Rien n'est modifié si titre,
-    artiste et cover sont déjà là. Écrit sur une copie vérifiée, puis remplace l'original."""
+    commentaire, tonalité et cover s'ils manquent, sans toucher au reste (cues Serato, BPM…). Rien n'est modifié si
+    titre, artiste, tonalité et cover sont déjà là. Écrit sur une copie vérifiée, puis remplace l'original."""
     try:
         import mutagen
-        from mutagen.id3 import APIC, COMM, TALB, TCON, TIT2, TPE1, TPUB
+        from mutagen.id3 import APIC, COMM, TALB, TBPM, TCON, TIT2, TKEY, TPE1, TPUB
     except ImportError:
         raise RuntimeError("module mutagen manquant : python -m pip install -r requirements.txt")
     f = mutagen.File(p)
@@ -239,7 +305,8 @@ def complete_id3(p: Path, want: dict, cover: tuple | None) -> str:
     tags = f.tags
     filled = lambda fid: bool(tags) and any(str(x).strip() for fr in tags.getall(fid) for x in getattr(fr, "text", []))
     if not ((want["title"] and not filled("TIT2")) or (want["artist"] and not filled("TPE1"))
-            or (want["album"] and not filled("TALB")) or (cover and not (tags and tags.getall("APIC")))):
+            or (want["album"] and not filled("TALB")) or (want.get("key") and not filled("TKEY"))
+            or (want.get("bpm") and not filled("TBPM")) or (cover and not (tags and tags.getall("APIC")))):
         return "already"
     before = (f.info.length, getattr(f.info, "sample_rate", None))
     if shutil.disk_usage(p.parent).free < p.stat().st_size + 50_000_000:
@@ -254,8 +321,9 @@ def complete_id3(p: Path, want: dict, cover: tuple | None) -> str:
         t = g.tags
         has = lambda fid: any(str(x).strip() for fr in t.getall(fid) for x in getattr(fr, "text", []))
         for fid, cls, key in (("TIT2", TIT2, "title"), ("TPE1", TPE1, "artist"), ("TALB", TALB, "album"),
-                              ("TCON", TCON, "genre"), ("TPUB", TPUB, "label")):
-            if want[key] and not has(fid):
+                              ("TCON", TCON, "genre"), ("TPUB", TPUB, "label"), ("TKEY", TKEY, "key"),
+                              ("TBPM", TBPM, "bpm")):
+            if want.get(key) and not has(fid):
                 t.add(cls(encoding=1, text=[str(want[key])]))
         if want["url"] and not any(c.desc == "" and any(str(x).strip() for x in c.text) for c in t.getall("COMM")):
             t.add(COMM(encoding=1, lang="eng", desc="", text=[want["url"]]))
@@ -289,29 +357,99 @@ def track_files(t: dict) -> list:
     return files
 
 
-def tag_file(p: Path, t: dict, title, cover, mime) -> str:
-    """Complète les tags d'un fichier : "ok", "already", "unsupported" ou "odd". Lève une exception en cas d'erreur."""
+def tag_file(p: Path, t: dict, title, cover, mime, key: str | None = None, bpm: str | None = None) -> str:
+    """Complète les tags d'un fichier (WAV, AIFF, MP3, m4a) : "ok", "already", "unsupported" ou "odd". Lève une
+    exception en cas d'erreur. `key` : tonalité en notation classique (Am, F#m…), écrite dans TKEY (MP3/WAV/AIFF) ou
+    « initialkey » (m4a) si le fichier n'en a pas déjà une ; `bpm` : BPM, dans TBPM ou « tmpo » s'il n'y en a pas."""
     ext = p.suffix.lower()
-    if ext not in (".wav", ".aif", ".aiff", ".mp3"):
-        return "unsupported"  # flac, m4a… : pas encore géré
+    if ext not in (".wav", ".aif", ".aiff", ".mp3", ".m4a", ".mp4"):
+        return "unsupported"  # flac, opus… : pas encore géré
     artist = t.get("artist") or ""
     # album = titre (usage des singles) : sinon les lecteurs rangent tout dans un même « album inconnu »
     # et n'affichent qu'une seule pochette pour tous les sons
     want = {"title": title or p.stem, "artist": artist, "album": title or p.stem, "genre": t.get("genre"),
-            "label": t.get("label"), "url": t.get("url")}
+            "label": t.get("label"), "url": t.get("url"), "key": key, "bpm": bpm}
+    if ext in (".m4a", ".mp4"):
+        return complete_mp4(p, want, cover, mime)
     # WAV : bloc INFO d'abord (c'est lui que lisent rekordbox et Windows), puis le tag ID3 (Serato, Traktor…)
     r_info = write_wav_info(p, want) if ext == ".wav" else "already"
     r = "already"
     if ext != ".mp3":  # WAV/AIFF sans aucun tag ID3 : ajout rapide à la fin du fichier
         r = write_file_tag(p, id3v23(want["title"], artist, want["genre"], want["label"], want["url"],
-                                     cover, mime, album=want["album"]))
+                                     cover, mime, album=want["album"], key=key, bpm=bpm))
     if r == "already":  # tag existant : on complète ce qui manque
         r = complete_id3(p, want, (cover, mime) if cover else None)
     return "ok" if "ok" in (r, r_info) else r
 
 
-def tag_track_files(t: dict, cfg: dict) -> dict:
-    """Complète les tags du fichier principal et des autres versions d'un son (seulement dans le dossier de sons)."""
+def key_for_tag(t: dict, p: Path, cfg: dict, analyze: bool = False) -> str | None:
+    """Tonalité à écrire dans un fichier (notation classique). analyze=True : analyse tout de suite un fichier qui
+    ne l'a pas encore été (nouveau fichier : ≈ 1 à 2 s) ; sinon seulement le résultat déjà connu."""
+    main = bool(t.get("local_path")) and norm_path(t["local_path"]) == norm_path(p)
+    if main and t.get("key_manual"):  # corrigée à la main : prime sur l'analyse
+        return keys.classic(t["key_manual"])
+    if not cfg.get("detect_keys", True):
+        return None
+    if analyze and keys.can_analyze(p) and keys.needs_analysis(p) and not keys.keydetect.available():
+        keys.analyze(p)  # tonalité + grille, utilisée aussi par bpm_for_tag
+    return keys.classic(keys.file_key(t, p))
+
+
+def bpm_for_tag(p: Path, cfg: dict) -> str | None:
+    """BPM à écrire dans un fichier : seulement une grille sûre (kick régulier), "160" ou "159.50"."""
+    if not cfg.get("detect_keys", True):
+        return None
+    g = keys.grid(p)
+    if not g or not g.get("sure"):
+        return None
+    b = float(g["bpm"])
+    return str(int(round(b))) if abs(b - round(b)) < 0.001 else f"{b:.2f}"
+
+
+def set_key_tag(p: Path, key: str) -> str:
+    """Remplace la tonalité (TKEY, ou « initialkey » pour un m4a) : correction à la main. "ok", "same" ou
+    "unsupported". Écrit sur une copie vérifiée, puis remplace l'original."""
+    import mutagen
+    f = mutagen.File(p)
+    if f is None or f.tags is None:
+        return "unsupported"
+    if not hasattr(f.tags, "getall"):  # MP4 (m4a) : pas d'ID3, la tonalité est un champ libre « initialkey »
+        if p.suffix.lower() not in (".m4a", ".mp4"):
+            return "unsupported"
+        from mutagen.mp4 import MP4FreeForm
+        atom = "----:com.apple.iTunes:initialkey"
+        if [bytes(x).decode("utf-8", "replace") for x in (f.tags.get(atom) or [])] == [key]:
+            return "same"
+
+        def edit(t):
+            t[atom] = [MP4FreeForm(key.encode("utf-8"))]
+
+        _mp4_save(p, edit)
+        return "ok"
+    from mutagen.id3 import TKEY
+    if [str(x) for fr in f.tags.getall("TKEY") for x in fr.text] == [key]:
+        return "same"
+    before = (f.info.length, getattr(f.info, "sample_rate", None))
+    tmp = p.with_name(f".{p.name}.wavhunt.tmp")
+    shutil.copy2(p, tmp)
+    try:
+        g = mutagen.File(tmp)
+        version = 4 if g.tags.version[:2] == (2, 4) else 3
+        g.tags.delall("TKEY")
+        g.tags.add(TKEY(encoding=1, text=[key]))
+        g.save(v2_version=version)
+        h = mutagen.File(tmp)
+        if abs(h.info.length - before[0]) > 0.5 or getattr(h.info, "sample_rate", None) != before[1]:
+            raise OSError("vérification après écriture ratée")
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return "ok"
+
+
+def tag_track_files(t: dict, cfg: dict, analyze: bool = False) -> dict:
+    """Complète les tags du fichier principal et des autres versions d'un son (seulement dans le dossier de sons).
+    analyze=True : analyse la tonalité des fichiers qui ne l'ont pas encore été (nouveaux fichiers)."""
     out = {"ok": 0, "already": 0, "unsupported": 0, "odd": 0, "errors": 0}
     cover, mime = cover_of(t)
     for s_path, title in track_files(t):
@@ -319,7 +457,8 @@ def tag_track_files(t: dict, cfg: dict) -> dict:
         if not p.is_file() or not within(p, [cfg["tracks_dir"]]):
             continue
         try:
-            out[tag_file(p, t, title, cover, mime)] += 1
+            key = key_for_tag(t, p, cfg, analyze)  # analyse d'abord (tonalité + grille) si demandé
+            out[tag_file(p, t, title, cover, mime, key, bpm_for_tag(p, cfg))] += 1
         except Exception as e:
             if "mutagen" in str(e):  # module pas installé : un seul message clair au lieu d'une erreur par fichier
                 out["needs_mutagen"] = out.get("needs_mutagen", 0) + 1

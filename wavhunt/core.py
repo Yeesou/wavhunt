@@ -112,6 +112,9 @@ DEFAULT_CONFIG = {
     "write_tags": True,  # compléter titre/artiste/cover dans les fichiers importés, liés ou téléchargés
     "aiff_enabled": False,  # dossier AIFF « prêt pour rekordbox » tenu à jour (les originaux ne bougent pas)
     "aiff_dir": "",  # vide = « <dossier de sons> AIFF », à côté
+    "detect_keys": True,  # tonalité (modèle d'OpenKeyScan) et BPM/grille des fichiers, en tâche de fond
+    "export_grid": True,  # BPM + grille (calée sur le kick) dans rekordbox.xml, à la place de l'analyse rekordbox
+    "key_notation": "camelot",  # affichage : camelot (8A), classic (Am) ou openkey (1m)
     "ui_accent": "acid",
     "ui_density": "comfortable",
 }

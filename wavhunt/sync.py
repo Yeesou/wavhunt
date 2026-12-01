@@ -18,10 +18,11 @@ from .core import (
 from .matching import Matcher, best_pairs
 from .audio import probe_audio
 from .soundcloud import SoundCloud, artwork
-from .links import inspect_link
+from .links import add_prices, description_links, inspect_link
 from .library import build_entry, derive, in_scope
 from .tags import tag_track_files
 from .rekordbox import export_rekordbox, mirror_all
+from . import analysis
 
 
 def filename_from_cd(cd: str | None) -> str | None:
@@ -192,6 +193,11 @@ def sync(download: bool = True, covers: bool = True) -> dict:
     urls |= {r["purchase_url"] for _d, r in liked
              if r.get("purchase_url") and wanted(old.get(r["id"])) and not has_local(old.get(r["id"]))}
     urls |= {r["purchase_url"] for r in manual_raws if r.get("purchase_url") and not has_local(old.get(r["id"]))}
+    # liens multi-plateformes et raccourcis des descriptions (free DL, stores cachés derrière)
+    todo_raws = [r for _u, _p, raws in fetched for r in raws if not has_local(old.get(r["id"]))]
+    todo_raws += [r for _d, r in liked if wanted(old.get(r["id"])) and not has_local(old.get(r["id"]))]
+    todo_raws += [r for r in manual_raws if not has_local(old.get(r["id"]))]
+    urls |= {u for r in todo_raws for u in description_links(r)}
     link_cache = read_json(LINKS_PATH, {})
     with ThreadPoolExecutor(6) as ex:
         infos = dict(zip(urls, ex.map(lambda u: inspect_link(u, link_cache, sc.s), urls)))
@@ -270,6 +276,15 @@ def sync(download: bool = True, covers: bool = True) -> dict:
     for t in entries:
         t["file"] = probe_audio(Path(t["local_path"]), t.get("duration"), cfg["lq_kbps"]) if t.get("local_path") else None
 
+    # prix des sons à acheter (Bandcamp, Hardstyle.com, Hardtunes, iTunes ; gardés une semaine dans .links.json)
+    try:
+        n_prices = add_prices([t for t in entries if in_scope(t)], link_cache, sc.s)
+        write_json(LINKS_PATH, link_cache)
+        if n_prices:
+            log(f"{n_prices} prix de boutique lu(s)")
+    except Exception as e:
+        log(f"  ⚠ prix des boutiques : {e}")
+
     if covers:  # pas de covers pour les likes « à trier »
         n = sync_covers([t for t in entries if in_scope(t)], cfg)
         if n:
@@ -277,7 +292,7 @@ def sync(download: bool = True, covers: bool = True) -> dict:
 
     if downloaded and cfg.get("write_tags"):  # après les covers, pour les inclure dans le tag
         for t in entries:
-            if t["id"] in downloaded and tag_track_files(t, cfg)["ok"]:
+            if t["id"] in downloaded and tag_track_files(t, cfg, analyze=True)["ok"]:
                 t["file"] = probe_audio(Path(t["local_path"]), t.get("duration"), cfg["lq_kbps"])
 
     if cfg.get("aiff_enabled"):  # dossier AIFF « prêt pour rekordbox » : seulement ce qui a changé
@@ -327,6 +342,7 @@ def start_sync(download: bool, covers: bool = True) -> bool:
             SYNC_STATE["error"] = str(e)
         finally:
             SYNC_STATE.update(running=False, finished_at=now_iso())
+        analysis.start()  # tonalité des nouveaux fichiers, en tâche de fond
 
     threading.Thread(target=run, daemon=True).start()
     return True

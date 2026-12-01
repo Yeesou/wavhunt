@@ -7,6 +7,7 @@ function pass(t) {
   if (S.hideIgnored && t.ignored) return false;
   if (S.hideRemoved && t.removed) return false;
   if (S.onlyNew && !isNew(t)) return false;
+  if (S.onlyCheck && !needsCheck(t)) return false;
   if (S.playlist === LIKES ? !t.liked_at : S.playlist === MANUAL ? !offPl(t) : S.playlist && !t.playlists.includes(S.playlist)) return false;
   return matchQ(t, S.q);
 }
@@ -15,6 +16,8 @@ const SORTS = {
   title: t => norm(t.title), status: t => ORDER.indexOf(t.status), duration: t => t.duration || 0,
   genre: t => norm(t.genre || "~"), date: t => t.created_at || "",
   file: t => t.file ? (t.file.lossless ? 10000 : 0) + (t.file.kbps || 0) : -1,
+  key: t => t.key?.camelot ? parseInt(t.key.camelot) * 2 + (t.key.camelot.endsWith("B") ? 1 : 0) : 99,  // ordre de la roue
+  bpm: t => t.grid?.bpm ?? 999,
   playlist: t => { const i = LIB.playlists.findIndex(p => t.playlists.includes(p.slug)); return i < 0 ? 99 : i; },
 };
 const LSORTS = {title: t => norm(t.title), liked: t => t.liked_at || "", status: t => ORDER.indexOf(t.status), duration: t => t.duration || 0, genre: t => norm(t.genre || "~")};
@@ -67,6 +70,7 @@ function renderSide() {
   $$(".todo-pl").forEach(s => { s.innerHTML = opts; s.value = S.todoPl || ""; });
   $$("[data-hide-ign]").forEach(c => c.checked = S.hideIgnored);
   updateOrphBadge();
+  renderRb();
   $("#playlists").innerHTML = LIB.playlists.map(p => {
     const ts = p.track_ids.map(id => BYID.get(id)).filter(t => t && !(S.hideIgnored && t.ignored));
     const loc = ts.filter(t => t.status === "local").length;
@@ -114,6 +118,12 @@ function renderTracksHead() {
       : "Tes playlists SoundCloud, les likes que tu gardes et les sons ajoutés à la main.";
   }
   const pool = LIB.tracks.filter(pass);
+  const nCheck = LIB.tracks.filter(needsCheck).length;
+  $("#nCheck").textContent = nCheck || "";
+  $("#onlyCheckWrap").hidden = !nCheck && !S.onlyCheck;
+  $("#onlyCheck").checked = S.onlyCheck;
+  $("#keyNot").hidden = !LIB.keys?.enabled || !!LIB.keys.unavailable;
+  $$("#keyNot button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.notation === LIB.config.key_notation)));
   $("#statusChips").innerHTML = ORDER.map(k => `<button class="chip" data-status="${k}" aria-pressed="${S.statuses.includes(k)}"><i class="dot b-${k}"></i>${STATUS[k].label}<b>${pool.filter(t => t.status === k).length}</b></button>`).join("")
     + (S.statuses.length ? `<button class="chip" data-status="">${ic("x", "sm")}Tout</button>` : "");
 }
@@ -128,11 +138,13 @@ function renderRows() {
     : `${ic("search")}Aucun son ne correspond aux filtres.`;
   $("#rows").innerHTML = list.map(t => `
     <tr class="click ${t.ignored ? "ign" : ""} ${OPEN === t.id ? "sel" : ""} ${PLAYING?.id === t.id ? "playing" : ""}" data-id="${t.id}" tabindex="0">
-      <td class="c-cover"><div class="cover-wrap"><img class="cover" loading="lazy" src="${esc(thumb(t))}" alt="">${t.local_path ? `<button class="cover-play" data-play="${t.id}" aria-label="Écouter ${esc(t.title)}">${ic(PLAYING?.id === t.id && !audio.paused ? "pause" : "play")}</button>` : ""}</div></td>
+      <td class="c-cover"><div class="cover-wrap"><img class="cover" loading="lazy" ${coverSrc(t)} alt="">${t.local_path ? `<button class="cover-play" data-play="${t.id}" aria-label="Écouter ${esc(t.title)}">${ic(PLAYING?.id === t.id && !audio.paused ? "pause" : "play")}</button>` : ""}</div></td>
       <td><div class="tt">${esc(t.title)}${isNew(t) ? ' <span class="tag new">NEW</span>' : ""}</div><div class="ta">${esc(t.artist)}</div></td>
       <td class="c-pl">${plChips(t)}</td>
       <td>${stPill(t)}${actionLink(t)}</td>
       <td class="num c-dur">${fmtDur(t.duration)}</td>
+      <td class="c-key">${t.local_path ? keyBadge(t) : ""}</td>
+      <td class="c-bpm">${t.local_path ? bpmCell(t) : ""}</td>
       <td class="c-genre ta">${esc(t.genre || "")}</td>
       <td class="c-file">${fileBadge(t.file)}</td>
       <td class="num c-date">${fmtDate(t.created_at)}</td>
@@ -167,7 +179,7 @@ function groups(list, keyFn, rankFn) {
 }
 function todoRow(t, cell) {
   return `<tr class="click ${t.ignored ? "ign" : ""} ${OPEN === t.id ? "sel" : ""}" data-id="${t.id}" tabindex="0">
-    <td class="c-cover"><img class="cover" loading="lazy" src="${esc(thumb(t))}" alt=""></td>
+    <td class="c-cover"><img class="cover" loading="lazy" ${coverSrc(t)} alt=""></td>
     <td><div class="tt">${esc(t.title)}</div><div class="ta">${esc(t.artist)}</div></td>
     <td class="c-pl">${plChips(t)}</td>
     <td class="num c-dur">${fmtDur(t.duration)}</td>
@@ -184,10 +196,19 @@ function searchLinks(t) {
 function renderBuy() {
   const list = todoList("buy");
   const g = groups(list, t => storeOf(t).key, (k, ts) => storeOf(ts[0]).rank);
-  $("#buyCount").textContent = `${list.length} son${list.length > 1 ? "s" : ""}`;
-  $("#buyList").innerHTML = list.length ? todoTable("Lien", g.map(([k, ts]) => `<tbody>${grpRow(k, ts.length, k === "Autres liens" ? "boutiques de label ou liens multi-plateformes sans store reconnu" : "")}${ts.sort(byArtist).map(t => {
+  const all = priceTotal(list);
+  $("#buyCount").textContent = `${list.length} son${list.length > 1 ? "s" : ""}` + (all.txt ? ` · ${all.txt} pour les ${all.known} prix connus` : "");
+  const grpNote = (k, ts) => {
+    if (k === "Autres liens") return "boutiques de label ou liens multi-plateformes sans store reconnu";
+    if (k.startsWith("Beatport")) return "Beatport ne donne pas ses prix aux applis : clique pour les voir";
+    const p = priceTotal(ts);
+    if (!p.txt) return "";
+    const albums = ts.length - p.items;
+    return `${p.txt}${p.known < ts.length ? ` pour ${p.known} prix connus` : ""}${albums > 0 && p.known === ts.length ? ` · ${p.items} achat${p.items > 1 ? "s" : ""} pour ${ts.length} sons (albums)` : ""}`;
+  };
+  $("#buyList").innerHTML = list.length ? todoTable("Lien", g.map(([k, ts]) => `<tbody>${grpRow(k, ts.length, grpNote(k, ts))}${ts.sort(byArtist).map(t => {
       const s = storeOf(t);
-      return todoRow(t, `<a class="btn sm" ${ext(t.acquire_url)}>${s.other ? `${ic("ext", "sm")}${esc(s.name)}` : `${ic("cart", "sm")}Acheter`}</a>${t.acquire_note ? `<div class="act">${esc(t.acquire_note)}</div>` : ""}`);
+      return todoRow(t, `<div class="buy-cell"><a class="btn sm" ${ext(t.acquire_url)}>${s.other ? `${ic("ext", "sm")}${esc(s.name)}` : `${ic("cart", "sm")}Acheter`}</a>${priceTag(mainStore(t)?.price)}</div>${t.acquire_note ? `<div class="act">${esc(t.acquire_note)}</div>` : ""}`);
     }).join("")}</tbody>`).join(""))
     : empty("check", "Rien à acheter" + (S.todoPl ? " dans cette playlist." : "."));
 }
@@ -230,7 +251,7 @@ function renderLikes() {
   $("#likesCount").textContent = `${list.length} like${list.length > 1 ? "s" : ""}`;
   $("#likesRows").innerHTML = list.map(t => `
     <tr class="click ${OPEN === t.id ? "sel" : ""}" data-id="${t.id}" tabindex="0">
-      <td class="c-cover"><img class="cover" loading="lazy" src="${esc(thumb(t))}" alt=""></td>
+      <td class="c-cover"><img class="cover" loading="lazy" ${coverSrc(t)} alt=""></td>
       <td><div class="tt">${esc(t.title)}${isNew(t) ? ' <span class="tag new">NEW</span>' : ""}</div><div class="ta">${esc(t.artist)}</div></td>
       <td class="num">${fmtDate(t.liked_at)}</td>
       <td>${stPill(t)}${actionLink(t)}</td>

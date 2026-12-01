@@ -86,7 +86,7 @@ async function renderSettings(refetch = true) {
     </section>
 
     <section class="set-card"><h2>rekordbox</h2>
-      ${setRow("Titre, artiste et cover dans les fichiers", "rekordbox, Serato, Traktor et les CDJ lisent les infos <b>dans le fichier</b>. Beaucoup de fichiers de gates n'en ont pas (WAV sans tag, MP3 au tag vide) : titres vides, pas de pochette. Ce bouton complète titre, artiste, genre, label, lien SoundCloud et cover là où ils manquent, dans les WAV, AIFF et MP3. Le son n'est pas modifié et le reste des tags (cues Serato, BPM…) est gardé.",
+      ${setRow("Titre, artiste et cover dans les fichiers", "rekordbox, Serato, Traktor et les CDJ lisent les infos <b>dans le fichier</b>. Beaucoup de fichiers de gates n'en ont pas (WAV sans tag, MP3 au tag vide) : titres vides, pas de pochette. Ce bouton complète titre, artiste, genre, label, lien SoundCloud, tonalité et cover là où ils manquent, dans les WAV, AIFF, MP3 et M4A. Le son n'est pas modifié et le reste des tags (cues Serato, BPM…) est gardé.",
         `<div><button class="btn btn-primary sm" data-write-tags>${ic("check", "sm")}Écrire les tags</button></div>
          <label class="switch"><input type="checkbox" data-set="write_tags" ${c.write_tags ? "checked" : ""}><span class="track"></span><span>Faire pareil pour chaque nouveau fichier (import, liaison, DL)</span></label>
          <div class="set-note">WAV : titre, artiste et album vont aussi dans le bloc INFO, le seul que rekordbox lit pour ce format.</div>`)}
@@ -96,7 +96,15 @@ async function renderSettings(refetch = true) {
          <div><button class="btn btn-primary sm" data-build-aiff>${ic("sync", "sm")}Créer / mettre à jour le dossier AIFF</button></div>
          <label class="switch"><input type="checkbox" data-set="aiff_enabled" ${c.aiff_enabled ? "checked" : ""}><span class="track"></span><span>Le tenir à jour tout seul (synchro, import, DL) et y faire pointer rekordbox.xml</span></label>
          <div class="set-note">Les WAV en 32 bits flottants (illisibles sur CDJ) y sont copiés tels quels.</div>`)}
-      ${setRow("Importer dans rekordbox", "Dans rekordbox, <b>Import Folder</b> (menu Fichier → Importer), puis choisis <b>un</b> des deux dossiers : tes fichiers d'origine, ou le dossier AIFF (covers visibles pour les WAV). Titre, artiste et cover viennent des fichiers. Pour les sons déjà dans ta collection : sélectionne-les, clic droit → <i>Reload Tag</i>.",
+      ${setRow("Tonalité <span class=\"tag\">OpenKeyScan</span>", `Wavhunt estime la tonalité de chaque fichier avec le modèle d'<a ${ext("https://openkeyscan.com")}>OpenKeyScan</a> : un réseau de neurones entraîné sur de la musique électronique, qui tourne sur ton ordinateur (rien n'est envoyé). Elle va dans <code>rekordbox.xml</code> et, avec <b>Écrire les tags</b> ou pour chaque nouveau fichier, dans le fichier lui-même (tag TKEY, lu par rekordbox, Serato et Traktor).<br><br>
+        Une tonalité marquée <b>?</b> est incertaine : vérifie-la à l'oreille et corrige-la dans la fiche du son. Dans rekordbox, décoche <b>KEY</b> dans <i>Préférences → Analyse</i> pour qu'il garde ces tonalités au lieu de recalculer les siennes.`,
+        `<label class="switch"><input type="checkbox" data-set="detect_keys" ${c.detect_keys ? "checked" : ""}><span class="track"></span><span>Analyser la tonalité et le BPM des fichiers</span></label>
+         <div class="path-ctl"><span class="set-note" style="margin-right:4px">Notation</span>${sel("key_notation", c.key_notation, [["camelot", "Camelot (8A)"], ["classic", "Classique (Am)"], ["openkey", "Open Key (1m)"]])}</div>
+         <div class="set-note">${keysStatus()}</div>`)}
+      ${setRow("BPM et grille <span class=\"tag\">calés sur le kick</span>", `Sur de la hard techno, l'analyse de rekordbox se cale souvent sur le contretemps (la grille et le phrasing sont décalés d'un demi-temps), met 80 au lieu de 160 ou des BPM « presque entiers » qui dérivent. Wavhunt cale la grille sur l'attaque du kick, avec un BPM exact, et l'écrit dans <code>rekordbox.xml</code> (et le BPM dans le tag TBPM des fichiers). Les sons sans kick régulier (marqués <b>?</b>) gardent la grille de rekordbox.<br><br>
+        La grille n'arrive dans rekordbox que par <code>rekordbox.xml</code>, pas par « Import Folder » (un fichier audio ne peut pas la contenir : rekordbox doit alors la calculer, et BPM/Grid ne se décoche pas). Dans le nœud <i>rekordbox xml</i>, clic droit sur une playlist → <b>Import To Collection</b> (ça remplace aussi les infos des sons déjà dans ta collection), décoche <b>KEY</b> (et BPM/Grid si possible) dans <i>Préférences → Analyse</i>, puis analyse pour la forme d'onde et le phrasing. Vérifie sur quelques sons que la grille est restée sur le kick. Le bouton <b>ⓘ</b> du bloc rekordbox (barre latérale) détaille les étapes.`,
+        `<label class="switch"><input type="checkbox" data-set="export_grid" ${c.export_grid ? "checked" : ""} ${c.detect_keys ? "" : "disabled"}><span class="track"></span><span>Envoyer BPM et grille à rekordbox</span></label>`)}
+      ${setRow("Importer dans rekordbox","Dans rekordbox, <b>Import Folder</b> (menu Fichier → Importer), puis choisis <b>un</b> des deux dossiers : tes fichiers d'origine, ou le dossier AIFF (covers visibles pour les WAV). Titre, artiste et cover viennent des fichiers. Pour les sons déjà dans ta collection : sélectionne-les, clic droit → <i>Reload Tag</i>.",
         `<div class="path-ctl"><code class="path-show">${esc(c.tracks_dir)}</code><button class="btn sm" data-copy-path="${esc(c.tracks_dir)}">${ic("copy", "sm")}Copier</button></div>
          <div class="path-ctl"><code class="path-show">${esc(SETTINGS.aiff_effective)}</code><button class="btn sm" data-copy-path="${esc(SETTINGS.aiff_effective)}">${ic("copy", "sm")}Copier</button></div>`)}
       <details class="set-sub"><summary>Optionnel : tes playlists SoundCloud avec rekordbox.xml</summary>
@@ -132,10 +140,20 @@ async function buildAiff() {  // dossier AIFF « prêt pour rekordbox » : seule
     if (S.tab === "settings") renderSettings(true);
   } catch (err) { toast(err.message, true); }
 }
+function keysStatus() {
+  const k = LIB?.keys;
+  if (!k) return "";
+  if (k.unavailable) return `Indisponible : ${esc(k.unavailable)} (python -m pip install -r requirements.txt, puis relance l'app).`;
+  if (!k.enabled) return "Désactivée : seules les tonalités corrigées à la main sont gardées.";
+  if (k.running) return `Analyse en cours : ${k.done}/${k.total} fichiers (≈ 1 à 2 s par fichier)…`;
+  return k.files ? `${k.files - (k.pending || 0)}/${k.files} fichiers analysés.` : "Aucun fichier à analyser pour l'instant.";
+}
 async function saveSettings(patch, msg = "Enregistré") {
   try {
     SETTINGS = await api("/api/settings", patch);
     if ("ui_accent" in patch || "ui_density" in patch) applyTheme(SETTINGS.config.ui_accent, SETTINGS.config.ui_density);
+    if ("key_notation" in patch) { LIB.config.key_notation = SETTINGS.config.key_notation; renderRows(); if (OPEN) renderDrawer(OPEN); }
+    if ("detect_keys" in patch || "export_grid" in patch) await load();
     renderSettings(false);
     if (msg) toast(msg);
     if (Object.keys(patch).some(k => ["tracks_dir", "covers_dir", "inbox_dirs", "likes", "rekordbox_xml"].includes(k))) { INBOX = null; await load(); }
@@ -156,17 +174,7 @@ $("#settingsBody").addEventListener("click", async e => {
     await buildAiff();
     el.disabled = false;
   } else if ("writeTags" in d) {
-    if (!confirm("Compléter les tags de tes fichiers (WAV, AIFF, MP3) : titre, artiste, genre, label et cover, seulement là où ils manquent ?\n\nLe son n'est pas modifié, les infos déjà présentes (cues Serato, BPM…) sont gardées, et un fichier qui a déjà titre, artiste et cover n'est pas touché.")) return;
-    el.disabled = true;
-    toast("Écriture des tags… ça peut prendre une minute ou deux");
-    try {
-      const r = await api("/api/tags", {});
-      toast(`Tags écrits dans ${r.ok} fichier${r.ok > 1 ? "s" : ""}` + (r.already ? ` · ${r.already} déjà complet${r.already > 1 ? "s" : ""}` : "")
-        + (r.unsupported ? ` · ${r.unsupported} flac/m4a/… non géré${r.unsupported > 1 ? "s" : ""}` : "") + (r.errors || r.odd ? ` · ${r.errors + r.odd} ignoré(s), voir le Journal` : ""));
-      if (r.needs_mutagen) toast(`${r.needs_mutagen} fichier(s) déjà tagués (MP3…) n'ont pas pu être complétés : il manque le module mutagen. Lance « python -m pip install -r requirements.txt », relance l'app et reclique.`, true);
-      await load();
-    } catch (err) { toast(err.message, true); }
-    el.disabled = false;
+    await writeTags(el);  // même action que le bouton de la barre latérale (app.js)
   } else if ("pick" in d) {
     const p = await pickFolder(c[d.pick] && !c[d.pick].endsWith(".xml") ? c[d.pick] : "");
     if (p) saveSettings({[d.pick]: p});

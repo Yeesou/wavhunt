@@ -4,11 +4,15 @@ Modules, du socle vers l'interface (chacun n'importe que ceux d'avant) :
   core        nom et dossiers de l'app, réglages, journal, bibliothèque, token, chemins
   matching    nettoyer les titres, associer des fichiers aux sons
   audio       format et qualité des fichiers, forme d'onde, WAV -> AIFF
+  keydetect   tonalité d'un fichier (modèle d'OpenKeyScan, numpy + onnxruntime)
+  beatgrid    BPM et grille d'un fichier, calés sur l'attaque du kick (numpy)
+  keys        notations de tonalité, cache d'analyse (tonalité + grille), tonalité d'un son
   soundcloud  client de l'API SoundCloud
   links       liens « Buy it » (gates, stores)
   library     fiche d'un son et son statut
   tags        tags dans les fichiers (titre, artiste, cover)
   rekordbox   dossier AIFF à côté, rekordbox.xml
+  analysis    analyse de tonalité et de grille en tâche de fond
   sync        synchronisation SoundCloud
   inbox       fichiers téléchargés à trier
   api         actions de l'interface sur la bibliothèque

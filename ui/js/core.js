@@ -21,11 +21,11 @@ const store = {
   set(k, v) { try { localStorage.setItem("hq:" + k, JSON.stringify(v)); } catch {} },
 };
 const S = Object.assign({sort: {key: "status", dir: 1}, lsort: {key: "liked", dir: -1}, statuses: [], playlist: null,
-  todoPl: "", q: "", hideIgnored: true, hideRemoved: true, onlyNew: false, tab: "tracks"}, store.get("state", {}));
+  todoPl: "", q: "", hideIgnored: true, hideRemoved: true, onlyNew: false, onlyCheck: false, tab: "tracks"}, store.get("state", {}));
 S.q = "";
 if (!["tracks", "likes", "buy", "none", "inbox", "orphans", "log", "settings"].includes(S.tab)) S.tab = "tracks";
 const persist = () => store.set("state", {sort: S.sort, lsort: S.lsort, statuses: S.statuses, playlist: S.playlist,
-  todoPl: S.todoPl, hideIgnored: S.hideIgnored, hideRemoved: S.hideRemoved, tab: S.tab});
+  todoPl: S.todoPl, hideIgnored: S.hideIgnored, hideRemoved: S.hideRemoved, onlyCheck: S.onlyCheck, tab: S.tab});
 
 let LIB = null, BYID = new Map(), OPEN = null, INBOX = null, poll = null;
 
@@ -41,8 +41,23 @@ async function api(path, body) {
 
 /* ── helpers ─────────────────────────────────────────────── */
 const media = p => "/media?path=" + encodeURIComponent(p);
-const thumb = t => t.cover_path ? media(t.cover_path) : (t.artwork_url || "").replace(/-t\d+x\d+\./, "-large.");
-const bigCover = t => t.cover_path ? media(t.cover_path) : (t.artwork_url || "");
+const remoteCover = (t, big = false) => big ? (t.artwork_url || "") : (t.artwork_url || "").replace(/-t\d+x\d+\./, "-large.");
+const thumb = t => t.cover_path ? media(t.cover_path) : remoteCover(t);
+const bigCover = t => t.cover_path ? media(t.cover_path) : remoteCover(t, true);
+const BLANK_IMG = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+/* src d'une cover, avec l'artwork SoundCloud en secours si le fichier local a disparu */
+const coverSrc = (t, big = false) => {
+  const local = t.cover_path ? media(t.cover_path) : "", remote = remoteCover(t, big);
+  return `src="${esc(local || remote || BLANK_IMG)}"${local && remote ? ` data-cover-fallback="${esc(remote)}"` : ""}`;
+};
+/* une image qui ne charge pas (cover supprimée, dossier changé…) : artwork SoundCloud, puis pixel transparent */
+addEventListener("error", e => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement)) return;
+  const fallback = img.dataset.coverFallback;
+  if (fallback) { delete img.dataset.coverFallback; img.src = fallback; return; }
+  if (img.getAttribute("src") !== BLANK_IMG) img.src = BLANK_IMG;
+}, true);
 const fmtDur = s => { if (!s || !isFinite(s)) return "0:00"; s = Math.floor(s); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const fmtDate = d => d ? new Date(d).toLocaleDateString("fr-FR", {day: "2-digit", month: "short", year: "2-digit"}) : "—";
 const fmtSize = b => b ? (b / 1048576).toFixed(b > 1e8 ? 0 : 1) + " Mo" : "";
@@ -54,7 +69,42 @@ const isNew = t => (LIB.last_sync?.added_ids || []).includes(t.id);
 const ext = u => `target="_blank" rel="noopener" href="${esc(u)}"`;
 const svcName = (t, url) => (t.stores || []).find(s => s.url === url)?.name || host(url);
 const stPill = t => `<span class="st ${STATUS[t.status].cls}"><i class="led"></i>${STATUS[t.status].label}</span>`;
-const matchQ = (t, q) => !q || norm(q).split(/\s+/).every(w => norm([t.name, t.artist, t.title, t.uploader, t.genre, t.label, t.notes, t.tags].join(" ")).includes(w));
+const matchQ = (t, q) => !q || norm(q).split(/\s+/).every(w => norm([t.name, t.artist, t.title, t.uploader, t.genre, t.label, t.notes, t.tags, keyWords(t)].join(" ")).includes(w));
+
+/* ── tonalité (Camelot 1A-12A mineures, 1B-12B majeures ; même ordre que wavhunt/keydetect.py) ── */
+const CAMELOT = [...Array(24)].map((_, i) => `${i % 12 + 1}${i < 12 ? "A" : "B"}`);
+const KEY_CLASSIC = ["Abm", "Ebm", "Bbm", "Fm", "Cm", "Gm", "Dm", "Am", "Em", "Bm", "F#m", "C#m", "B", "F#", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E"];
+const KEY_UNSURE = 0.4;  // en dessous : souvent faux (vérifié contre rekordbox sur une vraie bibliothèque)
+const keyClassic = c => KEY_CLASSIC[CAMELOT.indexOf(c)] || "";
+const keyOpen = c => `${(parseInt(c) + 4) % 12 + 1}${c.endsWith("A") ? "m" : "d"}`;
+const fmtKey = (c, n = LIB?.config?.key_notation) => !c ? "" : n === "classic" ? keyClassic(c) : n === "openkey" ? keyOpen(c) : c;
+const keyAll = c => c ? `${keyClassic(c)} · ${c} · ${keyOpen(c)}` : "";
+const keyWords = t => t.key?.camelot ? `${t.key.camelot} ${keyClassic(t.key.camelot)}` : "";
+const keyUnsure = k => !!k && k.src !== "manual" && k.conf != null && k.conf < KEY_UNSURE;
+// à vérifier à l'oreille : tonalité incertaine, ou kick pas assez régulier (rekordbox garde sa grille)
+const needsCheck = t => !!t.local_path && !t.triage && !t.removed && (keyUnsure(t.key) || (!!t.grid && !t.grid.sure));
+const fmtBpm = b => b == null ? "" : Math.abs(b - Math.round(b)) < 0.001 ? String(Math.round(b)) : b.toFixed(2);
+function bpmCell(t) {
+  const g = t.grid;
+  if (!g) {
+    const waiting = !t.grid_error && t.local_path && LIB.keys?.enabled && !LIB.keys.unavailable;
+    return `<span class="faint" title="${esc(t.grid_error || (waiting ? "Analyse en attente" : ""))}">${waiting ? "…" : "—"}</span>`;
+  }
+  const tip = g.sure ? `${fmtBpm(g.bpm)} BPM · premier temps à ${(g.inizio * 1000).toFixed(0)} ms · grille calée sur le kick`
+    : `${fmtBpm(g.bpm)} BPM · kick pas assez régulier : grille laissée à rekordbox`;
+  return `<span class="num${g.sure ? "" : " faint"}" title="${esc(tip)}">${fmtBpm(g.bpm)}${g.sure ? "" : "?"}</span>`;
+}
+function keyBadge(t, big = false) {
+  const k = t.key;
+  if (!k || !k.camelot) {
+    const waiting = !k && t.local_path && LIB.keys?.enabled && !LIB.keys.unavailable;
+    return `<span class="faint" title="${esc(k?.error || (waiting ? "Analyse en attente" : ""))}">${waiting ? "…" : "—"}</span>`;
+  }
+  const unsure = keyUnsure(k);
+  const tip = k.src === "manual" ? `Corrigée à la main${k.auto && k.auto !== k.camelot ? ` (analyse : ${fmtKey(k.auto)})` : ""}`
+    : `${keyAll(k.camelot)} · confiance ${Math.round(k.conf * 100)} %${unsure ? ` : incertaine, vérifie à l'oreille (2e choix ${fmtKey(k.second)})` : ""}`;
+  return `<span class="key${big ? " big" : ""}${unsure ? " unsure" : ""}${k.src === "manual" ? " manual" : ""}" style="--kh:${(parseInt(k.camelot) - 1) * 30}" title="${esc(tip)}"><i></i>${esc(fmtKey(k.camelot))}${unsure ? "?" : ""}</span>`;
+}
 
 function fileBadge(f) {
   if (!f || !f.ext) return '<span class="faint">—</span>';
@@ -74,10 +124,21 @@ function actionLink(t) {
   if (t.acquire_url) return `<a class="act" ${ext(t.acquire_url)}>${esc(svcName(t, t.acquire_url))} ${ic("ext", "sm")}</a>`;
   return "";
 }
-const KIND_LABEL = {gate: "DL contre support", store: "achat WAV/AIFF", store_lossy: "achat mp3/aac", stream: "streaming"};
+const KIND_LABEL = {direct: "DL direct", gate: "DL contre support", store: "achat WAV/AIFF", store_lossy: "achat mp3/aac", stream: "streaming"};
 function storeLinks(t) {
   const list = (t.stores || []).filter(s => s.url !== t.acquire_url || (t.stores || []).length > 1);
-  return list.length ? `<div class="stores">${list.map(s => `<a class="store k-${s.kind}" ${ext(s.url)}>${esc(s.name)}<small>${KIND_LABEL[s.kind] || ""}</small></a>`).join("")}</div>` : "";
+  return list.length ? `<div class="stores">${list.map(s => `<a class="store k-${s.kind}" ${ext(s.url)}>${esc(s.name)}<small>${KIND_LABEL[s.kind] || ""}${s.price ? ` · ${esc(s.price.text)}${s.price.what === "album" ? " l'album" : ""}` : ""}</small></a>`).join("")}</div>` : "";
+}
+/* prix lus sur la boutique (Bandcamp, Hardstyle.com, Hardtunes, iTunes ; pas Beatport, qui bloque) */
+const mainStore = t => (t.stores || []).find(s => s.url === t.acquire_url);
+const priceTag = p => !p ? "" : `<span class="price" title="${p.from ? "prix minimum demandé, tu peux payer plus" : "prix affiché par la boutique"}">${esc(p.text)}${p.what === "album" ? "<small> l'album</small>" : p.what === "sortie" ? "<small> la sortie</small>" : ""}</span>`;
+function priceTotal(list) {  // un album partagé par plusieurs sons n'est compté qu'une fois
+  const seen = new Map();
+  for (const t of list) { const s = mainStore(t); if (s?.price && !s.price.free) seen.set(s.url, s.price); }
+  const byCur = {};
+  for (const p of seen.values()) byCur[p.currency || "?"] = (byCur[p.currency || "?"] || 0) + p.amount;
+  const txt = Object.entries(byCur).map(([c, a]) => `${a.toFixed(2).replace(".", ",")} ${({EUR: "€", USD: "$", GBP: "£"})[c] || c}`).join(" + ");
+  return {txt, items: seen.size, known: list.filter(t => mainStore(t)?.price).length};
 }
 function toast(msg, err = false) {
   const d = document.createElement("div");
