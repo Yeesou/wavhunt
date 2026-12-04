@@ -80,7 +80,7 @@ const keyOpen = c => `${(parseInt(c) + 4) % 12 + 1}${c.endsWith("A") ? "m" : "d"
 const fmtKey = (c, n = LIB?.config?.key_notation) => !c ? "" : n === "classic" ? keyClassic(c) : n === "openkey" ? keyOpen(c) : c;
 const keyAll = c => c ? `${keyClassic(c)} · ${c} · ${keyOpen(c)}` : "";
 const keyWords = t => t.key?.camelot ? `${t.key.camelot} ${keyClassic(t.key.camelot)}` : "";
-const keyUnsure = k => !!k && k.src !== "manual" && k.conf != null && k.conf < KEY_UNSURE;
+const keyUnsure = k => !!k && k.src === "auto" && k.conf != null && k.conf < KEY_UNSURE;
 // à vérifier à l'oreille : tonalité incertaine, ou kick pas assez régulier (rekordbox garde sa grille)
 const needsCheck = t => !!t.local_path && !t.triage && !t.removed && (keyUnsure(t.key) || (!!t.grid && !t.grid.sure));
 const fmtBpm = b => b == null ? "" : Math.abs(b - Math.round(b)) < 0.001 ? String(Math.round(b)) : b.toFixed(2);
@@ -88,11 +88,14 @@ function bpmCell(t) {
   const g = t.grid;
   if (!g) {
     const waiting = !t.grid_error && t.local_path && LIB.keys?.enabled && !LIB.keys.unavailable;
-    return `<span class="faint" title="${esc(t.grid_error || (waiting ? "Analyse en attente" : ""))}">${waiting ? "…" : "—"}</span>`;
+    if (t.grid_error && t.local_path) return `<button class="bpm-btn faint" data-grid="${t.id}" title="${esc(t.grid_error)} · clique pour caler la grille à la main">—</button>`;
+    return `<span class="faint" title="${esc(waiting ? "Analyse en attente" : "")}">${waiting ? "…" : "—"}</span>`;
   }
-  const tip = g.sure ? `${fmtBpm(g.bpm)} BPM · premier temps à ${(g.inizio * 1000).toFixed(0)} ms · grille calée sur le kick`
+  const tip = g.src === "manual" ? `${fmtBpm(g.bpm)} BPM · grille calée à la main`
+    : g.src === "rekordbox" ? `${fmtBpm(g.bpm)} BPM · grille reprise de rekordbox${g.markers > 1 ? ` (${g.markers} marqueurs)` : ""}`
+    : g.sure ? `${fmtBpm(g.bpm)} BPM · premier temps à ${(g.inizio * 1000).toFixed(0)} ms · grille calée sur le kick`
     : `${fmtBpm(g.bpm)} BPM · kick pas assez régulier : grille laissée à rekordbox`;
-  return `<span class="num${g.sure ? "" : " faint"}" title="${esc(tip)}">${fmtBpm(g.bpm)}${g.sure ? "" : "?"}</span>`;
+  return `<button class="bpm-btn num${g.sure ? "" : " faint"}${g.src === "manual" || g.src === "rekordbox" ? " man" : ""}" data-grid="${t.id}" title="${esc(tip)} · clique pour vérifier ou caler la grille">${fmtBpm(g.bpm)}${g.sure ? "" : "?"}</button>`;
 }
 function keyBadge(t, big = false) {
   const k = t.key;

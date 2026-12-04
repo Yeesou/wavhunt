@@ -9,8 +9,9 @@ mêmes filtres (fenêtre de Hann, normalisés L1), mais tout à la fréquence d'
 rééchantillonner octave par octave. tools/keymodel/parity.py vérifie qu'on retrouve les tonalités d'OpenKeyScan.
 
 numpy, onnxruntime et soundfile sont importés à la demande : sans eux, available() renvoie False et le reste de
-Wavhunt fonctionne normalement. Les formats que libsndfile ne lit pas (m4a, aac, opus) passent par ffmpeg s'il est
-installé (ou par le paquet imageio-ffmpeg) ; sinon ils restent simplement non analysés.
+Wavhunt fonctionne normalement. Les fichiers que libsndfile ne lit pas (m4a, aac, opus, ou un FLAC dont l'en-tête
+n'indique pas la durée) passent par ffmpeg s'il est installé (ou par le paquet imageio-ffmpeg) ; sinon ils restent
+simplement non analysés.
 """
 from __future__ import annotations
 
@@ -156,17 +157,29 @@ def unsupported_reason(path) -> str | None:
     return f"format {ext.lstrip('.') or 'inconnu'} non pris en charge pour la tonalité"
 
 
+def _sf_mono(path: Path):
+    """Lecture native (soundfile). Refuse les fichiers dont l'en-tête annonce un nombre de trames absurde : un FLAC
+    encodé à la volée (ffmpeg) a total_samples = 0, libsndfile le présente alors avec 2^63-1 trames et échoue en
+    essayant d'allouer le tableau correspondant (« array is too big »)."""
+    import numpy as np
+    import soundfile as sf
+    info = sf.info(str(path))
+    if info.frames >= 2 ** 32:  # ≈ 27 h à 44,1 kHz : aucun fichier de musique légitime
+        raise ValueError("nombre d'échantillons inconnu dans l'en-tête")
+    data, sr = sf.read(str(path), dtype="float32", always_2d=True)
+    return np.ascontiguousarray(data.mean(axis=1)), int(sr)
+
+
 def load_mono(path: Path):
     """Signal mono float32 et fréquence d'échantillonnage. soundfile d'abord (WAV, AIFF, FLAC, MP3, OGG), puis
-    ffmpeg pour ce qu'il ne sait pas lire (m4a, aac, opus), rééchantillonné à 44,1 kHz en PCM 16 bits."""
+    ffmpeg pour ce qu'il ne sait pas lire (m4a, aac, opus, ou un FLAC sans durée dans l'en-tête),
+    rééchantillonné à 44,1 kHz en PCM 16 bits."""
     import numpy as np
     p = Path(path)
     try:
-        import soundfile as sf
-        data, sr = sf.read(str(p), dtype="float32", always_2d=True)
-        return np.ascontiguousarray(data.mean(axis=1)), int(sr)
+        return _sf_mono(p)
     except Exception:
-        if p.suffix.lower() not in FFMPEG_EXTS or not ffmpeg_exe():
+        if not ffmpeg_exe():
             raise
     cmd = [str(ffmpeg_exe()), "-v", "error", "-nostdin", "-i", str(p), "-map", "0:a:0", "-ac", "1",
            "-ar", str(REF_SR), "-f", "s16le", "-acodec", "pcm_s16le", "-"]

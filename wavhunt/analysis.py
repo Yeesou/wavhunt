@@ -15,7 +15,8 @@ from .core import LOCK, load_config, load_lib, log, norm_path, now_iso, save_lib
 from . import keydetect, keys
 from .rekordbox import export_rekordbox, mirror_all
 
-STATE = {"running": False, "done": 0, "total": 0, "current": None, "finished_at": None, "errors": 0}
+STATE = {"running": False, "done": 0, "total": 0, "current": None, "current_path": None,
+         "finished_at": None, "errors": 0}
 _again = threading.Event()
 _stop = threading.Event()
 _start_lock = threading.Lock()
@@ -89,6 +90,7 @@ def _run() -> None:
                 if _stop.is_set() or not load_config().get("detect_keys", True):
                     break
                 STATE["current"] = p.name
+                STATE["current_path"] = str(p)
                 try:
                     if keys.needs_analysis(p) and p.is_file():
                         e = keys.analyze(p)
@@ -100,6 +102,7 @@ def _run() -> None:
                     STATE["errors"] += 1
                     log(f"  ⚠ tonalité de {p.name} : {ex}")
                 STATE["done"] += 1
+                STATE["current_path"] = None
             if analysed:
                 log(f"Tonalités : {analysed} fichier(s) analysé(s) en {time.time() - t0:.0f} s")
             if _stop.is_set() or not _again.is_set():
@@ -119,4 +122,4 @@ def _run() -> None:
                 except Exception as e:
                     log(f"⚠ rekordbox.xml non mis à jour : {e}")
     finally:
-        STATE.update(running=False, current=None, finished_at=now_iso())
+        STATE.update(running=False, current=None, current_path=None, finished_at=now_iso())

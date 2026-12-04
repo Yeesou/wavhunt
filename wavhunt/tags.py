@@ -395,15 +395,61 @@ def key_for_tag(t: dict, p: Path, cfg: dict, analyze: bool = False) -> str | Non
     return keys.classic(keys.file_key(t, p))
 
 
-def bpm_for_tag(p: Path, cfg: dict) -> str | None:
-    """BPM à écrire dans un fichier : seulement une grille sûre (kick régulier), "160" ou "159.50"."""
-    if not cfg.get("detect_keys", True):
+def bpm_text(b: float) -> str:
+    return str(int(round(b))) if abs(b - round(b)) < 0.001 else f"{b:.2f}"
+
+
+def bpm_for_tag(p: Path, cfg: dict, t: dict | None = None) -> str | None:
+    """BPM à écrire dans un fichier : la grille calée à la main (fichier principal de `t`), sinon une grille sûre de
+    l'analyse (kick régulier) ; "160" ou "159.50"."""
+    manual = keys.manual_grid(t, p)
+    if not cfg.get("detect_keys", True) and not manual and not keys.rb_grid(p):  # analyse coupée : tes réglages seulement
         return None
-    g = keys.grid(p)
+    g = keys.grid(p, manual)
     if not g or not g.get("sure"):
         return None
-    b = float(g["bpm"])
-    return str(int(round(b))) if abs(b - round(b)) < 0.001 else f"{b:.2f}"
+    return bpm_text(float(g["bpm"]))
+
+
+def set_bpm_tag(p: Path, bpm: str) -> str:
+    """Remplace le BPM (TBPM, ou « tmpo » pour un m4a) après un calage de grille à la main : "ok", "same" ou
+    "unsupported". Écrit sur une copie vérifiée, puis remplace l'original (échoue proprement si le fichier est
+    ouvert ailleurs)."""
+    import mutagen
+    f = mutagen.File(p)
+    if f is None or f.tags is None:
+        return "unsupported"
+    if not hasattr(f.tags, "getall"):  # MP4 (m4a) : « tmpo » est un entier
+        if p.suffix.lower() not in (".m4a", ".mp4"):
+            return "unsupported"
+        val = int(round(float(bpm)))
+        if list(f.tags.get("tmpo") or []) == [val]:
+            return "same"
+
+        def edit(t):
+            t["tmpo"] = [val]
+
+        _mp4_save(p, edit)
+        return "ok"
+    from mutagen.id3 import TBPM
+    if [str(x) for fr in f.tags.getall("TBPM") for x in fr.text] == [bpm]:
+        return "same"
+    before = (f.info.length, getattr(f.info, "sample_rate", None))
+    tmp = p.with_name(f".{p.name}.wavhunt.tmp")
+    shutil.copy2(p, tmp)
+    try:
+        g = mutagen.File(tmp)
+        version = 4 if g.tags.version[:2] == (2, 4) else 3
+        g.tags.delall("TBPM")
+        g.tags.add(TBPM(encoding=1, text=[bpm]))
+        g.save(v2_version=version)
+        h = mutagen.File(tmp)
+        if abs(h.info.length - before[0]) > 0.5 or getattr(h.info, "sample_rate", None) != before[1]:
+            raise OSError("vérification après écriture ratée")
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return "ok"
 
 
 def set_key_tag(p: Path, key: str) -> str:
@@ -447,6 +493,19 @@ def set_key_tag(p: Path, key: str) -> str:
     return "ok"
 
 
+def write_key_bpm(p: Path, t: dict, key: str | None = None, bpm: str | None = None) -> None:
+    """Remplace la tonalité (notation classique) et/ou le BPM d'un fichier d'un son. Un fichier sans tags reçoit
+    d'abord les siens (titre, artiste, cover : tag_file), sinon set_key_tag / set_bpm_tag n'auraient rien à
+    remplacer. Lève une exception si le fichier est verrouillé."""
+    cover, mime = cover_of(t)
+    title = next((ti for sp, ti in track_files(t) if norm_path(sp) == norm_path(p)), t.get("title"))
+    tag_file(p, t, title, cover, mime, key, bpm)
+    if key:
+        set_key_tag(p, key)
+    if bpm:
+        set_bpm_tag(p, bpm)
+
+
 def tag_track_files(t: dict, cfg: dict, analyze: bool = False) -> dict:
     """Complète les tags du fichier principal et des autres versions d'un son (seulement dans le dossier de sons).
     analyze=True : analyse la tonalité des fichiers qui ne l'ont pas encore été (nouveaux fichiers)."""
@@ -458,7 +517,7 @@ def tag_track_files(t: dict, cfg: dict, analyze: bool = False) -> dict:
             continue
         try:
             key = key_for_tag(t, p, cfg, analyze)  # analyse d'abord (tonalité + grille) si demandé
-            out[tag_file(p, t, title, cover, mime, key, bpm_for_tag(p, cfg))] += 1
+            out[tag_file(p, t, title, cover, mime, key, bpm_for_tag(p, cfg, t))] += 1
         except Exception as e:
             if "mutagen" in str(e):  # module pas installé : un seul message clair au lieu d'une erreur par fichier
                 out["needs_mutagen"] = out.get("needs_mutagen", 0) + 1

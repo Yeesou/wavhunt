@@ -23,6 +23,8 @@ try { const t = JSON.parse(localStorage.getItem("hq:theme") || "null");
 <script defer src="js/files.js"></script>
 <script defer src="js/settings.js"></script>
 <script defer src="js/player.js"></script>
+<script defer src="js/grid.js"></script>
+<script defer src="js/rbimport.js"></script>
 <script defer src="js/app.js"></script>
 </head>
 <body>
@@ -106,6 +108,7 @@ try { const t = JSON.parse(localStorage.getItem("hq:theme") || "null");
         <button class="btn" id="btnTags" title="Complète titre, artiste, tonalité, BPM et cover dans tes fichiers, là où ils manquent"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Écrire les tags</button>
         <button class="btn" id="btnAiff" title="Copie chaque WAV en AIFF (même son, covers visibles dans rekordbox et sur CDJ) dans un dossier à côté : tes fichiers ne bougent pas"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg><span class="lbl">Dossier AIFF</span></button>
         <button class="btn" id="btnXml"><svg class="i" aria-hidden="true"><use href="#i-usb"/></svg>Export rekordbox</button>
+        <button class="btn" id="btnRbImport" title="Ce que tu as réglé dans rekordbox (grilles, tonalités, repères) revient dans Wavhunt, avec les fichiers qu'il ne connaît pas"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>Reprendre de rekordbox</button>
         <p><a href="#" id="xmlLink" title="Afficher le fichier"><code>rekordbox.xml</code></a> : playlists, tonalités et grilles<span id="aiffNote"></span>. <a href="#" id="rbHelpLink">Comment l'importer</a></p>
       </section>
     </div>

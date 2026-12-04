@@ -100,6 +100,7 @@ DEFAULT_CONFIG = {
     "covers_dir": str(MUSIC_DIR / "Wavhunt" / "covers"),
     "inbox_dirs": [str(_user_dir("downloads"))],
     "rekordbox_xml": "",  # vide = rekordbox.xml dans le dossier des sons
+    "rekordbox_collection": "",  # export XML de ta collection rekordbox à reprendre ; vide = Musique\rekordbox-collection.xml
     "filename_template": "{artist} - {title}",
     "cover_size": "t500x500",
     "download_covers": "all",

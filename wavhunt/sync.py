@@ -16,7 +16,7 @@ from .core import (
     make_basename, norm_path, now_iso, read_json, save_lib, scan_files, token_expiry, unique_path, write_json
 )
 from .matching import Matcher, best_pairs
-from .audio import probe_audio
+from .audio import duration_of, probe_audio
 from .soundcloud import SoundCloud, artwork
 from .links import add_prices, description_links, inspect_link
 from .library import build_entry, derive, in_scope
@@ -71,9 +71,21 @@ def download_track(sc: SoundCloud, t: dict, cfg: dict) -> bool:
     return True
 
 
+SAME_MIX_S = 2.0  # même durée à 2 s près : le même mix dans un autre fichier (format, qualité), pas une autre version
+
+
+def same_mix(a, b) -> bool:
+    """Deux fichiers du même mix (l'ancien m4a et le FLAC qui l'a remplacé…) : durées connues et égales à 2 s près.
+    Une vraie autre version (Extended, Radio Edit, sans predrop) dure autrement."""
+    da, db = duration_of(a), duration_of(b)
+    return bool(da and db and abs(da - db) < SAME_MIX_S)
+
+
 def reconcile_local(entries: list[dict], cfg: dict) -> tuple[int, int]:
     """Vérifie les liens existants, associe automatiquement les fichiers du dossier de sons, puis rattache
-    les fichiers restants comme « autre version » d'un son déjà en local (Extended / Radio Edit / DJ Cut…)."""
+    les fichiers restants comme « autre version » d'un son déjà en local (Extended / Radio Edit / DJ Cut…).
+    Jamais touchés : les fichiers remplacés par un meilleur (replaced_files, voir api._mark_replaced), et, comme autre
+    version, un fichier du même mix que le principal (same_mix) : ils deviendraient des doublons dans rekordbox."""
     files = scan_files(cfg["tracks_dir"], AUDIO_EXT)
     linked = set()
     for t in entries:
@@ -85,7 +97,12 @@ def reconcile_local(entries: list[dict], cfg: dict) -> tuple[int, int]:
             t["local_path"], t["match"], t["file"] = None, None, None
         t["alt_paths"] = [p for p in (t.get("alt_paths") or []) if Path(p).exists() and t.get("local_path")]
         linked |= {norm_path(p) for p in t["alt_paths"]}
-    free = [f for f in files if norm_path(f["path"]) not in linked]
+        if t.get("replaced_files"):  # fichier remplacé disparu (supprimé, nettoyé) : la référence part avec lui
+            t["replaced_files"] = [p for p in t["replaced_files"] if Path(p).exists()]
+    # Un fichier remplacé par un meilleur (import, liaison) reste dans « Fichiers non liés » : jamais ré-associé ni
+    # rattaché comme « autre version » automatiquement (sinon il revient dans rekordbox comme un doublon)
+    replaced = {norm_path(p) for t in entries for p in t.get("replaced_files") or []}
+    free = [f for f in files if norm_path(f["path"]) not in linked and norm_path(f["path"]) not in replaced]
     for f in free:
         f["duration"] = probe_audio(Path(f["path"])).get("duration")
     todo = [t for t in entries if not t.get("local_path") and (t.get("match") or {}).get("method") != "unlinked"]
@@ -104,7 +121,8 @@ def reconcile_local(entries: list[dict], cfg: dict) -> tuple[int, int]:
             continue
         s, t = max(((m.score(f, o), o) for o in owners), key=lambda x: x[0], default=(0, None))
         if t and s >= cfg["alt_threshold"] and \
-                norm_path(f["path"]) not in {norm_path(p) for p in t.get("alt_rejected") or []}:
+                norm_path(f["path"]) not in {norm_path(p) for p in t.get("alt_rejected") or []} and \
+                not same_mix(f["path"], t["local_path"]):
             t["alt_paths"].append(f["path"])
             linked.add(norm_path(f["path"]))
             n_alt += 1

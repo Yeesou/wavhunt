@@ -193,7 +193,7 @@ function startPolling() {
 
 /* ── événements ─────────────────────────────────────────── */
 document.addEventListener("click", async e => {
-  const el = e.target.closest("[data-pl-remove],#plNew,#plCancel,#menuBtn,#scrim,[data-status],[data-nav],[data-sort],[data-lsort],[data-tab],[data-play],[data-prev],[data-reveal],[data-link],[data-alt-link],[data-alt-main],[data-alt-remove],[data-want],[data-ignore],[data-copy],[data-import],[data-import-row],[data-det-import],[data-det-skip],[data-open],[data-close],[data-unlink],[data-find],[data-sc-orph],[data-sc-dl],[data-ign-file],[data-unign-file],[data-forget],[data-key-use],[data-check-only],#rows tr[data-id],#likesRows tr[data-id],#buyList tr[data-id],#noneList tr[data-id]");
+  const el = e.target.closest("[data-pl-remove],#plNew,#plCancel,#menuBtn,#scrim,[data-status],[data-nav],[data-sort],[data-lsort],[data-tab],[data-play],[data-prev],[data-reveal],[data-link],[data-alt-link],[data-alt-main],[data-alt-remove],[data-want],[data-ignore],[data-copy],[data-import],[data-import-row],[data-det-import],[data-det-skip],[data-open],[data-close],[data-unlink],[data-find],[data-sc-orph],[data-sc-dl],[data-ign-file],[data-unign-file],[data-forget],[data-key-use],[data-check-only],[data-grid],#rows tr[data-id],#likesRows tr[data-id],#buyList tr[data-id],#noneList tr[data-id]");
   if (!el) return;
   const link = e.target.closest("a[href]");
   if (link && !link.hasAttribute("data-open") && !link.hasAttribute("data-reveal") && !link.hasAttribute("data-tab")) return;
@@ -242,7 +242,7 @@ document.addEventListener("click", async e => {
   } else if ("unlink" in d) {
     if (confirm("Délier ce fichier ? Il n'est pas supprimé, et ne sera plus associé automatiquement à ce son.")) act(() => api("/api/link", {id: +d.unlink, path: null}), "Fichier délié");
   } else if ("find" in d) { loadCandidates(+d.find);
-  } else if ("scOrph" in d) { const f = LIB.orphans[+d.scOrph]; if (f) openScFind(f, "link");
+  } else if ("scOrph" in d) { const f = LIB.orphans[+d.scOrph]; if (f) openScFind(f, "link", f.rekordbox ? `${f.rekordbox.artist} ${f.rekordbox.title}`.trim() : undefined);
   } else if ("scDl" in d) { const f = INBOX?.files.find(x => tpKey(x) === d.scDl); if (f) openScFind(f, "import");
   } else if ("ignFile" in d || "unignFile" in d) {
     const ignored = "ignFile" in d;
@@ -258,6 +258,7 @@ document.addEventListener("click", async e => {
       closeDrawer(); act(() => api("/api/track", {id: t.id, forget: true}), "Retiré de ta liste (fichier conservé)");
     }
   } else if ("keyUse" in d) { setKey(+d.id, d.keyUse);
+  } else if ("grid" in d) { const t = BYID.get(+d.grid); if (t) openGrid(t);
   } else if ("checkOnly" in d) { showToCheck();
   } else if ("open" in d) { go("tracks"); renderDrawer(+d.open);
   } else if ("close" in d) { closeDrawer();

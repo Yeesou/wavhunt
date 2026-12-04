@@ -102,24 +102,29 @@ function keySection(t) {
   if (!k) info = ks.unavailable ? `<p class="muted">Analyse indisponible : ${esc(ks.unavailable)}.</p>`
     : !ks.enabled ? '<p class="muted">Analyse désactivée (Paramètres › rekordbox).</p>' : '<p class="muted">Pas encore analysé : l\'analyse tourne en tâche de fond.</p>';
   else if (!k.camelot) info = `<p class="bad">${esc(k.error || "Analyse impossible")}</p>`;
-  else if (k.src === "manual") info = `<p class="muted">Corrigée à la main${k.auto ? ` · l'analyse donnait ${esc(fmtKey(k.auto))} (${esc(keyClassic(k.auto))})` : ""}.</p>`;
+  else if (k.src === "manual" || k.src === "rekordbox") info = `<p class="muted">${k.src === "manual" ? "Corrigée à la main" : "Reprise de rekordbox"}${k.auto ? ` · l'analyse donnait ${esc(fmtKey(k.auto))} (${esc(keyClassic(k.auto))})` : ""}.</p>`;
   else info = `<p class="${keyUnsure(k) ? "warn" : "muted"}">Analyse OpenKeyScan · confiance ${Math.round(k.conf * 100)} %${keyUnsure(k)
       ? ` : <b>incertaine</b>, vérifie à l'oreille. 2e choix : ${esc(fmtKey(k.second))} (${esc(keyClassic(k.second))}).` : "."}</p>`;
   const tagNote = k?.tag && k.tag !== k.camelot ? `<p class="muted">Le fichier contenait déjà une tonalité : <b>${esc(fmtKey(k.tag))}</b> (${esc(keyClassic(k.tag))}), écrite par l'artiste, le label ou un autre logiciel. <button class="btn sm" data-key-use="${esc(k.tag)}" data-id="${t.id}">Utiliser celle-ci</button></p>` : "";
-  const opt = c => `<option value="${c}" ${k?.src === "manual" && k.camelot === c ? "selected" : ""}>${esc(fmtKey(c))}${LIB.config.key_notation === "classic" ? ` · ${c}` : ` · ${keyClassic(c)}`}</option>`;
+  const chosen = k?.src === "manual" || k?.src === "rekordbox";  // corrigée ici ou reprise de rekordbox
+  const opt = c => `<option value="${c}" ${chosen && k.camelot === c ? "selected" : ""}>${esc(fmtKey(c))}${LIB.config.key_notation === "classic" ? ` · ${c}` : ` · ${keyClassic(c)}`}</option>`;
   const alts = Object.entries(t.alt_keys || {}).filter(([, c]) => c);
   const g = t.grid;
+  const sent = LIB.config.export_grid ? " Envoyée à rekordbox par rekordbox.xml." : "";
+  const first = g ? `premier temps à <span class="num">${(g.inizio * 1000).toFixed(0)} ms</span> (temps ${g.battito} de la mesure)` : "";
+  const gridBtn = t.local_path && (g || t.grid_error) ? `<div class="btns" style="margin-top:10px"><button class="btn sm${g && g.sure ? "" : " btn-primary"}" data-grid="${t.id}">${ic("play", "sm")}${g && g.src === "manual" ? "Modifier la grille" : g && g.sure ? "Vérifier la grille à l'écoute" : "Caler la grille à l'écoute"}</button></div>` : "";
   const tempo = g ? `<dl class="meta" style="margin-top:14px">
       <dt>BPM</dt><dd><b class="num" style="color:var(--fg);font-size:14px">${esc(fmtBpm(g.bpm))}</b></dd>
-      <dt>Grille</dt><dd>${g.sure
-        ? `calée sur le kick : premier temps à <span class="num">${(g.inizio * 1000).toFixed(0)} ms</span> (temps ${g.battito} de la mesure), écart moyen <span class="num">${g.res_ms.toFixed(1)} ms</span>.${LIB.config.export_grid ? " Envoyée à rekordbox par rekordbox.xml." : ""}`
-        : `<span class="warn">kick pas assez régulier (écart moyen ${g.res_ms.toFixed(1)} ms) : la grille de rekordbox est gardée.</span>`}</dd></dl>`
-    : t.grid_error ? `<p class="muted">Grille : ${esc(t.grid_error)}.</p>` : "";
+      <dt>Grille</dt><dd>${g.src === "manual" || g.src === "rekordbox"
+        ? `<b>${g.src === "manual" ? "calée à la main" : "reprise de rekordbox"}</b> : ${first}${g.markers > 1 ? `, ${g.markers} marqueurs (tempo qui change)` : ""}.${t.grid_auto ? ` L'analyse donnait ${esc(fmtBpm(t.grid_auto.bpm))} BPM.` : ""}${g.src === "rekordbox" ? " Renvoyée telle quelle par rekordbox.xml." : sent}`
+        : g.sure ? `calée sur le kick : ${first}, écart moyen <span class="num">${(g.res_ms ?? 0).toFixed(1)} ms</span>.${sent}`
+        : `<span class="warn">kick pas assez régulier (écart moyen ${(g.res_ms ?? 0).toFixed(1)} ms) : la grille de rekordbox est gardée. Tu peux la caler toi-même à l'écoute.</span>`}</dd></dl>${gridBtn}`
+    : t.grid_error ? `<p class="muted">Grille : ${esc(t.grid_error)}.</p>${gridBtn}` : "";
   return `<section class="d-sec"><h3>Tonalité et tempo</h3>
     <div class="key-row">${keyBadge(t, true)}${k?.camelot ? `<span class="num">${esc(keyAll(k.camelot))}</span>` : ""}</div>
     ${info}${tagNote}
     <label class="key-fix">Corriger <select id="keySel" aria-label="Corriger la tonalité">
-      <option value="" ${k?.src !== "manual" ? "selected" : ""}>${k?.auto || (k?.src === "auto" && k.camelot) ? `Analyse (${esc(fmtKey(k.auto || k.camelot))})` : "Analyse automatique"}</option>
+      <option value="" ${!chosen ? "selected" : ""}>${k?.auto || (k?.src === "auto" && k.camelot) ? `Analyse (${esc(fmtKey(k.auto || k.camelot))})` : "Analyse automatique"}</option>
       <optgroup label="Mineures (A)">${CAMELOT.slice(0, 12).map(opt).join("")}</optgroup>
       <optgroup label="Majeures (B)">${CAMELOT.slice(12).map(opt).join("")}</optgroup></select></label>
     ${alts.length ? `<div class="set-note">Autres versions : ${alts.map(([p, c]) => `${esc(p.split(/[\\/]/).pop())} → <b>${esc(fmtKey(c))}</b>`).join(" · ")}</div>` : ""}

@@ -24,10 +24,12 @@ from .sync import start_sync
 from . import analysis
 from .inbox import api_candidates, api_inbox
 from .api import (
-    api_build_aiff, api_ignore_file, api_import, api_key_passage, api_key_passages, api_library, api_link,
-    api_playlists, api_rekordbox, api_reveal, api_track, api_write_tags
+    api_build_aiff, api_clean_orphans, api_ignore_file, api_import, api_key_passage, api_key_passages, api_library,
+    api_link, api_playlists, api_rekordbox, api_reveal, api_track, api_write_tags, api_grid, api_segment,
+    api_dedupe_versions
 )
 from .adopt import api_adopt, api_sc_search
+from .rbimport import api_rekordbox_import
 from .settings import api_pick_folder, api_settings_get, api_settings_save, api_token
 
 
@@ -74,11 +76,13 @@ class Handler(BaseHTTPRequestHandler):
     def _host_ok(self) -> bool:
         return (self.headers.get("Host") or "").split(":")[0] in ("127.0.0.1", "localhost")
 
-    def _send(self, code: int, body: bytes, ctype: str):
+    def _send(self, code: int, body: bytes, ctype: str, headers: dict | None = None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -105,6 +109,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"peaks": wav_peaks(p) if ok else None})
             if u.path == "/api/key-passages":
                 return self._json(api_key_passages(int(q["id"][0])))
+            if u.path == "/api/segment":  # extrait audio pour l'éditeur de grille (+ durée totale du fichier)
+                wav, total = api_segment(int(q["id"][0]), float(q.get("start", ["0"])[0]), float(q.get("dur", ["24"])[0]))
+                return self._send(200, wav, "audio/wav", {"X-Duration": f"{total:.3f}"})
             if u.path == "/api/candidates":
                 return self._json(api_candidates(int(q["id"][0])))
             if u.path == "/api/sc-search":
@@ -136,7 +143,9 @@ class Handler(BaseHTTPRequestHandler):
                       "/api/track": api_track, "/api/link": api_link, "/api/import": api_import,
                       "/api/reveal": api_reveal, "/api/rekordbox": api_rekordbox, "/api/adopt": api_adopt,
                       "/api/tags": api_write_tags, "/api/aiff-folder": api_build_aiff,
-                      "/api/ignore-file": api_ignore_file, "/api/key-passage": api_key_passage}
+                      "/api/ignore-file": api_ignore_file, "/api/key-passage": api_key_passage,
+                      "/api/clean-orphans": api_clean_orphans, "/api/grid": api_grid,
+                      "/api/rekordbox-import": api_rekordbox_import, "/api/dedupe-versions": api_dedupe_versions}
             if u.path == "/api/playlists":  # modifie config.json puis relance une synchro
                 res = api_playlists(body)
                 start_sync(bool(body.get("download", True)))

@@ -12,19 +12,19 @@ from pathlib import Path
 import requests
 
 from .core import (
-    AUDIO_EXT, ApiError, CONFIG_PATH, DATA, LINKS_PATH, LOCK, SYNC_STATE, TOKEN_PATH, UA, find_track, load_config,
+    AUDIO_EXT, LOSSY, ApiError, CONFIG_PATH, DATA, LINKS_PATH, LOCK, SYNC_STATE, TOKEN_PATH, UA, find_track, load_config,
     load_lib, load_token, log, make_basename, norm_path, now_iso, read_json, require_idle, save_lib, scan_files,
     token_expiry, unique_path, within, write_json, xml_path
 )
 from .matching import Matcher
-from .audio import probe_audio
+from .audio import duration_of, probe_audio
 from .soundcloud import SoundCloud, clean_sc_url
 from .links import classify, inspect_link
 from .library import derive
 from . import keys
-from .tags import set_key_tag, tag_file, tag_track_files, track_files, cover_of
+from .tags import bpm_text, set_key_tag, tag_file, tag_track_files, track_files, cover_of, write_key_bpm
 from .rekordbox import aiff_folder, export_rekordbox, mirror_all, mirror_taken, mirror_track
-from . import analysis
+from . import analysis, cleanup, rbimport
 
 
 def annotate_keys(t: dict, cfg: dict) -> dict:
@@ -34,9 +34,17 @@ def annotate_keys(t: dict, cfg: dict) -> dict:
         k = None  # détection désactivée : seulement les tonalités corrigées à la main
     t["key"] = k
     on = cfg.get("detect_keys", True)
-    t["alt_keys"] = {p: (keys.cached(p) or {}).get("camelot") for p in t.get("alt_paths") or []} if on else {}
+    t["alt_keys"] = {p: keys.file_key(t, p) for p in t.get("alt_paths") or []} if on else {}
     e = keys.entry(t["local_path"]) if on and t.get("local_path") else None
-    t["grid"] = keys.grid(t["local_path"]) if e else None  # BPM + premier temps, calés sur le kick
+    # BPM + premier temps, dans le temps du son décodé (celui du lecteur et de l'éditeur de grille) : calée à la
+    # main si c'est le cas, sinon reprise de rekordbox, sinon celle de l'analyse (calée sur le kick)
+    manual = keys.manual_grid(t, t["local_path"]) if t.get("local_path") else None
+    rb = keys.rb_grid(t["local_path"]) if t.get("local_path") and not manual else None
+    raw = keys.grid_raw(t["local_path"]) if e else None
+    t["grid"] = ({**manual, "src": "manual"} if manual
+                 else {**keys.to_decoded(t["local_path"], rb), "markers": len(rb["markers"])} if rb
+                 else {**raw, "src": "auto"} if raw else None)
+    t["grid_auto"] = raw
     t["grid_error"] = e.get("grid_error") if e else None
     return t
 
@@ -56,6 +64,7 @@ def api_library() -> dict:
             linked.add(norm_path(t["local_path"]))
         t["alt_paths"] = [p for p in t.get("alt_paths") or [] if Path(p).exists()]
         linked |= {norm_path(p) for p in t["alt_paths"]}
+        linked |= {norm_path(p) for p in (t.get("mirror") or {}).values()}  # copies AIFF : pas des « non liés »
         derive(t)
         annotate_keys(t, cfg)
     orphans = [f for f in scan_files(cfg["tracks_dir"], AUDIO_EXT) if norm_path(f["path"]) not in linked]
@@ -64,6 +73,11 @@ def api_library() -> dict:
         f["file"] = probe_audio(Path(f["path"]), None, cfg["lq_kbps"])
         f["duration"] = f["file"].get("duration")
         best = max(((m.score(f, t), t) for t in lib["tracks"]), key=lambda x: x[0], default=(0, None))
+        rb = keys.rb_entry(f["path"])  # venu de ta collection rekordbox : son titre et son artiste aident à le trouver
+        if rb and (rb.get("title") or rb.get("artist")):
+            f["rekordbox"] = {"artist": rb.get("artist") or "", "title": rb.get("title") or "", "from": rb.get("from")}
+            g = {"stem": " - ".join(x for x in (rb.get("artist"), rb.get("title")) if x), "duration": f["duration"]}
+            best = max([best, *((m.score(g, t), t) for t in lib["tracks"])], key=lambda x: x[0])
         if best[1] is not None and best[0] >= 0.65:
             f["suggestion"] = {"id": best[1]["id"], "score": best[0]}
         f.pop("_n", None); f.pop("_nb", None)
@@ -75,6 +89,7 @@ def api_library() -> dict:
                                             "ui_accent", "ui_density", "detect_keys", "key_notation", "export_grid")},
                      "data_dir": str(DATA), "token_path": str(TOKEN_PATH)}
     lib["xml_path"] = str(xml_path(cfg))
+    lib["rekordbox_collection"] = str(rbimport.collection_path(cfg))  # export de ta collection rekordbox à reprendre
     aiff = aiff_folder(cfg)  # dossier AIFF « prêt pour rekordbox » (copies, originaux intacts)
     lib["aiff"] = {"dir": str(aiff), "exists": aiff.is_dir(), "auto": bool(cfg.get("aiff_enabled"))}
     lib["sync"] = dict(SYNC_STATE)
@@ -142,12 +157,119 @@ def api_key_passage(body: dict) -> dict:
         raise ApiError(str(e))
 
 
+SEGMENT_MAX_S = 40
+
+
+def api_segment(tid: int, start: float, dur: float) -> tuple[bytes, float]:
+    """Extrait audio (WAV 16 bits, ≤ 40 s) du fichier principal d'un son, pour l'éditeur de grille : il le joue avec
+    un métronome calé à l'échantillon près. Renvoie aussi la durée totale du fichier décodé (navigation).
+    Lecture seule ; le fichier vient de library.json, jamais de la requête."""
+    import io
+    import soundfile as sf
+    with LOCK:
+        t = find_track(load_lib(), tid)
+    p = Path(t.get("local_path") or "")
+    if not t.get("local_path") or not p.is_file():
+        raise ApiError("Ce son n'a pas de fichier local")
+    dur = max(1.0, min(float(dur), SEGMENT_MAX_S))
+    try:
+        with sf.SoundFile(str(p)) as f:
+            if f.frames >= 2 ** 32:  # FLAC sans durée dans l'en-tête : voir keydetect._sf_mono
+                raise ValueError("nombre d'échantillons inconnu dans l'en-tête")
+            sr, total = f.samplerate, f.frames / f.samplerate
+            a = max(0, min(int(float(start) * sr), f.frames))
+            f.seek(a)
+            data = f.read(int(dur * sr), dtype="int16", always_2d=True)[:, :2]
+    except Exception as e:  # m4a, aac, opus… : ffmpeg, comme l'analyse (keydetect.load_mono, 44,1 kHz)
+        data, sr, total = _segment_ffmpeg(p, float(start), dur, e)
+    buf = io.BytesIO()
+    sf.write(buf, data, sr, format="WAV", subtype="PCM_16")
+    return buf.getvalue(), total
+
+
+def _segment_ffmpeg(p: Path, start: float, dur: float, why: Exception):
+    import numpy as np
+    from .keydetect import REF_SR, ffmpeg_exe
+    exe = ffmpeg_exe()
+    if not exe:
+        raise ApiError(f"Lecture du fichier impossible pour l'éditeur de grille : {why}")
+    # recherche rapide 2 s avant, puis coupe exacte après décodage : sans ce préchauffage, les premières trames AAC
+    # après la recherche sont fausses (vérifié : mêmes échantillons que le décodage complet de l'analyse)
+    start = max(0.0, start)
+    pre = max(0.0, start - 2.0)
+    cmd = [str(exe), "-v", "error", "-nostdin", "-ss", f"{pre:.3f}", "-i", str(p), "-ss", f"{start - pre:.3f}",
+           "-t", f"{dur:.3f}", "-map", "0:a:0", "-ac", "2", "-ar", str(REF_SR), "-f", "s16le", "-acodec", "pcm_s16le", "-"]
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+    if r.returncode != 0 or not r.stdout:
+        raise ApiError(f"Lecture du fichier impossible pour l'éditeur de grille : {why}")
+    try:
+        import mutagen
+        total = float(mutagen.File(str(p)).info.length)
+    except Exception:
+        total = 0.0
+    return np.frombuffer(r.stdout[:len(r.stdout) // 4 * 4], dtype="<i2").reshape(-1, 2), REF_SR, total
+
+
+def api_grid(body: dict) -> dict:
+    """Grille calée à la main dans l'éditeur : {id, bpm, inizio, battito} (temps du son décodé, voir keys.grid_raw)
+    ou {id, reset: true} pour revenir à l'analyse. Enregistrée dans library.json, attachée au fichier principal.
+    Avec « taguer les fichiers », le BPM remplace aussi celui du fichier (un fichier verrouillé n'empêche pas
+    l'enregistrement : l'erreur est signalée) ; la copie AIFF suit ; rekordbox.xml est réécrit."""
+    require_idle()
+    cfg = load_config()
+    tag_error = None
+    with LOCK:
+        lib = load_lib()
+        t = find_track(lib, int(body["id"]))
+        p = Path(t.get("local_path") or "")
+        if not t.get("local_path") or not p.is_file():
+            raise ApiError("Ce son n'a pas de fichier local")
+        if body.get("reset"):
+            t["grid_manual"] = None
+        else:
+            try:
+                bpm, first, beat = float(body["bpm"]), float(body["inizio"]), int(body.get("battito") or 1)
+            except (KeyError, TypeError, ValueError):
+                raise ApiError("Grille invalide")
+            if not (40 <= bpm <= 300) or not (0 <= first < 60 / bpm + 0.001) or beat not in (1, 2, 3, 4):
+                raise ApiError("Grille invalide : BPM entre 40 et 300, premier temps dans la première mesure")
+            t["grid_manual"] = {"bpm": round(bpm, 3), "inizio": round(first, 4), "battito": beat, "sure": True,
+                                "file": norm_path(p), "at": now_iso()}
+        if keys.rb_grid(p):  # calée ici ou « Revenir à l'analyse » : remplace une grille reprise de rekordbox
+            keys.rb_update(p, grid=None)
+        g = keys.grid(p, keys.manual_grid(t, p))
+        if g and cfg.get("write_tags") and within(p, [cfg["tracks_dir"]]):
+            try:
+                write_key_bpm(p, t, bpm=bpm_text(float(g["bpm"])))  # crée les tags d'un fichier qui n'en a pas
+                t["file"] = probe_audio(p, t.get("duration"), cfg["lq_kbps"])
+            except Exception as e:  # fichier ouvert dans rekordbox… : la grille est quand même enregistrée
+                tag_error = str(e)
+                log(f"⚠ BPM non écrit dans {p.name} : {e}")
+        if cfg.get("aiff_enabled"):
+            try:
+                mirror_track(t, cfg, mirror_taken(lib, t))
+            except Exception as e:
+                log(f"⚠ dossier AIFF non mis à jour : {e}")
+        derive(t)
+        save_lib(lib)
+        try:
+            export_rekordbox(lib, cfg)
+        except Exception as e:
+            log(f"⚠ rekordbox.xml non mis à jour : {e}")
+    log(f"Grille de « {t.get('title')} » : " + ("celle de l'analyse" if body.get("reset") else
+        f"calée à la main ({t['grid_manual']['bpm']:g} BPM, premier temps à {t['grid_manual']['inizio'] * 1000:.0f} ms)"))
+    return {"ok": True, "track": annotate_keys(t, cfg), "tag_error": tag_error}
+
+
 def _set_key(lib, cfg, t, camelot) -> None:
     """Tonalité corrigée à la main (None = revenir à l'analyse). Avec « taguer les fichiers », elle remplace aussi
     la tonalité écrite dans le fichier principal (et sa copie du dossier AIFF suit)."""
     if camelot is not None and camelot not in keys.CAMELOT:
         raise ApiError("Tonalité invalide")
     t["key_manual"] = camelot
+    if t.get("local_path") and (keys.rb_entry(t["local_path"]) or {}).get("key"):
+        keys.rb_update(t["local_path"], key=None)  # ton choix ici remplace la tonalité reprise de rekordbox
     name = keys.classic(camelot or (keys.cached(t["local_path"]) or {}).get("camelot")) if t.get("local_path") else None
     p = Path(t["local_path"]) if t.get("local_path") else None
     if name and p and p.is_file() and cfg.get("write_tags") and within(p, [cfg["tracks_dir"]]):
@@ -231,6 +353,21 @@ def _unlink_path_everywhere(lib, p: Path, keep=None):
         o["alt_paths"] = [a for a in o.get("alt_paths") or [] if norm_path(a) != norm_path(p)]
 
 
+def _mark_replaced(t: dict, previous: str | None, new) -> None:
+    """L'ancien fichier principal, remplacé par un autre (import, liaison), reste sur le disque : on le retient pour
+    que la synchro ne le ré-associe pas tout seul (il reviendrait dans rekordbox comme un doublon)."""
+    if previous and Path(previous).exists() and norm_path(previous) != norm_path(new):
+        t["replaced_files"] = [*(p for p in t.get("replaced_files") or [] if norm_path(p) != norm_path(previous)),
+                               previous]
+
+
+def _unmark_replaced(lib: dict, p) -> None:
+    """Fichier lié à la main : ce n'est plus un fichier remplacé (ta décision prime)."""
+    for o in lib["tracks"]:
+        if o.get("replaced_files"):
+            o["replaced_files"] = [x for x in o["replaced_files"] if norm_path(x) != norm_path(p)]
+
+
 def api_link(body: dict) -> dict:
     """{id, path} lie un fichier ; {id, path, alt: true} l'ajoute comme autre version ;
     {id, alt_remove: path} retire une autre version ; {id, path: null} délie."""
@@ -257,6 +394,7 @@ def api_link(body: dict) -> dict:
             p = Path(path)
             if not p.is_file() or p.suffix.lower() not in AUDIO_EXT or not within(p, [cfg["tracks_dir"]]):
                 raise ApiError("Fichier invalide (il doit être dans le dossier de sons)")
+            _unmark_replaced(lib, p)
             if body.get("alt"):
                 if not t.get("local_path"):
                     raise ApiError("Ce son n'a pas encore de fichier principal")
@@ -266,6 +404,7 @@ def api_link(body: dict) -> dict:
             else:
                 _unlink_path_everywhere(lib, p, keep=t)
                 t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) != norm_path(p)]
+                _mark_replaced(t, t.get("local_path"), p)
                 t["local_path"] = str(p)
                 t["match"] = {"method": "manual", "at": now_iso()}
         else:
@@ -273,6 +412,100 @@ def api_link(body: dict) -> dict:
             t["match"] = {"method": "unlinked", "at": now_iso()}
         _after_change(lib, cfg, t)
     return {"ok": True}
+
+
+def _duration(p, cache: dict) -> float | None:
+    """Durée d'un fichier ; un FLAC sans durée dans l'en-tête est décodé (une fois)."""
+    k = norm_path(p)
+    if k not in cache:
+        d = duration_of(p)
+        if d is None:
+            try:
+                y, sr = keys.keydetect.load_mono(Path(p))
+                d = len(y) / sr if sr else None
+            except Exception:
+                d = None
+        cache[k] = d
+    return cache[k]
+
+
+def dup_versions(lib: dict) -> dict:
+    """Doublons laissés par l'ancienne synchro : « autres versions » qui sont le même mix que le fichier principal
+    (même durée à 2 s près : l'ancien m4a remplacé par un FLAC…). Et, pour information seulement, deux sons
+    SoundCloud du même morceau dont l'un a reçu automatiquement le fichier remplacé de l'autre."""
+    cache, dups, twins = {}, [], []
+    same = lambda a, b: (lambda x, y: bool(x and y and abs(x - y) < 2.0))(_duration(a, cache), _duration(b, cache))  # noqa: E731
+    local = [t for t in lib["tracks"] if t.get("local_path") and Path(t["local_path"]).exists()]
+    lossy = lambda p: Path(p).suffix.lower().lstrip(".") in LOSSY  # noqa: E731
+    for t in local:
+        for a in t.get("alt_paths") or []:
+            if Path(a).exists() and same(a, t["local_path"]):
+                # le doublon est la meilleure qualité (WAV face à un MP3) : il devient le principal, l'autre part
+                swap = lossy(t["local_path"]) and not lossy(a)
+                gone = t["local_path"] if swap else a
+                dups.append({"id": t["id"], "title": f"{t.get('artist')} - {t.get('title')}", "path": a,
+                             "action": "swap" if swap else "detach", "gone": gone, "name": Path(gone).name,
+                             "main": Path(a if swap else t["local_path"]).name,
+                             "rekordbox_name": Path(gone).stem if not swap else t.get("title"),
+                             "duration": round(_duration(a, cache) or 0, 1)})
+    m = Matcher(local)
+    for t in local:
+        if (t.get("match") or {}).get("method") != "auto":
+            continue
+        f = {"stem": Path(t["local_path"]).stem, "duration": _duration(t["local_path"], cache)}
+        for o in local:
+            if o is not t and m.score(f, o) >= 0.85 and same(t["local_path"], o["local_path"]):
+                twins.append({"id": t["id"], "title": f"{t.get('artist')} - {t.get('title')}", "file": Path(t["local_path"]).name,
+                              "other_id": o["id"], "other_file": Path(o["local_path"]).name})
+                break
+    return {"duplicates": dups, "twins": twins}
+
+
+def api_dedupe_versions(body: dict) -> dict:
+    """{preview: true (par défaut) | false} : détache les « autres versions » qui sont le même mix que le fichier
+    principal. Les fichiers ne sont pas touchés : ils passent dans « Fichiers non liés » (marqués remplacés, la
+    synchro ne les rattache plus) ; leur copie AIFF reste sur le disque, sans référence. Liste recalculée à l'action."""
+    preview = body.get("preview", True) is not False
+    if not preview:
+        require_idle()
+    cfg = load_config()
+    with LOCK:
+        lib = load_lib()
+        found = dup_versions(lib)
+        if preview:
+            return found
+        by_id = {t["id"]: t for t in lib["tracks"]}
+        done = 0
+        for d in found["duplicates"]:
+            t = by_id[d["id"]]
+            t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) != norm_path(d["path"])]
+            if d["action"] == "swap":  # le meilleur fichier devient le principal ; l'ancien principal est mis de côté
+                t["local_path"], t["match"] = d["path"], {"method": "manual", "at": now_iso()}
+                t["file"] = probe_audio(Path(d["path"]), t.get("duration"), cfg["lq_kbps"])
+            t["alt_rejected"] = list({*(t.get("alt_rejected") or []), d["gone"]})
+            _mark_replaced(t, d["gone"], t["local_path"])
+            derive(t)
+            if d["action"] == "swap" and cfg.get("write_tags"):
+                try:
+                    tag_track_files(t, cfg)
+                except Exception as e:
+                    log(f"⚠ tags {Path(d['path']).name} : {e}")
+            if cfg.get("aiff_enabled"):
+                try:
+                    mirror_track(t, cfg, mirror_taken(lib, t))
+                except Exception as e:
+                    log(f"⚠ dossier AIFF non mis à jour : {e}")
+            done += 1
+        save_lib(lib)
+        try:
+            export_rekordbox(lib, cfg)
+        except Exception as e:
+            log(f"⚠ rekordbox.xml non mis à jour : {e}")
+    log(f"Doublons d'autres versions : {done} détaché(s), fichiers gardés dans « Fichiers non liés »")
+    for d in found["duplicates"]:
+        log(f"  {d['name']} mis de côté (même mix que {d['main']}"
+            + (", le meilleur fichier, qui devient le principal)" if d["action"] == "swap" else ")"))
+    return {"ok": True, "detached": done, **found}
 
 
 def api_ignore_file(body: dict) -> dict:
@@ -288,6 +521,33 @@ def api_ignore_file(body: dict) -> dict:
         lib["ignored_files"] = keys
         save_lib(lib)
     return {"ok": True, "ignored_files": keys}
+
+
+def api_clean_orphans(body: dict) -> dict:
+    """{preview: true} (défaut) : liste les fichiers audio du dossier des sons liés à aucun son, sans rien toucher.
+    {preview: false} : les supprime (l'interface demande confirmation), purge leurs analyses et les correspondances
+    AIFF devenues mortes. Les fichiers liés, ignorés et les copies AIFF ne sont jamais supprimés."""
+    require_idle()
+    cfg = load_config()
+    preview = body.get("preview", True) is not False
+    with LOCK:
+        lib = load_lib()
+        try:
+            r = cleanup.find_orphans(cfg, lib) if preview else cleanup.delete_orphans(cfg, lib)
+        except ValueError as e:  # dossier AIFF = dossier des sons, dossier des sons = Inbox…
+            raise ApiError(str(e))
+        if not preview and r["library_changed"]:
+            save_lib(lib)
+    if not preview:
+        log(f"Fichiers non liés : {r['deleted']} supprimé(s) ({r['bytes'] / 1048576:.1f} Mo)"
+            + (f", {len(r['errors'])} erreur(s)" if r["errors"] else "")
+            + (f", {r['purged']} analyse(s) purgée(s)" if r["purged"] else ""))
+        if r["library_changed"]:
+            try:
+                export_rekordbox(lib, cfg)
+            except Exception as e:
+                log(f"⚠ rekordbox.xml non mis à jour : {e}")
+    return r
 
 
 def api_import(body: dict) -> dict:
@@ -320,6 +580,7 @@ def api_import(body: dict) -> dict:
             original = src.name
         previous = t.get("local_path")
         try:
+            _mark_replaced(t, previous, dest)
             t["local_path"] = str(dest)
             t["match"] = {"method": "import", "at": now_iso(), "original_filename": original}
             _after_change(lib, cfg, t)

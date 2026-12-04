@@ -83,6 +83,8 @@ async function renderSettings(refetch = true) {
       ${setRow("Covers", "Quelles pochettes télécharger, et en quelle taille.",
         sel("download_covers", c.download_covers, [["all", "Pour tous les sons de la liste"], ["downloaded", "Seulement pour les sons en local"]])
         + sel("cover_size", c.cover_size, [["t500x500", "500 × 500 (léger, suffisant pour rekordbox)"], ["original", "Taille originale"]]))}
+      ${setRow("Fichiers non liés", "Les fichiers audio du dossier des sons qui ne sont liés à aucun son : souvent d'anciennes versions remplacées par une meilleure qualité. Wavhunt affiche la liste et les supprime définitivement. Les fichiers liés, les fichiers <b>ignorés</b> (×) et les copies du dossier AIFF ne sont jamais touchés.",
+        `<div><button class="btn sm bad" data-clean-orphans>Supprimer…</button></div><div class="set-note">${orphanSettingsNote()}</div>`)}
     </section>
 
     <section class="set-card"><h2>rekordbox</h2>
@@ -140,6 +142,12 @@ async function buildAiff() {  // dossier AIFF « prêt pour rekordbox » : seule
     if (S.tab === "settings") renderSettings(true);
   } catch (err) { toast(err.message, true); }
 }
+function orphanSettingsNote() {
+  const list = typeof visibleOrphans === "function" ? visibleOrphans().map(([f]) => f) : (LIB?.orphans || []);
+  if (!list.length) return "Aucun fichier non lié pour l'instant.";
+  const bytes = list.reduce((n, f) => n + (f.size || 0), 0);
+  return `${list.length} fichier${list.length > 1 ? "s" : ""} (${fmtSize(bytes)}) · <a href="#" data-tab="orphans">voir la liste</a>`;
+}
 function keysStatus() {
   const k = LIB?.keys;
   if (!k) return "";
@@ -163,7 +171,7 @@ async function pickFolder(start) {
   try { return (await api("/api/pick-folder", {start: start || ""})).path; } catch (e) { toast(e.message, true); return null; }
 }
 $("#settingsBody").addEventListener("click", async e => {
-  const el = e.target.closest("[data-pick],[data-inbox-add],[data-inbox-del],[data-accent],[data-density],[data-tpl],[data-default],[data-token-save],[data-token-del],[data-reset-ui],[data-write-tags],[data-copy-path],[data-build-aiff]");
+  const el = e.target.closest("[data-pick],[data-inbox-add],[data-inbox-del],[data-accent],[data-density],[data-tpl],[data-default],[data-token-save],[data-token-del],[data-reset-ui],[data-write-tags],[data-copy-path],[data-build-aiff],[data-clean-orphans]");
   if (!el || !SETTINGS) return;
   const d = el.dataset, c = SETTINGS.config;
   if ("copyPath" in d) {
@@ -175,6 +183,32 @@ $("#settingsBody").addEventListener("click", async e => {
     el.disabled = false;
   } else if ("writeTags" in d) {
     await writeTags(el);  // même action que le bouton de la barre latérale (app.js)
+  } else if ("cleanOrphans" in d) {
+    el.disabled = true;
+    try {
+      const p = await api("/api/clean-orphans", {preview: true});  // liste fraîche : le bouton ne devine rien
+      if (!p.files.length) {
+        toast(p.busy ? `${p.busy} fichier(s) en cours d'analyse : réessaie quand l'analyse est finie`
+                     : "Aucun fichier non lié à supprimer");
+        return;
+      }
+      const shown = p.files.slice(0, 12).map(f => `• ${f.name}`).join("\n");
+      const more = p.files.length > 12 ? `\n… et ${p.files.length - 12} autre(s)` : "";
+      const kept = [p.ignored ? `${p.ignored} fichier(s) ignoré(s)` : "",
+                    p.protected ? `${p.protected} fichier(s) protégé(s)` : "",
+                    p.busy ? `${p.busy} en cours d'analyse` : ""].filter(Boolean);
+      const note = kept.length ? `\n\nConservés : ${kept.join(", ")}.` : "";
+      if (!confirm(`Supprimer définitivement ${p.files.length} fichier(s) non lié(s) (${fmtSize(p.bytes)}) ?\n\n`
+        + shown + more + note + `\n\nLes copies du dossier AIFF ne sont pas supprimées. Cette action est irréversible.`)) return;
+      const r = await api("/api/clean-orphans", {preview: false});  // le serveur recalcule la liste au moment d'agir
+      toast(`${r.deleted} fichier${r.deleted > 1 ? "s" : ""} supprimé${r.deleted > 1 ? "s" : ""}`
+        + (r.bytes ? ` · ${fmtSize(r.bytes)} libérés` : "")
+        + (r.purged ? ` · ${r.purged} analyse(s) purgée(s)` : "")
+        + (r.errors.length ? ` · ${r.errors.length} erreur(s), voir le Journal` : ""), !!r.errors.length);
+      await load();
+      renderSettings(true);
+    } catch (err) { toast(err.message, true); }
+    finally { el.disabled = false; }
   } else if ("pick" in d) {
     const p = await pickFolder(c[d.pick] && !c[d.pick].endsWith(".xml") ? c[d.pick] : "");
     if (p) saveSettings({[d.pick]: p});

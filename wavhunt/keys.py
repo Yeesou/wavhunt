@@ -4,13 +4,20 @@ L'analyse elle-même est dans keydetect (tonalité, modèle d'OpenKeyScan) et be
 fond qui analyse la bibliothèque est dans analysis. Ici :
   - keys.json (dossier de données) garde le résultat de chaque fichier (tonalité et grille), avec sa taille, sa date
     et une empreinte du son : quand Wavhunt (ou rekordbox, Mp3tag…) réécrit seulement les tags, il reste valable ;
-  - la tonalité d'un son = celle corrigée à la main s'il y en a une, sinon celle de l'analyse de son fichier.
+  - la tonalité d'un son = celle corrigée à la main s'il y en a une, sinon celle de l'analyse de son fichier ;
+  - sa grille = celle calée à la main dans l'éditeur (library.json, grid_manual, valable seulement pour le fichier
+    principal où elle a été calée), sinon celle de l'analyse. Les grilles sont dans le temps du son décodé ; grid()
+    ajoute le décalage des MP3 « gapless » pour l'export rekordbox.
+  - rekordbox_reprise.json garde, par fichier, ce qui est repris de rekordbox (rbimport) : grille (tous ses
+    marqueurs, dans le temps de rekordbox), tonalité, repères. Priorité : calée/corrigée dans Wavhunt, puis reprise
+    de rekordbox, puis l'analyse.
 On écrit toujours la notation classique dans les fichiers et dans rekordbox.xml (Am, F#m, Db) : c'est le format du
 tag ID3 TKEY, lu par rekordbox, Serato et Traktor. L'interface affiche la notation choisie dans les réglages.
 """
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import threading
 from pathlib import Path
@@ -106,6 +113,31 @@ def _save() -> None:
     write_json(KEYS_PATH, _load())
 
 
+def forget_under(root, keep=()) -> int:
+    """Retire du cache les analyses des fichiers sous `root` qui n'existent plus (fichier supprimé à la main ou par
+    le nettoyage). `keep` : chemins normaux à conserver même s'ils sont absents (fichiers liés, copies AIFF). Ne
+    touche pas aux entrées d'un sous-dossier disparu : un disque externe débranché garde ses analyses."""
+    root_n = norm_path(root)
+    keep = set(keep)
+    gone = []
+    with _lock:
+        data = _load()
+        for k in data:
+            if k in keep or not (k == root_n or k.startswith(root_n + os.sep)):
+                continue
+            try:
+                p = Path(k)
+                if not p.exists() and p.parent.is_dir():
+                    gone.append(k)
+            except OSError:
+                continue
+        for k in gone:
+            data.pop(k, None)
+        if gone:
+            _save()
+    return len(gone)
+
+
 def _identity(p: Path) -> str | None:
     """Empreinte du son lui-même (longueur + 1 s d'échantillons au milieu) : ne change pas quand on réécrit les tags."""
     try:
@@ -148,19 +180,135 @@ def cached(path) -> dict | None:
     return e if e and e.get("model") == MODEL else None
 
 
-def grid(path) -> dict | None:
-    """Grille (BPM, premier temps…) de ce fichier si elle est à jour, sinon None (voir beatgrid.analyse).
-    MP3 « gapless » : le premier temps est décalé du délai d'encodage, que rekordbox ne retire pas."""
+def manual_grid(t: dict | None, path) -> dict | None:
+    """Grille calée à la main dans l'éditeur (library.json, « grid_manual »), si elle concerne bien ce fichier : elle
+    est attachée au fichier principal du moment. Si le son est relié à un autre fichier, elle ne s'applique plus."""
+    g = (t or {}).get("grid_manual")
+    if not g or not t.get("local_path") or norm_path(path) != norm_path(t["local_path"]):
+        return None
+    return g if g.get("file") == norm_path(path) else None
+
+
+# ── réglages repris de rekordbox, par fichier ───────────────────────────────────────────────────────────────────
+# Grille, tonalité et repères (cues) lus dans l'export XML de ta collection rekordbox (voir rbimport). Rangés par
+# fichier, ils suivent le fichier quand il est relié à un son (fichier non lié, autre version…). Ce sont tes choix,
+# pas un cache : jamais recalculés, purgés seulement quand le fichier a disparu (rb_purge).
+RB_PATH = DATA / "rekordbox_reprise.json"
+_rb: dict | None = None
+_rb_lock = threading.Lock()
+
+
+def _rb_load() -> dict:
+    global _rb
+    if _rb is None:
+        _rb = read_json(RB_PATH, {}) or {}
+    return _rb
+
+
+def rb_entry(path) -> dict | None:
+    """{grid: [marqueurs TEMPO], key: '8A', cues: [POSITION_MARK], artist, title, from, at} ou None."""
+    with _rb_lock:
+        e = _rb_load().get(norm_path(path))
+        return dict(e) if e else None
+
+
+def rb_update(path, **fields) -> None:
+    """Met à jour les réglages rekordbox d'un fichier ; une valeur None retire le champ."""
+    k = norm_path(path)
+    with _rb_lock:
+        data = _rb_load()
+        e = dict(data.get(k) or {})
+        for f, v in fields.items():
+            if v is None:
+                e.pop(f, None)
+            else:
+                e[f] = v
+        e.pop("at", None)
+        if e:
+            data[k] = {**e, "at": now_iso()}
+        else:
+            data.pop(k, None)
+        write_json(RB_PATH, data)
+
+
+def rb_purge() -> int:
+    """Retire les réglages des fichiers disparus (seulement si leur dossier existe encore : un disque débranché
+    garde les siens)."""
+    with _rb_lock:
+        data = _rb_load()
+        gone = []
+        for k in data:
+            try:
+                p = Path(k)
+                if not p.exists() and p.parent.is_dir():
+                    gone.append(k)
+            except OSError:
+                continue
+        for k in gone:
+            data.pop(k)
+        if gone:
+            write_json(RB_PATH, data)
+    return len(gone)
+
+
+def rb_grid(path) -> dict | None:
+    """Grille reprise de rekordbox, dans le temps de rekordbox (telle que dans son XML) : premier marqueur, plus la
+    liste complète (`markers`) quand le tempo change en cours de route."""
+    ms = (rb_entry(path) or {}).get("grid")
+    if not ms:
+        return None
+    m = ms[0]
+    return {"bpm": m["bpm"], "inizio": m["inizio"], "battito": m["battito"], "sure": True, "src": "rekordbox",
+            "markers": ms}
+
+
+def grid_raw(path) -> dict | None:
+    """Grille de l'analyse, dans le temps du son décodé ici (celui de l'éditeur de grille), sans correction MP3."""
     e = entry(path)
-    g = e.get("grid") if e and e.get("grid_v") == beatgrid.VERSION else None
-    if not g or Path(path).suffix.lower() != ".mp3":
-        return g
-    off = e.get("mp3_offset")
+    return e.get("grid") if e and e.get("grid_v") == beatgrid.VERSION else None
+
+
+def _mp3_offset(path, e: dict | None = None) -> float:
+    """Délai d'encodage d'un MP3 « gapless » (s), que rekordbox ne retire pas ; gardé dans keys.json s'il y a une
+    entrée pour ce fichier."""
+    if Path(path).suffix.lower() != ".mp3":
+        return 0.0
+    off = e.get("mp3_offset") if e else None
     if off is None:
         off = beatgrid.mp3_gapless_offset(path)
-        with _lock:
-            e["mp3_offset"] = off
-            _save()
+        if e is not None:
+            with _lock:
+                e["mp3_offset"] = off
+                _save()
+    return off or 0.0
+
+
+def to_decoded(path, g: dict | None) -> dict | None:
+    """Grille du temps de rekordbox vers celui du son décodé ici (éditeur de grille) : inverse du décalage MP3."""
+    off = _mp3_offset(path, entry(path)) if g else 0.0
+    if not off:
+        return g
+    P = 60 / g["bpm"]
+    first, battito = g["inizio"] - off, g["battito"]
+    if first < 0:  # le premier temps passe avant le début : on prend le temps suivant
+        first, battito = first + P, battito % 4 + 1
+    return {**g, "inizio": round(first, 4), "battito": battito}
+
+
+def grid(path, manual: dict | None = None) -> dict | None:
+    """Grille (BPM, premier temps…) à donner à rekordbox : celle calée à la main (`manual`, voir l'éditeur de
+    grille), sinon celle reprise de rekordbox pour ce fichier (rb_grid, déjà dans son temps), sinon celle de
+    l'analyse ; None si aucune. MP3 « gapless » : le premier temps est décalé du délai d'encodage, que rekordbox
+    ne retire pas."""
+    if manual is None:
+        rb = rb_grid(path)
+        if rb:
+            return rb
+    e = entry(path)
+    g = manual or (e.get("grid") if e and e.get("grid_v") == beatgrid.VERSION else None)
+    if not g or not e or Path(path).suffix.lower() != ".mp3":
+        return g
+    off = _mp3_offset(path, e)
     if not off:
         return g
     P = 60 / g["bpm"]
@@ -172,7 +320,10 @@ def grid(path) -> dict | None:
 
 def needs_analysis(path) -> bool:
     e = entry(path)
-    return not e or e.get("model") != MODEL or e.get("grid_v") != beatgrid.VERSION
+    # Un échec précédent est réessayé au prochain passage : ffmpeg a pu être installé depuis, ou le fichier a pu
+    # être remplacé (en-tête FLAC sans durée, fichier copié pendant l'analyse…).
+    return (not e or e.get("model") != MODEL or e.get("grid_v") != beatgrid.VERSION
+            or bool(e.get("error")) or bool(e.get("grid_error")))
 
 
 def analyze(path) -> dict:
@@ -183,7 +334,8 @@ def analyze(path) -> dict:
     old = entry(p)
     e = dict(old or {})
     e.update(size=st.st_size, mtime=int(st.st_mtime), at=now_iso())
-    need_key, need_grid = e.get("model") != MODEL, e.get("grid_v") != beatgrid.VERSION
+    need_key = e.get("model") != MODEL or bool(e.get("error"))
+    need_grid = e.get("grid_v") != beatgrid.VERSION or bool(e.get("grid_error"))
     if need_key or need_grid:
         try:
             y, sr = keydetect.load_mono(p)
@@ -227,6 +379,9 @@ def track_key(t: dict) -> dict | None:
     base = {"auto": e.get("camelot"), "conf": e.get("conf"), "second": e.get("second"), "tag": e.get("tag")} if e else {}
     if t.get("key_manual") in CAMELOT:
         return {"camelot": t["key_manual"], "src": "manual", **base}
+    rbk = (rb_entry(t["local_path"]) or {}).get("key") if t.get("local_path") else None
+    if rbk in CAMELOT:  # reprise de rekordbox (fichier lié après la reprise, sinon c'est key_manual)
+        return {"camelot": rbk, "src": "rekordbox", **base}
     if e and e.get("camelot"):
         return {"camelot": e["camelot"], "src": "auto", **base}
     if e and e.get("error"):
@@ -243,5 +398,8 @@ def file_key(t: dict, path) -> str | None:
     if t.get("local_path") and norm_path(path) == norm_path(t["local_path"]):
         k = track_key(t) or {}
         return k.get("camelot")
+    rbk = (rb_entry(path) or {}).get("key")
+    if rbk in CAMELOT:  # corrigée dans rekordbox, puis reprise
+        return rbk
     e = cached(path)
     return e.get("camelot") if e else None

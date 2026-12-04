@@ -83,7 +83,8 @@ function orphanFolderHtml() {
     if (t) sug = t.status === "local"
       ? `autre version de <a href="#" data-open="${t.id}">${esc(t.title)}</a> ? <button class="btn sm" data-alt-link="${esc(f.path)}" data-id="${t.id}">Lier comme version</button>`
       : `<a href="#" data-open="${t.id}">${esc(t.artist)} - ${esc(t.title)}</a> <span class="faint">(${s.score.toFixed(2)})</span> <button class="btn btn-primary sm" data-link="${esc(f.path)}" data-id="${t.id}">Lier</button>`;
-    return `<tr><td><div class="tt">${esc(f.name)}</div></td><td>${fileBadge(f.file)}</td><td class="num c-dur">${fmtDur(f.duration)}</td><td>${sug}</td>
+    const rb = f.rekordbox ? `<div class="ta" title="${esc(`Venu de ta collection rekordbox : ${f.rekordbox.from || ""}`)}">rekordbox : ${esc([f.rekordbox.artist, f.rekordbox.title].filter(Boolean).join(" - "))}</div>` : "";
+    return `<tr><td><div class="tt">${esc(f.name)}</div>${rb}</td><td>${fileBadge(f.file)}</td><td class="num c-dur">${fmtDur(f.duration)}</td><td>${sug}</td>
       <td class="row-act"><button class="btn-icon" data-prev="${esc(f.path)}" aria-label="Écouter">${ic("play")}</button><button class="btn-icon" data-reveal="${esc(f.path)}" aria-label="Afficher dans l'explorateur">${ic("folder")}</button><button class="btn sm" data-sc-orph="${i}" title="Chercher ce son sur SoundCloud ou coller son lien, puis l'ajouter à ta liste">${ic("search", "sm")}SoundCloud…</button>${ignBtn(f)}</td></tr>`;
   }).join("")}</tbody></table>`;
 }

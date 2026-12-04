@@ -118,6 +118,21 @@ files), section *Dans tes Téléchargements*: pick the right track in the *Corre
 anything you don't want to link: click the **×** to ignore it. Ignored files go to a folded *Fichiers ignorés* section
 at the bottom of the page (nothing is deleted), where *Ne plus ignorer* brings them back.
 
+**Replaced files and other versions.** When a better file replaces a track's file (import, link), the old one stays
+in your sounds folder, in *Fichiers non liés*: Wavhunt remembers it was replaced, and the sync never links it again
+on its own (neither as an *other version* of the track, nor to a second SoundCloud entry of the same song).
+Otherwise it would reach rekordbox as a duplicate named after the file (`KUKO - Adrenalin` next to `Adrenalin`).
+The sync also never attaches as an *other version* a file that lasts as long as the track's main file (±2 s): that's
+the same mix in another file, not an Extended or a Radio Edit. Linking such a file by hand still works.
+Duplicates attached by older versions of Wavhunt are listed by `/api/dedupe-versions` (preview by default) and
+detached on confirmation: files are kept, and when the duplicate is the better file (a WAV next to the main MP3), it
+becomes the main file instead. rekordbox keeps the duplicates it already imported: remove them from its collection.
+
+Audio files left in your sounds folder after a better version replaced them can be removed with *Paramètres →
+Fichiers → Fichiers non liés → Supprimer…*. Wavhunt lists exactly what it would delete (with a confirmation), then
+recomputes the list at deletion time. Linked files, ignored files (×), hidden files and the AIFF folder copies are
+never touched; the key/BPM analysis cached for the deleted files is removed from `keys.json` too.
+
 <p align="center"><img src="docs/screenshots/soundcloud-search.png" alt="Finding a local file's track on SoundCloud" width="900"></p>
 
 ## Importing into rekordbox
@@ -178,6 +193,17 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
 
 - The BPM shows up in the *BPM* column and in the track sheet; a **?** means the kick isn't regular enough (tempo
   changes, long parts without a kick): rekordbox keeps its own grid for that track.
+- **Fix a grid by ear:** click the BPM (or **Vérifier la grille à l'écoute** in the track sheet; the button is
+  highlighted, **Caler la grille à l'écoute**, when the analysis isn't sure). The editor plays a 24-second
+  excerpt with a metronome on the same audio clock: on a correct grid every click lands right on the kick, otherwise
+  you hear a "flam". **Click a kick** in the waveform and the grid snaps onto it (the kick is located the same way as
+  the analysis, over the 16 beats around the click, so a hi-hat or a break can't fool it). Then fine-tune: first
+  beat ±1/±10 ms (arrow keys), half a beat, BPM ±0.01, round, ÷2/×2 (the beat in the middle of the view stays put),
+  which beat is the first of the bar (Alt+click a beat), Ctrl+Z to undo, Space to listen. **Enregistrer** writes the grid to
+  `rekordbox.xml` and the BPM to the file (when tags are written; a file locked by rekordbox keeps its old tag and you
+  get a message). The manual grid belongs to the track's main file: relinking the track to another file, or
+  **Revenir à l'analyse**, drops it; other versions (`alt_paths`) keep their own analysed grid. Saving is refused
+  while a sync runs.
 - The grid goes into `rekordbox.xml` (`TEMPO`) and the BPM into the file's `TBPM` tag. For MP3s with a gapless
   header (LAME, FFmpeg), the grid is shifted by the encoder delay (about 25 ms), which rekordbox doesn't trim.
 - A beatgrid can't travel inside an audio file, only in `rekordbox.xml`: a folder brought in with *Import Folder*
@@ -186,6 +212,35 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
   tracks already in your collection), untick **KEY** (and **BPM/Grid** if rekordbox lets you) in *Preferences* →
   *Analysis*, keep **Phrase**, and run the analysis for waveforms and phrases. Check on a few tracks that the grid
   is still on the kick; if rekordbox recomputed it, import from the XML again.
+
+### Bringing back what you set in rekordbox
+
+Grids, keys and cues you set in rekordbox can come back into Wavhunt, along with files of your rekordbox collection
+that Wavhunt doesn't know yet. In rekordbox, **Fichier › Exporter la collection au format xml** into
+`Music/rekordbox-collection.xml` (or turn on *Preferences › Advanced › Others › XML Auto Export*, which writes it
+when rekordbox closes), then click **Reprendre de rekordbox** in the sidebar. Wavhunt shows exactly what differs
+and nothing changes until you confirm (the list is computed again when you apply: only what you ticked and is
+still identical is applied).
+
+- **Grids**: proposed when they differ from the grid Wavhunt sends (compared in rekordbox's timeline, MP3 delay
+  included). Ticked when they look like something you set in rekordbox. Not ticked, with the reason, when you set
+  that grid by hand in Wavhunt (rekordbox may simply not have received yours yet), or when they look like
+  rekordbox's own analysis next to a confident Wavhunt grid: half a beat off, ×2 / ÷2, an "almost round" BPM that
+  drifts, more than 8 ms away from the kick. A taken grid keeps all its markers (tempo changes), is sent back to
+  rekordbox unchanged, and the file's BPM tag follows. The grid editor's **Revenir à l'analyse** removes it.
+- **Keys**: proposed unticked; tick the ones you corrected in rekordbox. The main file's key becomes a manual
+  correction; another version keeps its own. The file's key tag follows (music folder only).
+- **Cues**: always kept, and sent back unchanged in `rekordbox.xml`, so an *Import To Collection* never erases them.
+- **Files Wavhunt doesn't know**: already in your music folder, they're waiting in **Fichiers non liés** with their
+  rekordbox settings and title, which also finds the matching track; elsewhere, they're **copied** into your music
+  folder (the original and rekordbox are untouched) and land in *Fichiers non liés* the same way. Once you link
+  one to a track, its grid, key and cues come with it. A file recognised as one Wavhunt already has (same path
+  with different case or accents, its AIFF copy, a hard link, the same audio under another name) is never copied.
+- **Never touched** (counted): ignored files (×), your Downloads (the Inbox handles them), streaming tracks,
+  rekordbox's own sampler, hidden or missing files, AIFF copies whose source is gone. Refused while a sync runs,
+  for Wavhunt's own `rekordbox.xml`, and when there isn't enough space for the copies. A locked file is counted
+  as an error and the rest goes on. These settings live in `rekordbox_reprise.json`, per file; entries of deleted
+  files are purged (not those of an unplugged drive).
 
 ### Optional: your SoundCloud playlists with rekordbox.xml
 
@@ -252,6 +307,7 @@ Everything is editable in *Paramètres*, and stored in `config.json`:
 | `tracks_dir`, `covers_dir` | `Music/Wavhunt`, `Music/Wavhunt/covers` | your music folder and the covers folder |
 | `inbox_dirs` | your Downloads folder | folders watched by the Inbox |
 | `rekordbox_xml` | `""` | path of `rekordbox.xml` (empty = inside the music folder) |
+| `rekordbox_collection` | `""` | your rekordbox collection export to bring back (empty = `Music/rekordbox-collection.xml`) |
 | `filename_template` | `{artist} - {title}` | name of downloaded/imported files (`{artist}`, `{title}`, `{uploader}`, `{id}`) |
 | `cover_size`, `download_covers` | `t500x500`, `all` | cover size (`original` possible) and which covers to download (`all` / `downloaded`) |
 | `match_threshold`, `alt_threshold` | `0.75`, `0.85` | how strict automatic matching and alternate versions are |
@@ -284,7 +340,7 @@ wavhunt/          the Python side, one module per job; each one only imports the
   audio.py          file format and quality, waveform, WAV → AIFF
   keydetect.py      key of an audio file (OpenKeyScan's model with numpy + onnxruntime; ffmpeg for m4a/aac/opus)
   beatgrid.py       BPM and beatgrid of an audio file, placed on the kick's attack (numpy)
-  keys.py           key notations, per-file analysis cache (key + grid), a track's key
+  keys.py           key notations, per-file analysis cache (key + grid), settings brought back from rekordbox, a track's key
   soundcloud.py     SoundCloud API client
   links.py          "Buy it" links (gates, stores)
   library.py        a track's entry and status
@@ -295,6 +351,7 @@ wavhunt/          the Python side, one module per job; each one only imports the
   inbox.py          downloaded files waiting to be sorted
   api.py            what the interface does to the library
   adopt.py          tracks added by hand (not in your playlists)
+  rbimport.py       bringing back what you set in rekordbox (its collection XML export)
   settings.py       settings and token
   server.py         local web server (interface, API, audio)
   desktop.py        app window (pywebview)
@@ -305,7 +362,7 @@ ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)
 ui/js/            core.js (helpers, state, API calls) · tracks.js · drawer.js · sc-find.js · files.js
-                  settings.js · player.js · app.js (navigation, events, start-up)
+                  settings.js · player.js · grid.js (beatgrid editor) · rbimport.js · app.js (navigation, events, start-up)
 branding/         logo sources and exports
 ```
 

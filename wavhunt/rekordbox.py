@@ -1,4 +1,7 @@
-"""rekordbox : dossier AIFF à côté (copies prêtes à importer, originaux intacts) et export rekordbox.xml."""
+"""rekordbox : dossier AIFF à côté (copies prêtes à importer, originaux intacts) et export rekordbox.xml.
+
+Dans rekordbox.xml, les grilles et repères (cues) repris de rekordbox (rbimport, keys.rb_*) sont renvoyés tels quels,
+avec tous leurs marqueurs : un Import To Collection ne les efface pas."""
 from __future__ import annotations
 
 import os
@@ -45,7 +48,7 @@ def mirror_track(t: dict, cfg: dict, taken: set | None = None) -> dict:
         new[src_s] = str(dest)
         if dest.exists() and dest.stat().st_mtime >= src.stat().st_mtime:
             try:  # copie déjà à jour : on complète quand même les tags (cover/tonalité arrivés depuis)
-                tag_file(dest, t, title, cover, mime, key_for_tag(t, src, cfg), bpm_for_tag(src, cfg))
+                tag_file(dest, t, title, cover, mime, key_for_tag(t, src, cfg), bpm_for_tag(src, cfg, t))
             except Exception as e:
                 if "mutagen" not in str(e):
                     log(f"  ⚠ tags {dest.name} : {e}")
@@ -62,7 +65,7 @@ def mirror_track(t: dict, cfg: dict, taken: set | None = None) -> dict:
                 finally:
                     tmp.unlink(missing_ok=True)
             try:
-                tag_file(dest, t, title, cover, mime, key_for_tag(t, src, cfg), bpm_for_tag(src, cfg))
+                tag_file(dest, t, title, cover, mime, key_for_tag(t, src, cfg), bpm_for_tag(src, cfg, t))
             except Exception as e:
                 if "mutagen" not in str(e):
                     log(f"  ⚠ tags {dest.name} : {e}")
@@ -98,11 +101,12 @@ def file_url(p: Path) -> str:
     return "file://localhost/" + up.quote(p.resolve().as_posix().lstrip("/"), safe="/:")
 
 
-def _grid(p: Path, cfg: dict) -> dict | None:
-    """Grille à donner à rekordbox : seulement si elle est sûre (kick régulier) et que l'option est active."""
+def _grid(t: dict, p: Path, cfg: dict) -> dict | None:
+    """Grille à donner à rekordbox : celle calée à la main dans l'éditeur (fichier principal), sinon celle de
+    l'analyse si elle est sûre (kick régulier) ; seulement si l'option est active."""
     if not (cfg.get("detect_keys", True) and cfg.get("export_grid", True)):
         return None
-    g = keys.grid(p)
+    g = keys.grid(p, keys.manual_grid(t, p))
     return g if g and g.get("sure") else None
 
 
@@ -115,13 +119,15 @@ def export_rekordbox(lib: dict, cfg: dict) -> Path:
         files += [(Path(p), probe_audio(Path(p), None, cfg["lq_kbps"]), Path(p).stem)
                   for p in t.get("alt_paths") or [] if Path(p).exists()]
         # tonalité et grille du fichier d'origine (les copies du dossier AIFF ont le même son)
-        files = [(pa, f, nm, key_for_tag(t, pa, cfg), _grid(pa, cfg)) for pa, f, nm in files]
+        # + repères (cues) repris de rekordbox : renvoyés tels quels, pour qu'un Import To Collection ne les efface pas
+        files = [(pa, f, nm, key_for_tag(t, pa, cfg), _grid(t, pa, cfg), (keys.rb_entry(pa) or {}).get("cues"))
+                 for pa, f, nm in files]
         if cfg.get("aiff_enabled"):  # le dossier AIFF est ta bibliothèque rekordbox : on pointe vers ses copies
             mirror = t.get("mirror") or {}
-            files = [(Path(mirror[str(pa)]), probe_audio(Path(mirror[str(pa)]), None, cfg["lq_kbps"]), nm, k, g)
-                     if str(pa) in mirror and Path(mirror[str(pa)]).exists() else (pa, f, nm, k, g)
-                     for pa, f, nm, k, g in files]
-        for path, f, name, tonality, grid in files:
+            files = [(Path(mirror[str(pa)]), probe_audio(Path(mirror[str(pa)]), None, cfg["lq_kbps"]), nm, k, g, c)
+                     if str(pa) in mirror and Path(mirror[str(pa)]).exists() else (pa, f, nm, k, g, c)
+                     for pa, f, nm, k, g, c in files]
+        for path, f, name, tonality, grid, cues in files:
             key = len(rows) + 1
             ids.setdefault(t["id"], []).append(key)
             rows.append({
@@ -134,18 +140,23 @@ def export_rekordbox(lib: dict, cfg: dict) -> Path:
                 "BitRate": f.get("kbps") or 0, "SampleRate": f.get("sample_rate") or 0,
                 "Comments": t.get("url") or "", "PlayCount": 0, "Rating": 0, "Location": file_url(path),
                 "Remixer": "", "Tonality": tonality or "", "Label": t.get("label") or "", "Mix": "",
-                "_grid": grid,
+                "_grid": grid, "_cues": cues,
             })
     out = ['<?xml version="1.0" encoding="UTF-8"?>', '<DJ_PLAYLISTS Version="1.0.0">',
            '  <PRODUCT Name="rekordbox" Version="6.0.0" Company="AlphaTheta"/>',
            f'  <COLLECTION Entries="{len(rows)}">']
     for r in rows:
-        g = r.pop("_grid")
+        g, cues = r.pop("_grid"), r.pop("_cues")
         attrs = " ".join(f"{k}={q(v)}" for k, v in r.items())
-        if g:  # grille : premier temps (s), BPM, temps 1-4 de ce premier temps dans la mesure
-            out += [f"    <TRACK {attrs}>",
-                    f'      <TEMPO Inizio="{g["inizio"]:.3f}" Bpm="{g["bpm"]:.2f}" Metro="4/4" Battito="{g["battito"]}"/>',
-                    "    </TRACK>"]
+        if g or cues:
+            out.append(f"    <TRACK {attrs}>")
+            # grille : premier temps (s), BPM, temps 1-4 de ce premier temps dans la mesure ; une grille reprise de
+            # rekordbox garde tous ses marqueurs (tempo qui change en cours de route)
+            for m in (g.get("markers") or [g]) if g else []:
+                out.append(f'      <TEMPO Inizio="{m["inizio"]:.3f}" Bpm="{m["bpm"]:.2f}" Metro={q(m.get("metro") or "4/4")}'
+                           f' Battito="{m["battito"]}"/>')
+            out += [f"      <POSITION_MARK {' '.join(f'{k}={q(v)}' for k, v in c.items())}/>" for c in cues or []]
+            out.append("    </TRACK>")
         else:
             out.append(f"    <TRACK {attrs}/>")
     out.append("  </COLLECTION>")
@@ -158,9 +169,9 @@ def export_rekordbox(lib: dict, cfg: dict) -> Path:
     out += ["  <PLAYLISTS>", '    <NODE Type="0" Name="ROOT" Count="1">',
             f'      <NODE Type="0" Name={q(cfg["rekordbox_folder"])} Count="{len(pls)}">']
     for pl in pls:
-        keys = [k for i in pl["track_ids"] for k in ids.get(i, [])]
-        out.append(f'        <NODE Name={q(pl["title"])} Type="1" KeyType="0" Entries="{len(keys)}">')
-        out += [f'          <TRACK Key="{k}"/>' for k in keys]
+        tids = [k for i in pl["track_ids"] for k in ids.get(i, [])]
+        out.append(f'        <NODE Name={q(pl["title"])} Type="1" KeyType="0" Entries="{len(tids)}">')
+        out += [f'          <TRACK Key="{k}"/>' for k in tids]
         out.append("        </NODE>")
     out += ["      </NODE>", "    </NODE>", "  </PLAYLISTS>", "</DJ_PLAYLISTS>", ""]
     path = xml_path(cfg)

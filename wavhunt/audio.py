@@ -215,6 +215,18 @@ def mp3_info(path: Path, total: int, member: str | None = None) -> dict | None:
     return None
 
 
+def duration_of(path) -> float | None:
+    """Durée (s) de n'importe quel format lu par mutagen (FLAC et m4a compris, que probe_audio ne mesure pas) ;
+    None si inconnue (FLAC encodé à la volée sans durée dans l'en-tête…)."""
+    try:
+        import mutagen
+        f = mutagen.File(str(path))
+        d = float(f.info.length) if f is not None and f.info else 0.0
+        return d if d > 0 else None
+    except Exception:
+        return None
+
+
 def probe_audio(path: Path, sc_duration: float | None = None, lq_kbps: int = 250,
                 member: str | None = None, size: int | None = None) -> dict:
     info: dict = {"ext": Path(member or path).suffix.lower().lstrip(".")}
