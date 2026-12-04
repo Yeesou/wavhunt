@@ -7,6 +7,7 @@ function renderView() {
   markNav();
   if (S.tab === "inbox") renderInbox();
   if (S.tab === "orphans") renderOrphans(true);
+  if (S.tab === "dups") renderDups(true);  // recalculé à chaque affichage : une liaison ailleurs a pu tout changer
   if (S.tab === "likes") renderLikes();
   if (S.tab === "log") refreshLog();
   if (S.tab === "settings") renderSettings();
@@ -34,6 +35,7 @@ async function load() {
   BYID = new Map(LIB.tracks.map(t => [t.id, t]));
   applyTheme(LIB.config.ui_accent, LIB.config.ui_density);  // le réglage enregistré prime (appli et navigateur)
   renderAll();
+  if (S.tab !== "dups") scheduleDupCount();  // compteur de la barre latérale, en tâche de fond
   if (LIB.sync?.running) startPolling();
   else if (LIB.keys?.running) watchKeys();
 }
@@ -155,7 +157,7 @@ async function act(fn, okMsg) {
   try { await load(); } catch {}
 }
 const confirmLq = lq => !lq || confirm("Ce fichier est en basse qualité (rip / mp3 < 256k). L'importer quand même dans ton dossier de sons ?");
-const importMsg = r => "Importé → " + r.dest.split(/[\\/]/).pop();
+const importMsg = r => (r.copied ? "Copié (l'original n'est pas touché) → " : "Importé → ") + r.dest.split(/[\\/]/).pop();
 async function playlistAction(body) {
   try {
     const r = await api("/api/playlists", {...body, download: $("#optDl").checked});

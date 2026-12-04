@@ -143,10 +143,14 @@ async function buildAiff() {  // dossier AIFF « prêt pour rekordbox » : seule
   } catch (err) { toast(err.message, true); }
 }
 function orphanSettingsNote() {
-  const list = typeof visibleOrphans === "function" ? visibleOrphans().map(([f]) => f) : (LIB?.orphans || []);
-  if (!list.length) return "Aucun fichier non lié pour l'instant.";
+  const all = typeof visibleOrphans === "function" ? visibleOrphans().map(([f]) => f) : (LIB?.orphans || []);
+  if (!all.length) return "Aucun fichier non lié pour l'instant.";
+  // comme le nettoyage : un fichier repris de rekordbox (ta collection s'en sert) est gardé, sauf s'il a été remplacé
+  const rb = all.filter(f => f.rekordbox?.from && !f.replaced), list = all.filter(f => !rb.includes(f));
   const bytes = list.reduce((n, f) => n + (f.size || 0), 0);
-  return `${list.length} fichier${list.length > 1 ? "s" : ""} (${fmtSize(bytes)}) · <a href="#" data-tab="orphans">voir la liste</a>`;
+  const kept = rb.length ? ` · ${rb.length} gardé${rb.length > 1 ? "s" : ""} (repris de rekordbox)` : "";
+  return (list.length ? `${list.length} fichier${list.length > 1 ? "s" : ""} (${fmtSize(bytes)}) à supprimer` : "Rien à supprimer")
+    + `${kept} · <a href="#" data-tab="orphans">voir la liste</a>`;
 }
 function keysStatus() {
   const k = LIB?.keys;
@@ -196,14 +200,17 @@ $("#settingsBody").addEventListener("click", async e => {
       const more = p.files.length > 12 ? `\n… et ${p.files.length - 12} autre(s)` : "";
       const kept = [p.ignored ? `${p.ignored} fichier(s) ignoré(s)` : "",
                     p.protected ? `${p.protected} fichier(s) protégé(s)` : "",
+                    p.rekordbox ? `${p.rekordbox} repris de rekordbox (ta collection rekordbox s'en sert)` : "",
                     p.busy ? `${p.busy} en cours d'analyse` : ""].filter(Boolean);
       const note = kept.length ? `\n\nConservés : ${kept.join(", ")}.` : "";
       if (!confirm(`Supprimer définitivement ${p.files.length} fichier(s) non lié(s) (${fmtSize(p.bytes)}) ?\n\n`
         + shown + more + note + `\n\nLes copies du dossier AIFF ne sont pas supprimées. Cette action est irréversible.`)) return;
-      const r = await api("/api/clean-orphans", {preview: false});  // le serveur recalcule la liste au moment d'agir
+      // seulement les fichiers de cette liste ; le serveur vérifie au moment d'agir qu'ils sont encore non liés
+      const r = await api("/api/clean-orphans", {preview: false, files: p.files.map(f => ({path: f.path, size: f.size}))});
+      const left = r.changed + r.not_shown;
       toast(`${r.deleted} fichier${r.deleted > 1 ? "s" : ""} supprimé${r.deleted > 1 ? "s" : ""}`
         + (r.bytes ? ` · ${fmtSize(r.bytes)} libérés` : "")
-        + (r.purged ? ` · ${r.purged} analyse(s) purgée(s)` : "")
+        + (left ? ` · ${left} gardé(s) : lié(s), modifié(s) ou apparu(s) depuis l'aperçu` : "")
         + (r.errors.length ? ` · ${r.errors.length} erreur(s), voir le Journal` : ""), !!r.errors.length);
       await load();
       renderSettings(true);

@@ -1,4 +1,5 @@
-"""Inbox : fichiers téléchargés à trier, et les sons manquants qui leur correspondent."""
+"""Inbox : fichiers téléchargés à trier, et les sons manquants qui leur correspondent. Un fichier déjà importé
+sans être déplacé (copié d'un autre disque, extrait d'un zip, voir api.api_import) n'est plus proposé."""
 from __future__ import annotations
 
 import os
@@ -66,6 +67,23 @@ def scan_inbox(cfg: dict, since: float | None = None) -> list[dict]:
     return items
 
 
+def _imported(lib: dict) -> set:
+    """Fichiers déjà importés sans être déplacés (copiés d'un autre disque, extraits d'un zip) : (chemin, membre,
+    taille) retenus dans match.source par api_import. Un fichier modifié depuis (autre taille) revient, et aussi
+    quand sa copie n'existe plus (supprimée, disque débranché) : le son en a de nouveau besoin."""
+    out = set()
+    for t in lib["tracks"]:
+        s = (t.get("match") or {}).get("source")
+        if s and s.get("path") and t.get("local_path") and Path(t["local_path"]).exists():
+            out.add((norm_path(s["path"]), s.get("member") or None, s.get("size")))
+    return out
+
+
+def _not_imported(files: list[dict], lib: dict) -> list[dict]:
+    done = _imported(lib)
+    return [f for f in files if (norm_path(f["path"]), f.get("member") or None, f["size"]) not in done] if done else files
+
+
 def _probe_item(f: dict, cfg: dict, sc_duration=None) -> dict:
     key = (f["path"], f.get("member"), f["mtime"], f["size"], sc_duration)
     if key not in _PROBE_CACHE:
@@ -96,7 +114,7 @@ def api_inbox(since: float | None = None) -> dict:
         lib = load_lib()
     missing = [t for t in lib["tracks"] if not (t.get("local_path") and Path(t["local_path"]).exists())
                and not t.get("removed")]
-    files = _scored_files(scan_inbox(cfg, since), missing, cfg)
+    files = _scored_files(_not_imported(scan_inbox(cfg, since), lib), missing, cfg)
     if since:
         files = [f for f in files if f["suggestions"]]
     else:  # sans correspondance parmi les manquants : est-ce un doublon d'un son déjà en local ?
@@ -120,7 +138,7 @@ def api_candidates(tid: int) -> dict:
     linked |= {norm_path(p) for o in lib["tracks"] for p in o.get("alt_paths") or []}
     files = [dict(f, kind="library", member=None) for f in scan_files(cfg["tracks_dir"], AUDIO_EXT)
              if norm_path(f["path"]) not in linked]
-    files += [dict(f, kind="inbox") for f in scan_inbox(cfg)]
+    files += [dict(f, kind="inbox") for f in _not_imported(scan_inbox(cfg), lib)]
     m = Matcher([t])
     for f in files:
         f["score"] = m.score(f, t)

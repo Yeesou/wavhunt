@@ -78,10 +78,14 @@ function orphanFolderHtml() {
   const head = `<div class="orph-h">Dans ton dossier de sons<b>${list.length}</b></div>`;
   if (!list.length) return head + `<p class="muted orph-d">Tous les fichiers de ton dossier de sons sont liés à un son${LIB.orphans.length ? " (ou ignorés)" : ""}.</p>`;
   return head + `<table class="tbl"><thead><tr><th>Fichier</th><th>Qualité</th><th class="c-dur">Durée</th><th>Ressemble à</th><th></th></tr></thead><tbody>${list.map(([f, i]) => {
-    const s = f.suggestion, t = s && BYID.get(s.id);
+    const s = f.suggestion, t = s && BYID.get(s.id), r = f.replaced && BYID.get(f.replaced.id);
+    // même durée que le fichier du son (à 2 s près, mesuré par le serveur) : sans doute le même mix, pas une autre version
+    const sameMix = t && f.same_mix;
     let sug = '<span class="faint">aucun son de ta liste : trouve-le sur SoundCloud →</span>';
-    if (t) sug = t.status === "local"
-      ? `autre version de <a href="#" data-open="${t.id}">${esc(t.title)}</a> ? <button class="btn sm" data-alt-link="${esc(f.path)}" data-id="${t.id}">Lier comme version</button>`
+    if (r) sug = `ancien fichier de <a href="#" data-open="${r.id}">${esc(r.title)}</a>, remplacé${f.replaced.main ? ` par ${esc(f.replaced.main)}` : ""} : un doublon · <a href="#" data-tab="dups">Doublons</a>`;
+    else if (t) sug = t.status === "local"
+      ? `${sameMix ? `même durée que le fichier de <a href="#" data-open="${t.id}">${esc(t.title)}</a> : sans doute le même mix (un doublon)`
+                   : `autre version de <a href="#" data-open="${t.id}">${esc(t.title)}</a> ?`} <button class="btn sm" data-alt-link="${esc(f.path)}" data-id="${t.id}">Lier comme version</button>`
       : `<a href="#" data-open="${t.id}">${esc(t.artist)} - ${esc(t.title)}</a> <span class="faint">(${s.score.toFixed(2)})</span> <button class="btn btn-primary sm" data-link="${esc(f.path)}" data-id="${t.id}">Lier</button>`;
     const rb = f.rekordbox ? `<div class="ta" title="${esc(`Venu de ta collection rekordbox : ${f.rekordbox.from || ""}`)}">rekordbox : ${esc([f.rekordbox.artist, f.rekordbox.title].filter(Boolean).join(" - "))}</div>` : "";
     return `<tr><td><div class="tt">${esc(f.name)}</div>${rb}</td><td>${fileBadge(f.file)}</td><td class="num c-dur">${fmtDur(f.duration)}</td><td>${sug}</td>

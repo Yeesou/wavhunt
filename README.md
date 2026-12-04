@@ -112,6 +112,10 @@ Bandcamp and Beatport pages are not visited (they block bots): for those, Wavhun
 *Je le veux* (I want it) in *Likes à trier*. The rest stays out of your counts and out of rekordbox.
 
 **Inbox.** *Inbox* lists the audio files in your watched folders (zips included) that look like a missing track.
+*Importer* puts the file in your sounds folder, renamed and linked: **moved** when it's on the same drive (your
+Downloads, JDownloader), **copied** when it comes from another drive (a friend's USB stick, an external disk: the
+original is left alone), extracted when it's in a zip. A file copied or extracted this way isn't offered again,
+unless it changes or its copy in your sounds folder disappears (the track needs it again).
 Files that don't look like anything in your list (`YOSHI TOMSKU EDIT M1.wav`) go to *Fichiers non liés* (unlinked
 files), section *Dans tes Téléchargements*: pick the right track in the *Correspond à* column, or click
 **SoundCloud…** to search for it (or paste its link); it joins your list and the file is imported. Samples, stems or
@@ -123,15 +127,45 @@ in your sounds folder, in *Fichiers non liés*: Wavhunt remembers it was replace
 on its own (neither as an *other version* of the track, nor to a second SoundCloud entry of the same song).
 Otherwise it would reach rekordbox as a duplicate named after the file (`KUKO - Adrenalin` next to `Adrenalin`).
 The sync also never attaches as an *other version* a file that lasts as long as the track's main file (±2 s): that's
-the same mix in another file, not an Extended or a Radio Edit. Linking such a file by hand still works.
-Duplicates attached by older versions of Wavhunt are listed by `/api/dedupe-versions` (preview by default) and
-detached on confirmation: files are kept, and when the duplicate is the better file (a WAV next to the main MP3), it
-becomes the main file instead. rekordbox keeps the duplicates it already imported: remove them from its collection.
+the same mix in another file, not an Extended or a Radio Edit. Linking such a file by hand still works, and
+*Fichiers non liés* points it out (« même durée que le fichier de … : sans doute le même mix »).
+Linking a file that belongs to another track moves it there, with its AIFF-folder copy; the other track keeps its
+other versions (still protected from the clean-up). Every link is written to the *Journal*.
+
+**Doublons (duplicates).** The *Doublons* screen (in the sidebar, under *Fichiers non liés*; its count is the number
+of things to sort out) gathers three cases, and does nothing without your confirmation:
+
+- *Même mix en double sur un son*: a track with several files of the same mix (same duration ±2 s), attached by older
+  versions of Wavhunt or by hand. One file stays per track: the main file, or the first lossless one when the main
+  file is an MP3/M4A (it then becomes the main file). The others are **set aside**, not deleted: they move to
+  *Fichiers non liés* and the sync never links them again. Untick a track to leave it alone. **Pas un doublon** (not a
+  duplicate) on a file that really is another mix with the same duration (a VIP, an edit) keeps it as an *other
+  version* and it is never offered again. Wavhunt recomputes the list when you confirm and only touches the ticked
+  tracks that haven't changed since the list was shown.
+- *Même morceau, deux sons SoundCloud*: the same song uploaded twice on SoundCloud (by the artist and a label, say),
+  each upload with its own file of the same mix, so rekordbox gets both. The better file is marked. **Prendre le
+  FLAC** (take the FLAC…) gives one upload the other's file, with its other versions and its AIFF-folder copy: its
+  current file is set aside (*Fichiers non liés*) and the other upload keeps no file (it stays in its playlists as a
+  track to find, or, if it's a like, goes back to *Likes à trier*: the confirmation says which). **Pas un doublon** if
+  they're two different songs.
+- *Anciens fichiers remplacés, encore sur le disque*: old files replaced by a better one (import, link, duplicate set
+  aside), still in your sounds folder. **Supprimer ces N fichier(s)…** deletes them for good, after a confirmation
+  listing them, with the same safe clean-up as below. Files you ignored (×), files linked to another track and files
+  the clean-up keeps for another reason (hidden, in a subfolder, being analysed: the reason is shown) are listed but
+  kept.
+
+When a better file becomes a track's main file (*Mettre de côté…*, *Prendre*, *Principale*), a grid you set by hand
+follows it if that's safe: same mix, and the analyses of both files agree to within 0.1 s (the grid is shifted by the
+measured gap). Otherwise the screen says so before you confirm, and the grid stays saved for the old file: set it
+again on the new one. rekordbox keeps the duplicates it already imported: remove them from its collection.
 
 Audio files left in your sounds folder after a better version replaced them can be removed with *Paramètres →
-Fichiers → Fichiers non liés → Supprimer…*. Wavhunt lists exactly what it would delete (with a confirmation), then
-recomputes the list at deletion time. Linked files, ignored files (×), hidden files and the AIFF folder copies are
-never touched; the key/BPM analysis cached for the deleted files is removed from `keys.json` too.
+Fichiers → Fichiers non liés → Supprimer…*. Wavhunt lists exactly what it would delete (with a confirmation), and
+deletes only the files of that list that are still unlinked at deletion time: a file linked, changed or added since
+the list was shown is kept. Linked files, ignored files (×), files brought in by *Reprendre de rekordbox* (your
+rekordbox collection uses them), hidden files and the AIFF folder copies are never touched; the key/BPM analysis
+and rekordbox settings of the deleted files are removed too. Paramètres shows how many files it would delete, and
+how many it keeps because your rekordbox collection uses them.
 
 <p align="center"><img src="docs/screenshots/soundcloud-search.png" alt="Finding a local file's track on SoundCloud" width="900"></p>
 
@@ -220,11 +254,13 @@ that Wavhunt doesn't know yet. In rekordbox, **Fichier › Exporter la collectio
 `Music/rekordbox-collection.xml` (or turn on *Preferences › Advanced › Others › XML Auto Export*, which writes it
 when rekordbox closes), then click **Reprendre de rekordbox** in the sidebar. Wavhunt shows exactly what differs
 and nothing changes until you confirm (the list is computed again when you apply: only what you ticked and is
-still identical is applied).
+still identical is applied). *Appliquer* always uses the export file you previewed, and refuses if rekordbox
+rewrote it since: click *Relire* and check again.
 
 - **Grids**: proposed when they differ from the grid Wavhunt sends (compared in rekordbox's timeline, MP3 delay
   included). Ticked when they look like something you set in rekordbox. Not ticked, with the reason, when you set
-  that grid by hand in Wavhunt (rekordbox may simply not have received yours yet), or when they look like
+  that grid by hand in Wavhunt (rekordbox may simply not have received yours yet, or *Envoyer BPM et grille à
+  rekordbox* is off and it never will), or when they look like
   rekordbox's own analysis next to a confident Wavhunt grid: half a beat off, ×2 / ÷2, an "almost round" BPM that
   drifts, more than 8 ms away from the kick. A taken grid keeps all its markers (tempo changes), is sent back to
   rekordbox unchanged, and the file's BPM tag follows. The grid editor's **Revenir à l'analyse** removes it.
@@ -237,7 +273,8 @@ still identical is applied).
   one to a track, its grid, key and cues come with it. A file recognised as one Wavhunt already has (same path
   with different case or accents, its AIFF copy, a hard link, the same audio under another name) is never copied.
 - **Never touched** (counted): ignored files (×), your Downloads (the Inbox handles them), streaming tracks,
-  rekordbox's own sampler, hidden or missing files, AIFF copies whose source is gone. Refused while a sync runs,
+  rekordbox's own sampler, hidden or missing files, AIFF copies whose source is gone, and old files Wavhunt
+  replaced with a better one (they're duplicates in rekordbox: remove them from its collection). Refused while a sync runs,
   for Wavhunt's own `rekordbox.xml`, and when there isn't enough space for the copies. A locked file is counted
   as an error and the rest goes on. These settings live in `rekordbox_reprise.json`, per file; entries of deleted
   files are purged (not those of an unplugged drive).
@@ -280,8 +317,9 @@ It holds `config.json` (settings), `library.json` (your library), `links.json` /
 (the log) and, if you add one, `oauth_token.txt`. Set the `WAVHUNT_DATA` environment variable to use another folder.
 
 About your Downloads folder: Wavhunt lists the names of the audio files and the contents of zips, and reads the header
-of files that look like a missing track (format, quality). It never moves anything unless you click *Importer*. When
-the app is closed, nothing is watched; when you open it again, the Inbox still finds everything.
+of files that look like a missing track (format, quality). It never moves anything unless you click *Importer*, and
+then only within the same drive: a file on a USB stick or another drive is copied, never moved. When the app is
+closed, nothing is watched; when you open it again, the Inbox still finds everything.
 
 The only network requests go to SoundCloud (playlists, likes, search, covers) and to the *Buy it* links of the tracks
 you don't have yet (to see where they lead).

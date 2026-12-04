@@ -23,7 +23,7 @@ const store = {
 const S = Object.assign({sort: {key: "status", dir: 1}, lsort: {key: "liked", dir: -1}, statuses: [], playlist: null,
   todoPl: "", q: "", hideIgnored: true, hideRemoved: true, onlyNew: false, onlyCheck: false, tab: "tracks"}, store.get("state", {}));
 S.q = "";
-if (!["tracks", "likes", "buy", "none", "inbox", "orphans", "log", "settings"].includes(S.tab)) S.tab = "tracks";
+if (!["tracks", "likes", "buy", "none", "inbox", "orphans", "dups", "log", "settings"].includes(S.tab)) S.tab = "tracks";
 const persist = () => store.set("state", {sort: S.sort, lsort: S.lsort, statuses: S.statuses, playlist: S.playlist,
   todoPl: S.todoPl, hideIgnored: S.hideIgnored, hideRemoved: S.hideRemoved, onlyCheck: S.onlyCheck, tab: S.tab});
 
