@@ -1,6 +1,8 @@
 """Actions de l'interface sur la bibliothèque : sons, liens, imports, playlists, tags, dossier AIFF, export."""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -68,10 +70,15 @@ def api_library() -> dict:
         derive(t)
         annotate_keys(t, cfg)
     orphans = [f for f in scan_files(cfg["tracks_dir"], AUDIO_EXT) if norm_path(f["path"]) not in linked]
+    replaced = {norm_path(p): t for t in lib["tracks"] for p in t.get("replaced_files") or []}
     m = Matcher(lib["tracks"])
     for f in orphans:
+        r = replaced.get(norm_path(f["path"]))
+        if r:  # ancien fichier remplacé par un meilleur : un doublon, pas une autre version à lier (écran Doublons)
+            f["replaced"] = {"id": r["id"], "title": r.get("title"),
+                             "main": Path(r["local_path"]).name if r.get("local_path") else None}
         f["file"] = probe_audio(Path(f["path"]), None, cfg["lq_kbps"])
-        f["duration"] = f["file"].get("duration")
+        f["duration"] = f["file"].get("duration") or duration_of(f["path"])  # M4A/FLAC : probe_audio ne mesure pas
         best = max(((m.score(f, t), t) for t in lib["tracks"]), key=lambda x: x[0], default=(0, None))
         rb = keys.rb_entry(f["path"])  # venu de ta collection rekordbox : son titre et son artiste aident à le trouver
         if rb and (rb.get("title") or rb.get("artist")):
@@ -80,6 +87,9 @@ def api_library() -> dict:
             best = max([best, *((m.score(g, t), t) for t in lib["tracks"])], key=lambda x: x[0])
         if best[1] is not None and best[0] >= 0.65:
             f["suggestion"] = {"id": best[1]["id"], "score": best[0]}
+            lp = best[1].get("local_path")  # même durée que le fichier du son (à 2 s près) : sans doute le même mix
+            dl = duration_of(lp) if lp and f["duration"] else None
+            f["same_mix"] = bool(dl and abs(dl - f["duration"]) < 2.0)
         f.pop("_n", None); f.pop("_nb", None)
     lib["orphans"] = orphans
     lib["ignored_files"] = [k for k in lib.get("ignored_files") or [] if Path(k.split("|")[0]).exists()]
@@ -343,14 +353,94 @@ def api_track(body: dict) -> dict:
     return {"ok": True, "track": t}
 
 
-def _unlink_path_everywhere(lib, p: Path, keep=None):
+def _give_mirror(o: dict, keep: dict | None, p) -> None:
+    """La copie AIFF du fichier `p` suit le fichier quand il passe de `o` à `keep` : sinon elle reste « prise » par
+    `o` et le dossier AIFF en reçoit une deuxième (« (2) »)."""
+    m = o.get("mirror") or {}
+    for k in [k for k in m if norm_path(k) == norm_path(p)]:
+        v = m.pop(k)
+        if keep is not None and not any(norm_path(x) == norm_path(p) for x in keep.get("mirror") or {}):
+            keep["mirror"] = {**(keep.get("mirror") or {}), str(p): v}
+
+
+def _unlink_path_everywhere(lib, p: Path, keep=None, adopt_alts: bool = False) -> list[dict]:
+    """Retire `p` des autres sons (il va à `keep`). Un son qui perd ainsi son fichier principal garde ses autres
+    versions (protégées du nettoyage, elles reviennent avec un nouveau fichier), sauf `adopt_alts` (même morceau :
+    « Prendre » de l'écran Doublons) : elles passent à `keep`, avec leur copie AIFF. Renvoie les sons qui ont perdu
+    leur fichier principal."""
+    lost = []
     for o in lib["tracks"]:
         if o is keep:
             continue
         if o.get("local_path") and norm_path(o["local_path"]) == norm_path(p):
-            o["local_path"], o["match"], o["file"], o["alt_paths"] = None, None, None, []
-            derive(o)
+            o["local_path"], o["match"], o["file"] = None, None, None
+            lost.append(o)
         o["alt_paths"] = [a for a in o.get("alt_paths") or [] if norm_path(a) != norm_path(p)]
+        _give_mirror(o, keep, p)
+        if o in lost and adopt_alts and keep is not None:
+            mine = {norm_path(x) for x in [keep.get("local_path"), str(p), *(keep.get("alt_paths") or [])] if x}
+            for a in o["alt_paths"]:
+                if norm_path(a) not in mine:
+                    keep["alt_paths"] = [*(keep.get("alt_paths") or []), a]
+                    mine.add(norm_path(a))
+                _give_mirror(o, keep, a)
+            o["alt_paths"] = []
+        if o in lost:
+            derive(o)
+    return lost
+
+
+def _grid_carry(t: dict, old, new, cache: dict | None = None) -> dict | None | bool:
+    """La grille calée à la main sur `old` peut-elle suivre `new` (même mix dans un autre fichier) ?
+    None : pas de grille calée à la main sur `old`. False : elle ne peut pas suivre sans risque (autre durée, fichier
+    pas encore analysé, analyses en désaccord, décalage de plus de 0,1 s). Sinon la grille pour `new` : décalée de
+    l'écart mesuré entre les analyses des deux fichiers, qui doivent avoir le même BPM et le même premier temps."""
+    gm = t.get("grid_manual")
+    if not gm or not old or not new or gm.get("file") != norm_path(old) or norm_path(old) == norm_path(new):
+        return None
+    cache = {} if cache is None else cache
+    do, dn = _duration(old, cache), _duration(new, cache)
+    go, gn = keys.grid_raw(old), keys.grid_raw(new)
+    if not (do and dn and abs(do - dn) < 2.0 and go and gn) or abs(go["bpm"] - gn["bpm"]) > 0.02:
+        return False
+    P = 60 / go["bpm"]
+    r = (gn["battito"] - go["battito"]) % 4  # même numéro de temps des deux côtés
+    base = gn["inizio"] - go["inizio"] - r * P
+    delta = min((base - 4 * P * k for k in range(-3, 4)), key=abs)
+    if abs(delta) > 0.1:
+        return False
+    delta = 0.0 if abs(delta) < 0.003 else delta  # même calage : pas de décalage au bruit de mesure près
+    Pm = 60 / gm["bpm"]
+    first, beat = gm["inizio"] + delta, gm["battito"]
+    while first < 0:
+        first, beat = first + Pm, beat % 4 + 1
+    while first >= Pm:
+        first, beat = first - Pm, (beat - 2) % 4 + 1
+    return {**gm, "inizio": round(first, 4), "battito": beat, "file": norm_path(new), "from_file": Path(old).name}
+
+
+def _grid_follow(t: dict, old, new, giver: dict | None = None, cache: dict | None = None) -> str | None:
+    """Applique la grille calée à la main quand `t` passe de `old` à `new` : celle que `giver` avait calée sur ce
+    fichier même (« Prendre » : elle suit le fichier, sans décalage), sinon la sienne si elle peut suivre (voir
+    _grid_carry). Renvoie "suit", "perdue" (gardée dans library.json, mais elle ne s'applique plus) ou None."""
+    g = (giver or {}).get("grid_manual")
+    if g and g.get("file") == norm_path(new):
+        t["grid_manual"] = {**g, "from_track": giver.get("title")}
+        return "suit"
+    c = _grid_carry(t, old, new, cache)
+    if c:
+        t["grid_manual"] = c
+        return "suit"
+    return "perdue" if c is False else None
+
+
+def _grid_preview(t: dict, old, new, giver: dict | None = None, cache: dict | None = None) -> str | None:
+    """Comme _grid_follow, sans rien modifier (aperçu de l'écran Doublons)."""
+    g = (giver or {}).get("grid_manual")
+    if g and g.get("file") == norm_path(new):
+        return "suit"
+    c = _grid_carry(t, old, new, cache)
+    return "suit" if c else "perdue" if c is False else None
 
 
 def _mark_replaced(t: dict, previous: str | None, new) -> None:
@@ -370,9 +460,13 @@ def _unmark_replaced(lib: dict, p) -> None:
 
 def api_link(body: dict) -> dict:
     """{id, path} lie un fichier ; {id, path, alt: true} l'ajoute comme autre version ;
-    {id, alt_remove: path} retire une autre version ; {id, path: null} délie."""
+    {id, alt_remove: path} retire une autre version ; {id, path: null} délie ; {id, make_main: path} échange.
+    {id, path, take_alts: true} (« Prendre » de l'écran Doublons, même morceau) : le son qui avait ce fichier lui
+    donne aussi ses autres versions. Le fichier garde sa copie AIFF ; une grille calée à la main suit quand c'est
+    sûr (même mix, même calage) ; sinon `grid: "perdue"` (elle reste enregistrée, pour l'ancien fichier)."""
     require_idle()
     cfg = load_config()
+    note, grid = None, None
     with LOCK:
         lib = load_lib()
         t = find_track(lib, int(body["id"]))
@@ -387,6 +481,7 @@ def api_link(body: dict) -> dict:
             new_main = next((a for a in alts if norm_path(a) == p), None)
             if not new_main or not t.get("local_path"):
                 raise ApiError("Ce fichier n'est pas une autre version de ce son")
+            grid = _grid_follow(t, t["local_path"], new_main)
             t["alt_paths"] = [a for a in alts if a != new_main] + [t["local_path"]]
             t["local_path"] = new_main
             t["match"] = {"method": "manual", "at": now_iso()}
@@ -402,16 +497,31 @@ def api_link(body: dict) -> dict:
                 if norm_path(p) != norm_path(t["local_path"]):
                     t["alt_paths"] = [*(t.get("alt_paths") or []), str(p)]
             else:
-                _unlink_path_everywhere(lib, p, keep=t)
+                previous = t.get("local_path")
+                n_alts = len(t.get("alt_paths") or [])
+                lost = _unlink_path_everywhere(lib, p, keep=t, adopt_alts=bool(body.get("take_alts")))
                 t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) != norm_path(p)]
-                _mark_replaced(t, t.get("local_path"), p)
+                grid = _grid_follow(t, previous, p, giver=lost[0] if lost else None)
+                _mark_replaced(t, previous, p)
                 t["local_path"] = str(p)
                 t["match"] = {"method": "manual", "at": now_iso()}
+                adopted = len(t["alt_paths"]) - n_alts
+                # deux uploads du même morceau portent souvent le même titre : l'uploader les distingue
+                who = lambda x: f"« {x.get('title')} »" + (f" ({x['uploader']})" if x.get("uploader") and any(  # noqa: E731
+                    o.get("title") == t.get("title") for o in lost) else "")
+                note = (f"Lié : {p.name} → {who(t)}"
+                        + "".join(f" (pris à {who(o)}, qui n'a plus de fichier)" for o in lost)
+                        + (f", {adopted} autre(s) version(s) reprise(s) avec lui" if adopted > 0 else "")
+                        + (f", ancien fichier conservé : {Path(previous).name}" if previous and norm_path(previous) != norm_path(p) else "")
+                        + {"suit": ", grille calée à la main reportée", "perdue": " · ⚠ la grille calée à la main ne suit pas"
+                           " (calage différent ou pas encore analysé) : recale-la"}.get(grid, ""))
         else:
             t["local_path"] = None
             t["match"] = {"method": "unlinked", "at": now_iso()}
         _after_change(lib, cfg, t)
-    return {"ok": True}
+    if note:
+        log(note)
+    return {"ok": True, "grid": grid}
 
 
 def _duration(p, cache: dict) -> float | None:
@@ -429,83 +539,211 @@ def _duration(p, cache: dict) -> float | None:
     return cache[k]
 
 
-def dup_versions(lib: dict) -> dict:
-    """Doublons laissés par l'ancienne synchro : « autres versions » qui sont le même mix que le fichier principal
-    (même durée à 2 s près : l'ancien m4a remplacé par un FLAC…). Et, pour information seulement, deux sons
-    SoundCloud du même morceau dont l'un a reçu automatiquement le fichier remplacé de l'autre."""
-    cache, dups, twins = {}, [], []
+def _file_info(p, cache: dict, cfg: dict) -> dict:
+    """Ce que l'écran Doublons montre d'un fichier : nom, taille, durée, qualité."""
+    P = Path(p)
+    try:
+        size = P.stat().st_size
+    except OSError:
+        size = 0
+    return {"path": str(p), "name": P.name, "size": size, "duration": round(_duration(p, cache) or 0, 1),
+            "file": probe_audio(P, None, cfg["lq_kbps"])}
+
+
+def _group_id(tid: int, keep: str, gone: list) -> str:
+    """Identifiant d'un groupe de doublons : change dès que le fichier gardé ou les fichiers mis de côté changent."""
+    raw = json.dumps([tid, norm_path(keep), sorted(norm_path(g) for g in gone)], ensure_ascii=False)
+    return hashlib.sha1(raw.encode()).hexdigest()[:16]
+
+
+def dup_versions(lib: dict, cfg: dict | None = None) -> dict:
+    """Doublons d'un même son (écran Doublons) :
+      - groups / duplicates : « autres versions » qui sont le même mix que le fichier principal (même durée à 2 s
+        près : l'ancien m4a à côté d'un FLAC…). Un seul fichier reste par son ; sauf celles que tu as marquées
+        « Pas un doublon » (not_dup : même durée, autre mix) ;
+      - twins : deux sons SoundCloud du même morceau, chacun avec son fichier du même mix, dont l'un associé
+        automatiquement : rekordbox en reçoit deux. Rien d'automatique ici : l'écran propose « Prendre » (api_link,
+        l'ancien fichier est marqué remplacé). Sauf ceux marqués « Pas un doublon » (twin_ok)."""
+    cfg = cfg or load_config()
+    cache, dups, groups, twins = {}, [], [], []
     same = lambda a, b: (lambda x, y: bool(x and y and abs(x - y) < 2.0))(_duration(a, cache), _duration(b, cache))  # noqa: E731
     local = [t for t in lib["tracks"] if t.get("local_path") and Path(t["local_path"]).exists()]
     lossy = lambda p: Path(p).suffix.lower().lstrip(".") in LOSSY  # noqa: E731
+    label = lambda t: f"{t.get('artist')} - {t.get('title')}" if t.get("artist") else t.get("title")  # noqa: E731
     for t in local:
-        for a in t.get("alt_paths") or []:
-            if Path(a).exists() and same(a, t["local_path"]):
-                # le doublon est la meilleure qualité (WAV face à un MP3) : il devient le principal, l'autre part
-                swap = lossy(t["local_path"]) and not lossy(a)
-                gone = t["local_path"] if swap else a
-                dups.append({"id": t["id"], "title": f"{t.get('artist')} - {t.get('title')}", "path": a,
-                             "action": "swap" if swap else "detach", "gone": gone, "name": Path(gone).name,
-                             "main": Path(a if swap else t["local_path"]).name,
-                             "rekordbox_name": Path(gone).stem if not swap else t.get("title"),
-                             "duration": round(_duration(a, cache) or 0, 1)})
+        main = t["local_path"]
+        distinct = {norm_path(x) for x in t.get("not_dup") or []} | {norm_path(main)}  # le principal écrit autrement : lui-même
+        twins_ = [a for a in t.get("alt_paths") or [] if Path(a).exists() and norm_path(a) not in distinct and same(a, main)]
+        if not twins_:
+            continue
+        # un seul fichier reste par son : le principal, ou le premier sans perte (WAV face à un MP3) qui le remplace.
+        # Tous les autres (l'ancien principal compris) sont mis de côté : aucun ne doit rester sans rôle.
+        best = next((a for a in twins_ if not lossy(a)), None) if lossy(main) else None
+        keep = best or main
+        gone_list = [g for g in [main, *twins_] if g != keep]
+        for gone in gone_list:
+            dups.append({"id": t["id"], "title": label(t), "path": gone,
+                         "action": "swap" if gone == main else "detach", "gone": gone, "name": Path(gone).name,
+                         "keep": keep, "main": Path(keep).name,
+                         "rekordbox_name": t.get("title") if gone == main else Path(gone).stem,
+                         "duration": round(_duration(gone, cache) or 0, 1)})
+        groups.append({"id": _group_id(t["id"], keep, gone_list), "track_id": t["id"], "title": label(t),
+                       "swap": keep != main, "grid": _grid_preview(t, main, keep, cache=cache) if keep != main else None,
+                       "keep": {**_file_info(keep, cache, cfg), "was_main": keep == main},
+                       "gone": [{**_file_info(g, cache, cfg), "was_main": g == main} for g in gone_list]})
     m = Matcher(local)
+    seen = set()
+    side = lambda t: {"track_id": t["id"], "title": label(t), "uploader": t.get("uploader"), "url": t.get("url"),  # noqa: E731
+                      "playlists": t.get("playlists") or [], "match": (t.get("match") or {}).get("method"),
+                      **_file_info(t["local_path"], cache, cfg)}
     for t in local:
         if (t.get("match") or {}).get("method") != "auto":
             continue
         f = {"stem": Path(t["local_path"]).stem, "duration": _duration(t["local_path"], cache)}
         for o in local:
-            if o is not t and m.score(f, o) >= 0.85 and same(t["local_path"], o["local_path"]):
-                twins.append({"id": t["id"], "title": f"{t.get('artist')} - {t.get('title')}", "file": Path(t["local_path"]).name,
-                              "other_id": o["id"], "other_file": Path(o["local_path"]).name})
+            pair = frozenset((t["id"], o["id"]))
+            if o is t or pair in seen or o["id"] in (t.get("twin_ok") or []) or t["id"] in (o.get("twin_ok") or []):
+                continue
+            if norm_path(o["local_path"]) != norm_path(t["local_path"]) and m.score(f, o) >= 0.85 \
+                    and same(t["local_path"], o["local_path"]):
+                seen.add(pair)
+                # « Prendre » : ce que devient la grille calée à la main de celui qui prend le fichier de l'autre
+                take = lambda x, y: _grid_preview(x, x["local_path"], y["local_path"], giver=y, cache=cache)  # noqa: E731
+                twins.append({"id": t["id"], "title": label(t), "file": Path(t["local_path"]).name,
+                              "other_id": o["id"], "other_file": Path(o["local_path"]).name,
+                              "a": {**side(t), "grid_take": take(t, o)}, "b": {**side(o), "grid_take": take(o, t)}})
                 break
-    return {"duplicates": dups, "twins": twins}
+    return {"duplicates": dups, "groups": groups, "twins": twins}
+
+
+def replaced_on_disk(lib: dict, cfg: dict) -> list[dict]:
+    """Anciens fichiers remplacés par un meilleur (replaced_files) encore dans le dossier de sons, avec leur état :
+    « deletable » (dans la liste du nettoyage, cleanup.find_orphans : la même sélection que la suppression),
+    « ignored » (ignorés par toi), « linked » (liés à un autre son), « kept » (gardés par le nettoyage pour une autre
+    raison, dans `why` : caché, en cours d'analyse, dans un sous-dossier…). Le nettoyage revérifie tout au moment
+    d'agir."""
+    ign, linked, seen, out = cleanup._ignored_paths(lib), cleanup._linked_paths(lib), set(), []
+    try:
+        deletable, why = {norm_path(f["path"]) for f in cleanup.find_orphans(cfg, lib)["files"]}, None
+    except ValueError as e:  # dossier AIFF = dossier des sons… : le nettoyage refuse, rien n'est supprimable
+        deletable, why = set(), str(e)
+    for t in lib["tracks"]:
+        for p in t.get("replaced_files") or []:
+            n, P = norm_path(p), Path(p)
+            if n in seen or not P.is_file() or not within(P, [cfg["tracks_dir"]]):
+                continue
+            seen.add(n)
+            state = "linked" if n in linked else "ignored" if n in ign else "deletable" if n in deletable else "kept"
+            out.append({"path": str(P), "name": P.name, "size": P.stat().st_size, "track_id": t["id"],
+                        "title": f"{t.get('artist')} - {t.get('title')}" if t.get("artist") else t.get("title"),
+                        "main": Path(t["local_path"]).name if t.get("local_path") else None, "state": state,
+                        **({"why": why or ("dans un sous-dossier : le nettoyage ne regarde que le dossier de sons lui-même"
+                                           if norm_path(P.parent) != norm_path(cfg["tracks_dir"])
+                                           else "caché, en cours d'analyse ou protégé")} if state == "kept" else {})})
+    return sorted(out, key=lambda r: r["name"].lower())
 
 
 def api_dedupe_versions(body: dict) -> dict:
-    """{preview: true (par défaut) | false} : détache les « autres versions » qui sont le même mix que le fichier
-    principal. Les fichiers ne sont pas touchés : ils passent dans « Fichiers non liés » (marqués remplacés, la
-    synchro ne les rattache plus) ; leur copie AIFF reste sur le disque, sans référence. Liste recalculée à l'action."""
+    """{preview: true (par défaut)} : liste des doublons (écran Doublons) : groupes à nettoyer, sons SoundCloud
+    jumeaux et anciens fichiers remplacés encore sur le disque. Ne touche à rien.
+    {preview: false, accept: [identifiants de groupes cochés]} : détache les « autres versions » qui sont le même mix
+    que le fichier principal. Un seul fichier reste par son : le principal, ou le premier doublon sans perte s'il est
+    un MP3/M4A. Liste recalculée à l'action : un groupe qui a changé depuis l'aperçu (autre fichier gardé ou mis de
+    côté) n'est pas appliqué (compté dans `changed`). Les fichiers ne sont pas touchés : les autres passent dans
+    « Fichiers non liés » (marqués remplacés, la synchro ne les rattache plus) ; leur copie AIFF reste sur le disque,
+    sans référence. Une grille calée à la main sur l'ancien principal suit le nouveau quand c'est sûr (_grid_carry) ;
+    sinon le groupe l'annonce (`grid: "perdue"`) et le son est listé dans `grids_lost`."""
     preview = body.get("preview", True) is not False
+    accept = body.get("accept")
     if not preview:
         require_idle()
+        if not isinstance(accept, list):
+            raise ApiError("Aperçu manquant : rouvre la liste des doublons avant de nettoyer")
     cfg = load_config()
+    if preview:  # lecture seule, sur une copie : le verrou n'est pas tenu pendant la mesure des fichiers (~1 s)
+        with LOCK:
+            lib = load_lib()
+        return {**dup_versions(lib, cfg), "replaced": replaced_on_disk(lib, cfg)}
     with LOCK:
         lib = load_lib()
-        found = dup_versions(lib)
-        if preview:
-            return found
+        found = dup_versions(lib, cfg)  # recalculé sous le verrou au moment d'agir : un aperçu peut avoir vieilli
         by_id = {t["id"]: t for t in lib["tracks"]}
-        done = 0
-        for d in found["duplicates"]:
-            t = by_id[d["id"]]
-            t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) != norm_path(d["path"])]
-            if d["action"] == "swap":  # le meilleur fichier devient le principal ; l'ancien principal est mis de côté
-                t["local_path"], t["match"] = d["path"], {"method": "manual", "at": now_iso()}
-                t["file"] = probe_audio(Path(d["path"]), t.get("duration"), cfg["lq_kbps"])
-            t["alt_rejected"] = list({*(t.get("alt_rejected") or []), d["gone"]})
-            _mark_replaced(t, d["gone"], t["local_path"])
+        todo = [g for g in found["groups"] if g["id"] in set(accept)]
+        changed = len(set(accept) - {g["id"] for g in found["groups"]})
+        done, applied = 0, []
+        for g in todo:  # un son à la fois : un seul échange, même avec plusieurs doublons
+            t = by_id[g["track_id"]]
+            keep = g["keep"]["path"]
+            ds = [d["path"] for d in g["gone"]]
+            gone = {norm_path(p) for p in ds}
+            swap = norm_path(keep) != norm_path(t["local_path"])
+            t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) not in gone | {norm_path(keep)}]
+            if swap:  # le meilleur fichier devient le principal ; l'ancien principal est mis de côté
+                g["grid_result"] = _grid_follow(t, t["local_path"], keep)  # grille calée à la main : suit si c'est sûr
+                t["local_path"], t["match"] = keep, {"method": "manual", "at": now_iso()}
+                t["file"] = probe_audio(Path(keep), t.get("duration"), cfg["lq_kbps"])
+            t["alt_rejected"] = list({*(t.get("alt_rejected") or []), *ds})
+            for p in ds:
+                _mark_replaced(t, p, t["local_path"])
+            applied.append(g)
             derive(t)
-            if d["action"] == "swap" and cfg.get("write_tags"):
+            if swap and cfg.get("write_tags"):
                 try:
                     tag_track_files(t, cfg)
                 except Exception as e:
-                    log(f"⚠ tags {Path(d['path']).name} : {e}")
+                    log(f"⚠ tags {Path(keep).name} : {e}")
             if cfg.get("aiff_enabled"):
                 try:
                     mirror_track(t, cfg, mirror_taken(lib, t))
                 except Exception as e:
                     log(f"⚠ dossier AIFF non mis à jour : {e}")
-            done += 1
+            done += len(ds)
+        if applied:
+            save_lib(lib)
+            try:
+                export_rekordbox(lib, cfg)
+            except Exception as e:
+                log(f"⚠ rekordbox.xml non mis à jour : {e}")
+    log(f"Doublons : {done} fichier(s) mis de côté, gardés dans « Fichiers non liés »"
+        + (f" · {changed} son(s) pas touché(s) : changé(s) depuis l'aperçu" if changed else ""))
+    for g in applied:
+        for d in g["gone"]:
+            log(f"  {d['name']} mis de côté (même mix que {g['keep']['name']}"
+                + (", le meilleur fichier, qui devient le principal)" if d["was_main"] else ")"))
+        if g.get("grid_result") == "suit":
+            log(f"  grille calée à la main de « {g['title']} » reportée sur {g['keep']['name']}")
+        elif g.get("grid_result") == "perdue":
+            log(f"  ⚠ grille calée à la main de « {g['title']} » : elle ne suit pas {g['keep']['name']}, recale-la")
+    lost = [g["title"] for g in applied if g.get("grid_result") == "perdue"]
+    return {"ok": True, "detached": done, "tracks": len(applied), "changed": changed, "grids_lost": lost}
+
+
+def api_dup_distinct(body: dict) -> dict:
+    """« Pas un doublon », retenu dans library.json (la synchro le garde). {id, path} : cette autre version a la
+    même durée que le fichier principal mais c'est un autre mix (not_dup). {id, other_id} : ces deux sons
+    SoundCloud sont deux morceaux différents (twin_ok, sur les deux). Aucun fichier touché."""
+    require_idle()
+    with LOCK:
+        lib = load_lib()
+        t = find_track(lib, int(body["id"]))
+        if body.get("path"):
+            p = str(body["path"])
+            if not any(norm_path(a) == norm_path(p) for a in t.get("alt_paths") or []):
+                raise ApiError("Ce fichier n'est pas une autre version de ce son")
+            t["not_dup"] = [*(x for x in t.get("not_dup") or [] if norm_path(x) != norm_path(p)), p]
+            what = f"{Path(p).name} n'est pas un doublon de {Path(t['local_path']).name if t.get('local_path') else '?'}"
+        elif body.get("other_id") is not None:
+            o = find_track(lib, int(body["other_id"]))
+            if o is t:
+                raise ApiError("Choisis deux sons différents")
+            for a, b in ((t, o), (o, t)):
+                a["twin_ok"] = sorted({*(a.get("twin_ok") or []), b["id"]})
+            what = f"« {t.get('title')} » et « {o.get('title')} » sont deux morceaux différents"
+        else:
+            raise ApiError("Rien à retenir")
         save_lib(lib)
-        try:
-            export_rekordbox(lib, cfg)
-        except Exception as e:
-            log(f"⚠ rekordbox.xml non mis à jour : {e}")
-    log(f"Doublons d'autres versions : {done} détaché(s), fichiers gardés dans « Fichiers non liés »")
-    for d in found["duplicates"]:
-        log(f"  {d['name']} mis de côté (même mix que {d['main']}"
-            + (", le meilleur fichier, qui devient le principal)" if d["action"] == "swap" else ")"))
-    return {"ok": True, "detached": done, **found}
+    log(f"Doublons : {what} (retenu)")
+    return {"ok": True}
 
 
 def api_ignore_file(body: dict) -> dict:
@@ -525,15 +763,19 @@ def api_ignore_file(body: dict) -> dict:
 
 def api_clean_orphans(body: dict) -> dict:
     """{preview: true} (défaut) : liste les fichiers audio du dossier des sons liés à aucun son, sans rien toucher.
-    {preview: false} : les supprime (l'interface demande confirmation), purge leurs analyses et les correspondances
-    AIFF devenues mortes. Les fichiers liés, ignorés et les copies AIFF ne sont jamais supprimés."""
+    {preview: false, files: [{path, size}] de l'aperçu confirmé} : supprime ceux qui sont encore non liés
+    (l'interface demande confirmation), purge leurs analyses et les correspondances AIFF devenues mortes. Les fichiers
+    liés, ignorés, repris de rekordbox et les copies AIFF ne sont jamais supprimés."""
     require_idle()
     cfg = load_config()
     preview = body.get("preview", True) is not False
+    confirmed = body.get("files")
+    if not preview and (not isinstance(confirmed, list) or not confirmed):
+        raise ApiError("Liste des fichiers à supprimer manquante : relance l'aperçu")
     with LOCK:
         lib = load_lib()
         try:
-            r = cleanup.find_orphans(cfg, lib) if preview else cleanup.delete_orphans(cfg, lib)
+            r = cleanup.find_orphans(cfg, lib) if preview else cleanup.delete_orphans(cfg, lib, confirmed)
         except ValueError as e:  # dossier AIFF = dossier des sons, dossier des sons = Inbox…
             raise ApiError(str(e))
         if not preview and r["library_changed"]:
@@ -541,7 +783,11 @@ def api_clean_orphans(body: dict) -> dict:
     if not preview:
         log(f"Fichiers non liés : {r['deleted']} supprimé(s) ({r['bytes'] / 1048576:.1f} Mo)"
             + (f", {len(r['errors'])} erreur(s)" if r["errors"] else "")
-            + (f", {r['purged']} analyse(s) purgée(s)" if r["purged"] else ""))
+            + (f", {r['purged']} analyse(s) purgée(s)" if r["purged"] else "")
+            + (f", {r['changed']} gardé(s) car lié(s), modifié(s) ou disparu(s) depuis l'aperçu" if r["changed"] else "")
+            + (f", {r['not_shown']} nouveau(x) gardé(s) (pas dans l'aperçu)" if r["not_shown"] else ""))
+        for e in r["errors"]:
+            log(f"  ⚠ {e['name']} : {e['error']}")
         if r["library_changed"]:
             try:
                 export_rekordbox(lib, cfg)
@@ -550,7 +796,20 @@ def api_clean_orphans(body: dict) -> dict:
     return r
 
 
+def _same_volume(a: Path, b: Path) -> bool:
+    """Même disque (volume) : un déplacement est un simple renommage. Sinon (clé USB, disque externe, partage
+    réseau), « déplacer » effacerait le fichier de ce disque : on copie."""
+    try:
+        return a.stat().st_dev == b.stat().st_dev
+    except OSError:
+        return False
+
+
 def api_import(body: dict) -> dict:
+    """{id, path, member?} : range un fichier d'un dossier surveillé dans le dossier de sons, renommé, et le lie.
+    Déplacé s'il est sur le même disque que le dossier de sons (Téléchargements, JDownloader) ; COPIÉ s'il est sur un
+    autre disque (clé USB d'un ami, disque externe) : l'original n'est pas touché. Un fichier d'un zip est extrait (le
+    zip reste). Copie et zip sont retenus (match.source : chemin, membre, taille) : l'Inbox ne les propose plus."""
     require_idle()
     cfg = load_config()
     src = Path(body["path"])
@@ -560,10 +819,15 @@ def api_import(body: dict) -> dict:
     ext = Path(member or src.name).suffix.lower()
     if ext not in AUDIO_EXT or (member and src.suffix.lower() != ".zip"):
         raise ApiError("Ce n'est pas un fichier audio")
+    tracks_dir = Path(cfg["tracks_dir"])
+    if not tracks_dir.is_dir():
+        raise ApiError(f"Dossier de sons introuvable : {tracks_dir}")
+    copy = not member and not _same_volume(src, tracks_dir)
     with LOCK:
         lib = load_lib()
         t = find_track(lib, int(body["id"]))
-        dest = unique_path(Path(cfg["tracks_dir"]) / (make_basename(t, cfg) + ext))
+        dest = unique_path(tracks_dir / (make_basename(t, cfg) + ext))
+        source = None
         if member:  # extrait juste ce fichier du zip (le zip reste dans les Téléchargements)
             tmp = dest.with_name(dest.name + ".part")
             with zipfile.ZipFile(src) as z:
@@ -575,6 +839,25 @@ def api_import(body: dict) -> dict:
                     shutil.copyfileobj(fsrc, fdst, 1 << 20)
             os.replace(tmp, dest)
             original = f"{src.name} › {Path(member).name}"
+            source = {"path": str(src), "member": member, "size": info.file_size}
+        elif copy:  # autre disque : copie complète d'abord (nom non audio, invisible des scans), puis renommage
+            tmp = dest.with_name(dest.name + ".wavhunt.part")
+            try:
+                shutil.copy2(src, tmp)
+                if tmp.stat().st_size != src.stat().st_size:
+                    raise ApiError(f"Copie incomplète de {src.name} (disque plein ou clé retirée ?)")
+                os.replace(tmp, dest)
+            except OSError as e:
+                raise ApiError(f"Copie impossible de {src.name} : {e.strerror or e}")
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+            original = src.name
+            # taille de la copie (vérifiée égale à l'original) : relire la clé ici échouerait si elle vient d'être retirée
+            source = {"path": str(src), "member": None, "size": dest.stat().st_size}
         else:
             shutil.move(str(src), str(dest))
             original = src.name
@@ -582,20 +865,22 @@ def api_import(body: dict) -> dict:
         try:
             _mark_replaced(t, previous, dest)
             t["local_path"] = str(dest)
-            t["match"] = {"method": "import", "at": now_iso(), "original_filename": original}
+            t["match"] = {"method": "import", "at": now_iso(), "original_filename": original,
+                          **({"source": source} if source else {})}
             _after_change(lib, cfg, t)
         except Exception:
             # rien d'enregistré : on remet le fichier où il était, pour ne pas le « perdre » entre deux dossiers
             try:
-                if member:
+                if member or copy:
                     dest.unlink(missing_ok=True)
                 else:
                     shutil.move(str(dest), str(src))
             except OSError:
                 pass
             raise
-    log(f"Importé : {original} → {dest.name}" + (f" (ancien fichier conservé : {Path(previous).name})" if previous else ""))
-    return {"ok": True, "dest": str(dest)}
+    log(f"Importé : {original} → {dest.name}" + (f" (copié : l'original reste dans {src.parent})" if copy else "")
+        + (f" (ancien fichier conservé : {Path(previous).name})" if previous else ""))
+    return {"ok": True, "dest": str(dest), "copied": copy}
 
 
 def api_reveal(body: dict) -> dict:

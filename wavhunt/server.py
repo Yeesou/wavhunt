@@ -26,7 +26,7 @@ from .inbox import api_candidates, api_inbox
 from .api import (
     api_build_aiff, api_clean_orphans, api_ignore_file, api_import, api_key_passage, api_key_passages, api_library,
     api_link, api_playlists, api_rekordbox, api_reveal, api_track, api_write_tags, api_grid, api_segment,
-    api_dedupe_versions
+    api_dedupe_versions, api_dup_distinct
 )
 from .adopt import api_adopt, api_sc_search
 from .rbimport import api_rekordbox_import
@@ -145,7 +145,8 @@ class Handler(BaseHTTPRequestHandler):
                       "/api/tags": api_write_tags, "/api/aiff-folder": api_build_aiff,
                       "/api/ignore-file": api_ignore_file, "/api/key-passage": api_key_passage,
                       "/api/clean-orphans": api_clean_orphans, "/api/grid": api_grid,
-                      "/api/rekordbox-import": api_rekordbox_import, "/api/dedupe-versions": api_dedupe_versions}
+                      "/api/rekordbox-import": api_rekordbox_import, "/api/dedupe-versions": api_dedupe_versions,
+                      "/api/dup-distinct": api_dup_distinct}
             if u.path == "/api/playlists":  # modifie config.json puis relance une synchro
                 res = api_playlists(body)
                 start_sync(bool(body.get("download", True)))

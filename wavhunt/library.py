@@ -16,7 +16,8 @@ def build_entry(raw: dict, old: dict | None, cfg: dict, link_info=None) -> dict:
                    "first_seen": old.get("first_seen") or now_iso(),
                    "manual": old.get("manual", False), "manual_at": old.get("manual_at"),
                    "key_manual": old.get("key_manual"), "grid_manual": old.get("grid_manual"),
-                   "replaced_files": old.get("replaced_files") or []}
+                   "replaced_files": old.get("replaced_files") or [],
+                   "not_dup": old.get("not_dup") or [], "twin_ok": old.get("twin_ok") or []}  # « Pas un doublon »
     if "title" not in raw:  # son privé / supprimé : on garde ce qu'on savait
         e = dict(old) if old else {"id": raw["id"], "url": None, "name": f"(indisponible) #{raw['id']}",
                                    "artist": "", "title": f"(indisponible) #{raw['id']}", "acquire": "none"}

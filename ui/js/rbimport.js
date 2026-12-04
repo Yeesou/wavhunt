@@ -30,15 +30,19 @@ function openRbImport() {
 }
 
 async function rbiLoad(path) {
-  RBI.plan = null; RBI.error = "";
+  const st = RBI;
+  st.plan = null; st.error = "";
   $("#rbiRes").innerHTML = `<p class="muted">Lecture de l'export rekordbox…</p>`;
   rbiSync();
-  try {
-    RBI.plan = await api("/api/rekordbox-import", {preview: true, ...(path ? {path} : {})});
-    const p = RBI.plan;
-    RBI.accept = new Set([...p.grids, ...p.keys, ...p.copy].filter(x => x.checked).map(x => x.id));
-    $("#rbiPath").value = p.export.path;
-  } catch (e) { RBI.error = e.message; }
+  let plan = null, error = "";
+  try { plan = await api("/api/rekordbox-import", {preview: true, ...(path ? {path} : {})}); }
+  catch (e) { error = e.message; }
+  if (RBI !== st) return;  // fenêtre fermée (ou rouverte) pendant la lecture
+  st.plan = plan; st.error = error;
+  if (plan) {
+    st.accept = new Set([...plan.grids, ...plan.keys, ...plan.copy].filter(x => x.checked).map(x => x.id));
+    $("#rbiPath").value = plan.export.path;
+  }
   rbiRender();
 }
 
@@ -75,7 +79,8 @@ function rbiRender() {
     p.attach.length && `<b>${p.attach.length}</b> fichier(s) déjà dans <b>Fichiers non liés</b> : leurs réglages rekordbox les y attendent, avec leur titre pour trouver le bon son`,
   ].filter(Boolean);
   const skipped = [[c.ignores, "ignorés par toi (×)"], [c.telechargements, "dans tes Téléchargements (voir l'Inbox)"], [c.streaming, "en streaming (pas de fichier)"],
-    [c.rekordbox, "du sampler de rekordbox"], [c.introuvables, "introuvables sur le disque"], [c.caches, "cachés ou non audio"], [c.aiff_orphelines, "copies AIFF orphelines"]]
+    [c.rekordbox, "du sampler de rekordbox"], [c.introuvables, "introuvables sur le disque"], [c.caches, "cachés ou non audio"], [c.aiff_orphelines, "copies AIFF orphelines"],
+    [c.remplaces, "anciens fichiers remplacés par un meilleur (des doublons : retire-les de ta collection rekordbox)"]]
     .filter(([n]) => n).map(([n, l]) => `${n} ${l}`);
   const nothing = !p.grids.length && !p.keys.length && !p.copy.length && !info.length;
   box.innerHTML = head + (nothing ? `<p>${ic("check", "sm")} Rien à reprendre : Wavhunt a déjà tout ce que tu as réglé dans rekordbox.</p>` : "")
@@ -113,20 +118,23 @@ async function rbiApply() {
     k.copies && `• copier ${k.copies} fichier(s) (${fmtGo(k.size)}) dans ${RBI.plan.tracks_dir}`,
     k.attach && `• préparer ${k.attach} fichier(s) non lié(s)`].filter(Boolean);
   if (!confirm(`Reprendre de rekordbox :\n\n${lines.join("\n")}\n\nLes tags réécrits ne reviennent pas en arrière tout seuls (tu pourras recaler une grille ou corriger une tonalité). Les originaux copiés ne sont pas touchés, rien n'est supprimé.\n\nContinuer ?`)) return;
-  RBI.busy = true; rbiSync();
+  const st = RBI;
+  st.busy = true; rbiSync();
   $("#rbiApply").innerHTML = `${ic("sync", "sm")}En cours…`;
   try {
-    const r = await api("/api/rekordbox-import", {preview: false, path: $("#rbiPath").value.trim() || undefined, accept: [...RBI.accept]});
+    // le fichier lu dans l'aperçu (pas le champ, qu'on a pu modifier sans relire) et sa date : le serveur refuse
+    // d'appliquer un autre export ou un export réécrit depuis
+    const r = await api("/api/rekordbox-import", {preview: false, path: st.plan.export.path, mtime: st.plan.export.mtime, accept: [...st.accept]});
     const d = r.done;
     toast(`Reprise de rekordbox : ${[d.grilles && `${d.grilles} grille(s)`, d.tonalites && `${d.tonalites} tonalité(s)`, d.reperes && `repères de ${d.reperes} son(s)`,
       d.copies && `${d.copies} fichier(s) copié(s) → Fichiers non liés`, d.non_lies && `${d.non_lies} fichier(s) non lié(s) préparé(s)`].filter(Boolean).join(" · ") || "rien à faire"}`);
     if (r.errors.length) toast(`${r.errors.length} erreur(s) : ${r.errors.slice(0, 3).join(" · ")}${r.errors.length > 3 ? "…" : ""} (détail dans le Journal)`, true);
-    rbiDlg.close(); RBI = null;
+    if (RBI === st) { rbiDlg.close(); RBI = null; }
     await load();
     if (d.copies || d.non_lies) go("orphans");
   } catch (e) {
     toast(e.message, true);
-    RBI.busy = false; $("#rbiApply").innerHTML = `${ic("check", "sm")}Appliquer`; rbiSync();
+    if (RBI === st) { st.busy = false; $("#rbiApply").innerHTML = `${ic("check", "sm")}Appliquer`; rbiSync(); }
   }
 }
 

@@ -10,8 +10,8 @@ la même liste (make_plan) et n'applique que les éléments cochés encore ident
 
   - Grilles : proposées quand elles diffèrent de celle que Wavhunt envoie à rekordbox (comparées dans le temps de
     rekordbox, MP3 compris). Cochées quand elles ressemblent à un réglage fait dans rekordbox ; pas cochées (avec la
-    raison) face à une grille calée à la main dans Wavhunt, ou face à une grille sûre de Wavhunt quand elles
-    ressemblent à l'analyse de rekordbox (demi-temps, ×2 / ÷2, BPM « presque rond » qui dérive, à plus de 8 ms du
+    raison) face à une grille calée à la main dans Wavhunt (même non envoyée à rekordbox), ou face à une grille
+    sûre de Wavhunt quand elles ressemblent à l'analyse de rekordbox (demi-temps, ×2 / ÷2, BPM « presque rond » qui dérive, à plus de 8 ms du
     kick). Gardées par fichier (keys.rb_*) avec tous leurs
     marqueurs, renvoyées telles quelles ; le BPM du fichier (tag) suit. Elles remplacent une grille calée dans
     l'éditeur ; « Revenir à l'analyse » dans l'éditeur les retire.
@@ -24,7 +24,9 @@ la même liste (make_plan) et n'applique que les éléments cochés encore ident
     COPIÉS dans le dossier de sons (l'original et rekordbox ne sont pas touchés), avec leurs réglages.
     Reconnus, jamais recopiés : même chemin (casse, Unicode), copie du dossier AIFF, même son sous un autre nom.
   - Jamais touchés (comptés) : fichiers ignorés (×), Téléchargements (l'Inbox s'en charge), sons en streaming,
-    sampler et enregistrements de rekordbox, fichiers cachés, absents ou non audio, copies AIFF orphelines.
+    sampler et enregistrements de rekordbox, fichiers cachés, absents ou non audio, copies AIFF orphelines, anciens
+    fichiers remplacés par un meilleur (replaced_files : des doublons à retirer de rekordbox).
+  - L'action exige le fichier exact de l'aperçu et sa date : un export réécrit depuis est refusé (« Relire »).
   - Un fichier verrouillé ou disparu pendant l'action est compté en erreur, le reste continue. Refus pendant une
     synchro, si le dossier de sons n'existe pas ou s'il n'y a pas la place pour les copies.
 """
@@ -145,12 +147,16 @@ FAR_MS = 8.0  # au-delà, une grille rekordbox au même BPM n'est plus sur le ki
 
 def _why_unchecked(wh: dict | None, markers: list, by_hand: bool) -> str | None:
     """Pourquoi une grille rekordbox n'est pas cochée d'office (None = cochée). Elle remplace une grille de Wavhunt :
-    on ne coche que ce qui ressemble à un réglage fait dans rekordbox, pas à son analyse."""
-    if not wh:
-        return None  # Wavhunt n'a pas de grille sûre : rekordbox garde la sienne de toute façon
+    on ne coche que ce qui ressemble à un réglage fait dans rekordbox, pas à son analyse. Une grille calée à la main
+    dans Wavhunt n'est jamais cochée d'office, même quand elle n'est pas envoyée à rekordbox (wh None)."""
     if by_hand:
+        if not wh:
+            return ("tu l'as calée dans Wavhunt (pas envoyée à rekordbox : « Envoyer BPM et grille » est désactivé) ; "
+                    "coche seulement si tu préfères celle de rekordbox")
         return ("tu l'as calée dans Wavhunt : rekordbox n'a peut-être pas encore reçu la tienne "
                 "(Import To Collection) ; coche seulement si tu l'as réglée dans rekordbox depuis")
+    if not wh:
+        return None  # Wavhunt n'a pas de grille sûre : rekordbox garde la sienne de toute façon
     if len(markers) > 1:
         return None  # plusieurs marqueurs : forcément réglée à la main dans rekordbox
     m = markers[0]
@@ -251,6 +257,7 @@ def make_plan(lib: dict, cfg: dict, coll: dict) -> dict:
             if hit:
                 known[nkey(cp)] = (t, hit[0], hit[1])
     ignored = {nkey(k.split("|")[0]) for k in lib.get("ignored_files") or []}
+    replaced = {nkey(p) for t in lib["tracks"] for p in t.get("replaced_files") or []}
     linked_paths = [Path(f) for _, f, _ in known.values()]
     orphans = [Path(f["path"]) for f in scan_files(tracks_dir, AUDIO_EXT) if nkey(f["path"]) not in known]
     same = _Same([p for p in linked_paths if p.exists()] + orphans)
@@ -258,7 +265,7 @@ def make_plan(lib: dict, cfg: dict, coll: dict) -> dict:
     rb_home = MUSIC_DIR / "rekordbox"  # sampler, enregistrements… de rekordbox
     grids, keys_, cues, attach, copy = [], [], [], [], []
     counts = {k: 0 for k in ("identiques", "streaming", "rekordbox", "telechargements", "ignores", "introuvables",
-                             "caches", "aiff_orphelines", "deja_non_lies")}
+                             "caches", "aiff_orphelines", "deja_non_lies", "remplaces")}
     # rekordbox peut avoir plusieurs entrées pour un même fichier (sa copie AIFF, une copie renommée…) : celle que
     # Wavhunt lui envoie passe en premier, et chaque réglage (grille, tonalité, repères) n'est pris qu'une fois
     sent = set()
@@ -300,13 +307,17 @@ def make_plan(lib: dict, cfg: dict, coll: dict) -> dict:
             label = f"{t.get('artist')} - {t.get('title')}" if t.get("artist") else t.get("title")
             base = {"track_id": t["id"], "title": label, "file": str(src), "file_name": Path(src).name, "role": role}
             manual = keys.manual_grid(t, src)
-            wh = keys.grid(src, manual)
-            wh = wh if wh and wh.get("sure") and (cfg.get("export_grid", True) or wh.get("src") == "rekordbox") else None
+            mine = keys.grid(src, manual)
+            mine = mine if mine and mine.get("sure") else None
+            exported = cfg.get("detect_keys", True) and cfg.get("export_grid", True)  # comme rekordbox._grid
+            wh = mine if mine and (exported or mine.get("src") == "rekordbox") else None
             changed = False
-            if r["grid"] and (ks, "grid") not in seen and not _same_grid(wh, r["grid"]):
+            # une grille calée à la main compte même si elle n'est pas envoyée : c'est ton réglage
+            if r["grid"] and (ks, "grid") not in seen and not _same_grid(wh or (mine if manual else None), r["grid"]):
                 why = _why_unchecked(wh, r["grid"], manual is not None)
                 grids.append({**base, "kind": "grid", "id": _item_id("grid", nkey(src), r["grid"]), "markers": r["grid"],
-                              "wavhunt": _desc(wh) or "pas de grille sûre (rekordbox garde la sienne)",
+                              "wavhunt": _desc(wh) or (f"{_desc(mine)} (calée à la main, pas envoyée à rekordbox)"
+                                                       if manual and mine else "pas de grille sûre (rekordbox garde la sienne)"),
                               "rekordbox": _desc({"markers": r["grid"]}), "checked": why is None, "why": why or ""})
                 changed = True
             seen.add((ks, "grid")) if r["grid"] else None
@@ -327,6 +338,8 @@ def make_plan(lib: dict, cfg: dict, coll: dict) -> dict:
         if target is not None or k in orphan_keys:  # déjà dans « Fichiers non liés »
             if nkey(target or p) in ignored:
                 counts["ignores"] += 1
+            elif nkey(target or p) in replaced:
+                counts["remplaces"] += 1  # ancien fichier remplacé par un meilleur : un doublon dans rekordbox
             else:
                 counts["deja_non_lies"] += 1
                 attach.append({"kind": "attach", "file": str(target or p), "file_name": Path(target or p).name,
@@ -476,13 +489,24 @@ def apply_plan(plan: dict, accept: set, cfg: dict) -> dict:
 
 
 def api_rekordbox_import(body: dict) -> dict:
-    """{path?, preview: true (par défaut) | false, accept: [identifiants cochés dans l'aperçu]}"""
+    """{path?, preview: true (par défaut) | false, accept: [identifiants cochés dans l'aperçu], mtime}. L'action
+    exige le fichier de l'aperçu (path) et sa date (mtime, celle de export.mtime) : un autre fichier, ou un export
+    réécrit depuis l'aperçu, appliquerait des repères et des fichiers que tu n'as pas vus."""
     cfg = load_config()
     preview = body.get("preview", True) is not False
     if not preview:
         require_idle()
+        if not body.get("path") or body.get("mtime") is None:
+            raise ApiError("Aperçu manquant : relis l'export rekordbox avant d'appliquer")
     p = collection_path(cfg, body.get("path"))
     coll = read_collection(p, cfg)
+    if not preview:
+        try:
+            same = abs(float(body["mtime"]) - coll["mtime"]) < 1e-3
+        except (TypeError, ValueError):
+            same = False
+        if not same:
+            raise ApiError("L'export rekordbox a changé depuis l'aperçu : clique sur Relire, vérifie, puis applique")
     if body.get("path") and nkey(p) != nkey(collection_path(cfg)):  # on retient le fichier choisi
         with LOCK:
             raw = read_json(CONFIG_PATH, {}) or {}

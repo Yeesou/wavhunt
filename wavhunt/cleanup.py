@@ -7,11 +7,17 @@ bibliothèque (ni fichier principal, ni autre version), mais il occupe encore la
   - les copies du dossier AIFF (protégées par les correspondances « mirror » de library.json, même si le dossier
     AIFF est le dossier des sons) ;
   - les fichiers ignorés (×), que l'utilisateur a explicitement écartés ;
+  - les fichiers repris de rekordbox (copiés ou préparés par « Reprendre de rekordbox ») : ta collection rekordbox
+    les utilise et ils attendent d'être liés ; sauf un ancien fichier remplacé par un meilleur (replaced_files) ;
   - les fichiers en cours d'analyse (on réessaiera au prochain passage) ;
   - les fichiers cachés (nom en « . » ou attribut Windows), les non-audio et les sous-dossiers (non scannés).
 
+La suppression ne touche que les fichiers confirmés dans l'aperçu (chemin et taille) ET encore non liés quand la
+liste est recalculée : un fichier lié, modifié ou apparu entre-temps n'est pas supprimé (compté à part).
+
 Après suppression, les analyses de ces fichiers sont retirées de keys.json, ainsi que les anciennes entrées mortes
-du dossier (fichier disparu dont le dossier parent existe encore). Une copie AIFF dont la source disparaît n'est pas
+du dossier (fichier disparu dont le dossier parent existe encore), et leurs réglages repris de rekordbox
+(rekordbox_reprise.json, même règle). Une copie AIFF dont la source disparaît n'est pas
 supprimée : seule la correspondance devenue morte est retirée de library.json.
 """
 from __future__ import annotations
@@ -43,6 +49,11 @@ def _linked_paths(lib: dict) -> set[str]:
         out.update(norm_path(p) for p in t.get("alt_paths") or [])
         out.update(norm_path(p) for p in (t.get("mirror") or {}).values())
     return out
+
+
+def _replaced_paths(lib: dict) -> set[str]:
+    """Anciens fichiers remplacés par un meilleur (import, liaison, doublons) : c'est eux que le nettoyage vise."""
+    return {norm_path(p) for t in lib["tracks"] for p in t.get("replaced_files") or []}
 
 
 def protected_paths(lib: dict) -> set[str]:
@@ -96,10 +107,11 @@ def _checkable_dirs(cfg: dict) -> Path:
 
 def find_orphans(cfg: dict, lib: dict) -> dict:
     """Liste les fichiers audio du dossier des sons qui ne sont liés à aucun son. Ne supprime rien.
-    Renvoie {files, bytes, ignored, protected, hidden, busy} ; `files` est trié par nom."""
+    Renvoie {files, bytes, ignored, protected, rekordbox, hidden, busy} ; `files` est trié par nom."""
     root = _checkable_dirs(cfg)
     protected = protected_paths(lib)
     ignored = _ignored_paths(lib)
+    replaced = _replaced_paths(lib)
     ids = _file_ids(lib)
     busy = None
     try:  # une analyse peut être en train de lire un fichier tout juste délié : on le laisse tranquille
@@ -108,7 +120,7 @@ def find_orphans(cfg: dict, lib: dict) -> dict:
             busy = norm_path(astate["current_path"])
     except Exception:
         pass
-    files, n_ignored, n_protected, n_hidden, n_busy = [], 0, 0, 0, 0
+    files, n_ignored, n_protected, n_rb, n_hidden, n_busy = [], 0, 0, 0, 0, 0
     for f in scan_files(root, AUDIO_EXT):
         p = Path(f["path"])
         n = norm_path(p)
@@ -132,19 +144,32 @@ def find_orphans(cfg: dict, lib: dict) -> dict:
             if st.st_ino and (st.st_dev, st.st_ino) in ids:
                 n_protected += 1
                 continue
+        if n not in replaced and (keys.rb_entry(p) or {}).get("from"):
+            n_rb += 1  # copié ou préparé par la reprise de rekordbox : ta collection rekordbox s'en sert
+            continue
         files.append(f)
     files.sort(key=lambda f: f["name"].lower())
     return {"files": files, "bytes": sum(f["size"] for f in files), "ignored": n_ignored,
-            "protected": n_protected, "hidden": n_hidden, "busy": n_busy, "dir": str(root)}
+            "protected": n_protected, "rekordbox": n_rb, "hidden": n_hidden, "busy": n_busy, "dir": str(root)}
 
 
-def delete_orphans(cfg: dict, lib: dict) -> dict:
-    """Supprime les fichiers de find_orphans (recalculé ici : on ne fait pas confiance à un aperçu plus ancien).
+def delete_orphans(cfg: dict, lib: dict, confirmed: list) -> dict:
+    """Supprime les fichiers confirmés dans l'aperçu (`confirmed` : [{path, size}]) qui sont encore dans
+    find_orphans, recalculé ici : un aperçu peut avoir vieilli. Un fichier confirmé lié, modifié (taille) ou disparu
+    entre-temps n'est pas supprimé (`changed`), ni un fichier non lié qui n'était pas dans l'aperçu (`not_shown`).
     Continue après une erreur (fichier verrouillé…), puis purge le cache d'analyse et les correspondances AIFF
     devenues mortes. La copie AIFF elle-même n'est pas supprimée."""
     plan = find_orphans(cfg, lib)
+    ok = {}
+    for c in confirmed or []:
+        try:
+            ok[norm_path(c["path"])] = int(c["size"])
+        except (KeyError, TypeError, ValueError):
+            continue
+    todo = [f for f in plan["files"] if ok.get(norm_path(f["path"])) == f["size"]]
+    not_shown = sum(1 for f in plan["files"] if norm_path(f["path"]) not in ok)
     deleted, errors = [], []
-    for f in plan["files"]:
+    for f in todo:
         p = Path(f["path"])
         if not p.exists():
             continue  # disparu entre-temps (autre programme) : rien à faire
@@ -159,6 +184,7 @@ def delete_orphans(cfg: dict, lib: dict) -> dict:
         deleted.append(f)
     gone = {norm_path(f["path"]) for f in deleted}
     purged = keys.forget_under(cfg["tracks_dir"], _linked_paths(lib))
+    purged += keys.rb_purge() if deleted else 0  # réglages rekordbox d'un fichier supprimé (ancien remplacé)
     changed = False
     for t in lib["tracks"]:  # correspondances AIFF pointant vers un fichier supprimé : on les enlève
         m = t.get("mirror") or {}
@@ -168,7 +194,8 @@ def delete_orphans(cfg: dict, lib: dict) -> dict:
         if len(keep) != len(m):
             t["mirror"] = keep
             changed = True
-    return {**{k: plan[k] for k in ("ignored", "protected", "hidden", "busy")},
+    return {**{k: plan[k] for k in ("ignored", "protected", "rekordbox", "hidden", "busy")},
+            "changed": len(ok) - len(todo), "not_shown": not_shown,
             "deleted": len(deleted), "bytes": sum(f["size"] for f in deleted),
             "errors": errors, "purged": purged, "library_changed": changed,
             "names": [f["name"] for f in deleted]}
