@@ -19,6 +19,15 @@ Après suppression, les analyses de ces fichiers sont retirées de keys.json, ai
 du dossier (fichier disparu dont le dossier parent existe encore), et leurs réglages repris de rekordbox
 (rekordbox_reprise.json, même règle). Une copie AIFF dont la source disparaît n'est pas
 supprimée : seule la correspondance devenue morte est retirée de library.json.
+
+Doublons (bouton « Supprimer » de Fichiers non liés) : un fichier de cette liste est un doublon quand un son a un
+fichier principal, présent sur le disque, du même mix (même durée à 2 s près) et au moins aussi bon (sans perte face à
+un MP3/M4A ; sinon débit égal ou meilleur, à 5 % près ; deux sans perte : pas moins de bits ni de fréquence). Le son
+est celui dont le fichier est l'ancien fichier remplacé (replaced_files), sinon celui auquel son nom ressemble le plus
+(score ≥ DUP_SCORE). Jamais proposé : un fichier marqué « Pas un doublon » sur ce son (not_dup), un fichier qui porte
+une grille calée à la main. La suppression d'un doublon recalcule tout au moment d'agir et ne touche qu'un fichier
+confirmé avec le même fichier gardé que dans l'aperçu : si le fichier gardé a disparu, changé de son ou de qualité,
+le doublon reste.
 """
 from __future__ import annotations
 
@@ -26,8 +35,13 @@ import os
 from pathlib import Path
 
 from .core import AUDIO_EXT, norm_path, scan_files, within
+from .matching import Matcher
+from .audio import duration_of, probe_audio
 from . import keys
 from .rekordbox import aiff_folder
+
+DUP_SCORE = 0.85  # nom du fichier assez proche du son pour parler de doublon (comme les sons jumeaux de Doublons)
+SAME_MIX_S = 2.0  # même durée à 2 s près : le même mix dans un autre fichier (voir sync.same_mix)
 
 
 def _ignored_paths(lib: dict) -> set[str]:
@@ -153,20 +167,123 @@ def find_orphans(cfg: dict, lib: dict) -> dict:
             "protected": n_protected, "rekordbox": n_rb, "hidden": n_hidden, "busy": n_busy, "dir": str(root)}
 
 
-def delete_orphans(cfg: dict, lib: dict, confirmed: list) -> dict:
+def media(path, cfg: dict, cache: dict | None = None) -> dict:
+    """Qualité et durée d'un fichier, comme les montre Fichiers non liés : {file, duration}."""
+    cache = {} if cache is None else cache
+    k = norm_path(path)
+    if k not in cache:
+        info = probe_audio(Path(path), None, cfg["lq_kbps"])
+        cache[k] = {"file": info, "duration": info.get("duration") or duration_of(path)}  # M4A/FLAC : par mutagen
+    return cache[k]
+
+
+def best_track(f: dict, tracks: list, m: Matcher) -> tuple[float, dict | None]:
+    """Le son auquel ressemble le fichier `f` ({path, stem, duration}) : par son nom, ou par le titre et l'artiste que
+    lui donnait ta collection rekordbox (remplit alors f["rekordbox"]). Renvoie (score, son)."""
+    best = max(((m.score(f, t), t) for t in tracks), key=lambda x: x[0], default=(0, None))
+    rb = keys.rb_entry(f["path"])
+    if rb and (rb.get("title") or rb.get("artist")):
+        f["rekordbox"] = {"artist": rb.get("artist") or "", "title": rb.get("title") or "", "from": rb.get("from")}
+        g = {"stem": " - ".join(x for x in (rb.get("artist"), rb.get("title")) if x), "duration": f.get("duration")}
+        best = max([best, *((m.score(g, t), t) for t in tracks)], key=lambda x: x[0])
+    return best
+
+
+def _lossless_res(path) -> tuple[int, int]:
+    """(bits, fréquence) d'un fichier sans perte ; 0 quand c'est inconnu."""
+    try:
+        import mutagen
+        i = mutagen.File(str(path)).info
+        return int(getattr(i, "bits_per_sample", 0) or 0), int(getattr(i, "sample_rate", 0) or 0)
+    except Exception:
+        return 0, 0
+
+
+def _rate(info: dict, duration) -> float:
+    """Débit (kb/s) d'un fichier avec perte : mesuré, sinon déduit de la taille et de la durée."""
+    if info.get("kbps"):
+        return float(info["kbps"])
+    return info.get("size", 0) * 8 / duration / 1000 if duration else 0.0
+
+
+def not_worse(keep: dict, f: dict) -> bool:
+    """Le fichier gardé (`keep`) est-il au moins aussi bon que `f` ? Chacun {path, file, duration}. Dans le doute
+    (débit inconnu), non."""
+    a, b = keep["file"], f["file"]
+    if bool(a.get("lossless")) != bool(b.get("lossless")):
+        return bool(a.get("lossless"))
+    if a.get("lossless"):  # deux fichiers sans perte (FLAC et WAV…) : pas moins de bits ni une fréquence plus basse
+        (ba, sa), (bb, sb) = _lossless_res(keep["path"]), _lossless_res(f["path"])
+        return ba >= bb and sa >= sb
+    if bool(a.get("lq")) != bool(b.get("lq")):  # un rip / bas débit face à un fichier correct
+        return not a.get("lq")
+    ra, rb = _rate(a, keep["duration"]), _rate(b, f["duration"])
+    return bool(ra and rb) and ra >= rb * 0.95  # même débit à 5 % près (pochette, tags) : même qualité
+
+
+def duplicate_of(f: dict, lib: dict, cfg: dict, best: tuple, cache: dict | None = None) -> dict | None:
+    """Le fichier non lié `f` ({path, file, duration}) est-il un doublon d'un fichier gardé (voir en tête du module) ?
+    `best` : (score, son) de best_track. Renvoie le fichier gardé {id, title, path, name, ext, size}, sinon None."""
+    n = norm_path(f["path"])
+    t = next((x for x in lib["tracks"] if any(norm_path(p) == n for p in x.get("replaced_files") or [])), None)
+    if t is None:  # pas un ancien fichier remplacé : le son auquel il ressemble, s'il lui ressemble vraiment
+        s, t = best
+        if t is None or s < DUP_SCORE:
+            return None
+    main = t.get("local_path")
+    if not main or norm_path(main) == n or not Path(main).is_file():
+        return None  # le son n'a plus de fichier : ce fichier-là n'est pas un doublon, c'est peut-être le seul
+    if n in {norm_path(p) for p in t.get("not_dup") or []}:
+        return None  # « Pas un doublon » : même durée, autre mix
+    if any((x.get("grid_manual") or {}).get("file") == n for x in lib["tracks"]):
+        return None  # une grille calée à la main est enregistrée sur ce fichier
+    keep = {"path": main, **media(main, cfg, cache)}
+    fd = f.get("duration")
+    if not (keep["duration"] and fd and abs(keep["duration"] - fd) < SAME_MIX_S):
+        return None  # autre durée : une autre version (Extended, Radio Edit…), pas un doublon
+    if not not_worse(keep, {"path": f["path"], "file": f["file"], "duration": fd}):
+        return None  # meilleur que le fichier gardé : à lier, pas à supprimer
+    title = f"{t.get('artist')} - {t.get('title')}" if t.get("artist") else t.get("title")
+    return {"id": t["id"], "title": title, "path": str(main), "name": Path(main).name,
+            "ext": keep["file"].get("ext"), "size": keep["file"].get("size")}
+
+
+def find_duplicates(cfg: dict, lib: dict, only: set | None = None) -> dict:
+    """Parmi les fichiers que le nettoyage peut supprimer (find_orphans), les doublons d'un fichier gardé ; chacun
+    avec `duplicate` (le fichier gardé). `only` : chemins (norm_path) à examiner, les autres sont laissés de côté.
+    Ne supprime rien. Même forme que find_orphans."""
+    plan = find_orphans(cfg, lib)
+    m, cache, files = Matcher(lib["tracks"]), {}, []
+    for f in plan["files"]:
+        if only is not None and norm_path(f["path"]) not in only:
+            continue
+        g = {**f, **media(f["path"], cfg, cache)}
+        d = duplicate_of(g, lib, cfg, best_track(g, lib["tracks"], m), cache)
+        if d:
+            files.append({**f, "duplicate": d})
+    return {**plan, "files": files, "bytes": sum(f["size"] for f in files)}
+
+
+def delete_orphans(cfg: dict, lib: dict, confirmed: list, dups: bool = False) -> dict:
     """Supprime les fichiers confirmés dans l'aperçu (`confirmed` : [{path, size}]) qui sont encore dans
     find_orphans, recalculé ici : un aperçu peut avoir vieilli. Un fichier confirmé lié, modifié (taille) ou disparu
     entre-temps n'est pas supprimé (`changed`), ni un fichier non lié qui n'était pas dans l'aperçu (`not_shown`).
+    `dups` : seulement des doublons (find_duplicates), chacun confirmé avec son fichier gardé ([{path, size, keep}]) :
+    un fichier qui n'est plus un doublon, ou plus du même fichier gardé, n'est pas supprimé (`changed`).
     Continue après une erreur (fichier verrouillé…), puis purge le cache d'analyse et les correspondances AIFF
     devenues mortes. La copie AIFF elle-même n'est pas supprimée."""
-    plan = find_orphans(cfg, lib)
-    ok = {}
+    ok, keeps = {}, {}
     for c in confirmed or []:
         try:
-            ok[norm_path(c["path"])] = int(c["size"])
+            k = norm_path(c["path"])
+            ok[k] = int(c["size"])
         except (KeyError, TypeError, ValueError):
             continue
-    todo = [f for f in plan["files"] if ok.get(norm_path(f["path"])) == f["size"]]
+        if isinstance(c.get("keep"), str) and c["keep"]:
+            keeps[k] = norm_path(c["keep"])
+    plan = find_duplicates(cfg, lib, only=set(ok)) if dups else find_orphans(cfg, lib)
+    todo = [f for f in plan["files"] if ok.get(norm_path(f["path"])) == f["size"]
+            and (not dups or keeps.get(norm_path(f["path"])) == norm_path(f["duplicate"]["path"]))]
     not_shown = sum(1 for f in plan["files"] if norm_path(f["path"]) not in ok)
     deleted, errors = [], []
     for f in todo:

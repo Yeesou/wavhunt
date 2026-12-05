@@ -129,6 +129,18 @@ Otherwise it would reach rekordbox as a duplicate named after the file (`KUKO - 
 The sync also never attaches as an *other version* a file that lasts as long as the track's main file (±2 s): that's
 the same mix in another file, not an Extended or a Radio Edit. Linking such a file by hand still works, and
 *Fichiers non liés* points it out (« même durée que le fichier de … : sans doute le même mix »).
+
+**Deleting a duplicate file.** When an unlinked file in your sounds folder is the same mix as a track's main file
+(same duration ±2 s) and that main file is at least as good, *Fichiers non liés* marks it as a duplicate
+(« doublon : même mix que le fichier de … ») with a **Supprimer…** button; with two or more,
+**Supprimer les N doublons…** deletes them all at once. Typical case: the M4A left next to the FLAC that replaced it.
+"At least as good" means: lossless against an MP3/M4A; between two lossy files, the same bitrate or better (±5 %);
+between two lossless files, no fewer bits and no lower sample rate. The track is the one the old file was replaced in,
+otherwise the one whose name matches closely. Never offered: a file better than the main file (link it instead), a
+file whose track has no file left, another mix (other duration), a file marked **Pas un doublon**, a file holding a
+grid you set by hand, and everything the safe clean-up below protects. The confirmation lists each file with the file
+that is kept, and says it can't be undone. At deletion time Wavhunt checks each file again: still unlinked, same
+size, and still a duplicate of the same kept file. Otherwise the file is kept.
 Linking a file that belongs to another track moves it there, with its AIFF-folder copy; the other track keeps its
 other versions (still protected from the clean-up). Every link is written to the *Journal*.
 

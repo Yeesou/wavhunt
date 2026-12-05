@@ -71,20 +71,21 @@ def api_library() -> dict:
         annotate_keys(t, cfg)
     orphans = [f for f in scan_files(cfg["tracks_dir"], AUDIO_EXT) if norm_path(f["path"]) not in linked]
     replaced = {norm_path(p): t for t in lib["tracks"] for p in t.get("replaced_files") or []}
+    try:  # doublons d'un fichier gardé : bouton « Supprimer » (la même sélection que la suppression, revérifiée alors)
+        dupes = {norm_path(f["path"]): f["duplicate"] for f in cleanup.find_duplicates(cfg, lib)["files"]}
+    except ValueError:  # dossier AIFF = dossier des sons… : le nettoyage refuse, rien n'est supprimable
+        dupes = {}
     m = Matcher(lib["tracks"])
     for f in orphans:
         r = replaced.get(norm_path(f["path"]))
         if r:  # ancien fichier remplacé par un meilleur : un doublon, pas une autre version à lier (écran Doublons)
             f["replaced"] = {"id": r["id"], "title": r.get("title"),
                              "main": Path(r["local_path"]).name if r.get("local_path") else None}
-        f["file"] = probe_audio(Path(f["path"]), None, cfg["lq_kbps"])
-        f["duration"] = f["file"].get("duration") or duration_of(f["path"])  # M4A/FLAC : probe_audio ne mesure pas
-        best = max(((m.score(f, t), t) for t in lib["tracks"]), key=lambda x: x[0], default=(0, None))
-        rb = keys.rb_entry(f["path"])  # venu de ta collection rekordbox : son titre et son artiste aident à le trouver
-        if rb and (rb.get("title") or rb.get("artist")):
-            f["rekordbox"] = {"artist": rb.get("artist") or "", "title": rb.get("title") or "", "from": rb.get("from")}
-            g = {"stem": " - ".join(x for x in (rb.get("artist"), rb.get("title")) if x), "duration": f["duration"]}
-            best = max([best, *((m.score(g, t), t) for t in lib["tracks"])], key=lambda x: x[0])
+        f.update(cleanup.media(f["path"], cfg))  # qualité, durée (M4A/FLAC : mesurée par mutagen)
+        # venu de ta collection rekordbox : son titre et son artiste aident aussi à le trouver
+        best = cleanup.best_track(f, lib["tracks"], m)
+        if norm_path(f["path"]) in dupes:
+            f["duplicate"] = dupes[norm_path(f["path"])]
         if best[1] is not None and best[0] >= 0.65:
             f["suggestion"] = {"id": best[1]["id"], "score": best[0]}
             lp = best[1].get("local_path")  # même durée que le fichier du son (à 2 s près) : sans doute le même mix
@@ -765,26 +766,34 @@ def api_clean_orphans(body: dict) -> dict:
     """{preview: true} (défaut) : liste les fichiers audio du dossier des sons liés à aucun son, sans rien toucher.
     {preview: false, files: [{path, size}] de l'aperçu confirmé} : supprime ceux qui sont encore non liés
     (l'interface demande confirmation), purge leurs analyses et les correspondances AIFF devenues mortes. Les fichiers
-    liés, ignorés, repris de rekordbox et les copies AIFF ne sont jamais supprimés."""
+    liés, ignorés, repris de rekordbox et les copies AIFF ne sont jamais supprimés.
+    {dups: true} : seulement les doublons d'un fichier gardé (cleanup.find_duplicates) ; à la suppression, chaque
+    fichier est confirmé avec son fichier gardé ({path, size, keep}) et n'est supprimé que s'il en est encore le
+    doublon."""
     require_idle()
     cfg = load_config()
     preview = body.get("preview", True) is not False
+    dups = body.get("dups") is True
     confirmed = body.get("files")
     if not preview and (not isinstance(confirmed, list) or not confirmed):
         raise ApiError("Liste des fichiers à supprimer manquante : relance l'aperçu")
     with LOCK:
         lib = load_lib()
         try:
-            r = cleanup.find_orphans(cfg, lib) if preview else cleanup.delete_orphans(cfg, lib, confirmed)
+            if preview:
+                r = cleanup.find_duplicates(cfg, lib) if dups else cleanup.find_orphans(cfg, lib)
+            else:
+                r = cleanup.delete_orphans(cfg, lib, confirmed, dups=dups)
         except ValueError as e:  # dossier AIFF = dossier des sons, dossier des sons = Inbox…
             raise ApiError(str(e))
         if not preview and r["library_changed"]:
             save_lib(lib)
     if not preview:
-        log(f"Fichiers non liés : {r['deleted']} supprimé(s) ({r['bytes'] / 1048576:.1f} Mo)"
+        log(f"{'Doublons' if dups else 'Fichiers non liés'} : {r['deleted']} supprimé(s) ({r['bytes'] / 1048576:.1f} Mo)"
             + (f", {len(r['errors'])} erreur(s)" if r["errors"] else "")
             + (f", {r['purged']} analyse(s) purgée(s)" if r["purged"] else "")
-            + (f", {r['changed']} gardé(s) car lié(s), modifié(s) ou disparu(s) depuis l'aperçu" if r["changed"] else "")
+            + (f", {r['changed']} gardé(s) car {'plus un doublon, ' if dups else ''}lié(s), modifié(s) ou disparu(s) "
+               f"depuis l'aperçu" if r["changed"] else "")
             + (f", {r['not_shown']} nouveau(x) gardé(s) (pas dans l'aperçu)" if r["not_shown"] else ""))
         for e in r["errors"]:
             log(f"  ⚠ {e['name']} : {e['error']}")

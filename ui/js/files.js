@@ -73,16 +73,25 @@ async function renderOrphans(loadDownloads = false) {
        : empty("check", "Rien d'autre dans tes Téléchargements."))
     + ignoredHtml();
 }
+/* doublon d'un fichier gardé (f.duplicate, calculé par le serveur) : même mix qu'un fichier lié à un son, de qualité égale
+   ou meilleure ; on peut le supprimer */
+const orphDups = () => visibleOrphans().filter(([f]) => f.duplicate);
+const dupDelBtn = (f, i) => `<button class="btn sm bad" data-orph-del="${i}" title="Supprimer ce fichier : ${esc(f.duplicate.name)} est gardé">Supprimer…</button>`;
 function orphanFolderHtml() {
   const list = visibleOrphans();
   const head = `<div class="orph-h">Dans ton dossier de sons<b>${list.length}</b></div>`;
   if (!list.length) return head + `<p class="muted orph-d">Tous les fichiers de ton dossier de sons sont liés à un son${LIB.orphans.length ? " (ou ignorés)" : ""}.</p>`;
-  return head + `<table class="tbl"><thead><tr><th>Fichier</th><th>Qualité</th><th class="c-dur">Durée</th><th>Ressemble à</th><th></th></tr></thead><tbody>${list.map(([f, i]) => {
-    const s = f.suggestion, t = s && BYID.get(s.id), r = f.replaced && BYID.get(f.replaced.id);
+  const dups = orphDups();
+  const dupBar = dups.length > 1 ? `<div class="dup-foot"><span class="muted">${dups.length} doublons d'un fichier lié (même mix, qualité égale ou meilleure) · ${fmtSize(dups.reduce((s, [f]) => s + f.size, 0))}</span><span class="grow"></span>
+      <button class="btn sm bad" id="orphDupDel">Supprimer les ${dups.length} doublons…</button></div>` : "";
+  return head + dupBar + `<table class="tbl"><thead><tr><th>Fichier</th><th>Qualité</th><th class="c-dur">Durée</th><th>Ressemble à</th><th></th></tr></thead><tbody>${list.map(([f, i]) => {
+    const s = f.suggestion, t = s && BYID.get(s.id), r = f.replaced && BYID.get(f.replaced.id), dup = f.duplicate;
     // même durée que le fichier du son (à 2 s près, mesuré par le serveur) : sans doute le même mix, pas une autre version
     const sameMix = t && f.same_mix;
+    const keepOf = `${esc((dup?.ext || "").toUpperCase())}${dup && dup.ext !== f.file?.ext ? "" : " aussi"}`;
     let sug = '<span class="faint">aucun son de ta liste : trouve-le sur SoundCloud →</span>';
-    if (r) sug = `ancien fichier de <a href="#" data-open="${r.id}">${esc(r.title)}</a>, remplacé${f.replaced.main ? ` par ${esc(f.replaced.main)}` : ""} : un doublon · <a href="#" data-tab="dups">Doublons</a>`;
+    if (r) sug = `ancien fichier de <a href="#" data-open="${r.id}">${esc(r.title)}</a>, remplacé${f.replaced.main ? ` par ${esc(f.replaced.main)}` : ""} : un doublon ${dup ? dupDelBtn(f, i) : `· <a href="#" data-tab="dups">Doublons</a>`}`;
+    else if (dup) sug = `doublon : même mix que le fichier de <a href="#" data-open="${dup.id}">${esc(BYID.get(dup.id)?.title || dup.title)}</a> (en ${keepOf}), qui est gardé ${dupDelBtn(f, i)}`;
     else if (t) sug = t.status === "local"
       ? `${sameMix ? `même durée que le fichier de <a href="#" data-open="${t.id}">${esc(t.title)}</a> : sans doute le même mix (un doublon)`
                    : `autre version de <a href="#" data-open="${t.id}">${esc(t.title)}</a> ?`} <button class="btn sm" data-alt-link="${esc(f.path)}" data-id="${t.id}">Lier comme version</button>`
@@ -91,6 +100,29 @@ function orphanFolderHtml() {
     return `<tr><td><div class="tt">${esc(f.name)}</div>${rb}</td><td>${fileBadge(f.file)}</td><td class="num c-dur">${fmtDur(f.duration)}</td><td>${sug}</td>
       <td class="row-act"><button class="btn-icon" data-prev="${esc(f.path)}" aria-label="Écouter">${ic("play")}</button><button class="btn-icon" data-reveal="${esc(f.path)}" aria-label="Afficher dans l'explorateur">${ic("folder")}</button><button class="btn sm" data-sc-orph="${i}" title="Chercher ce son sur SoundCloud ou coller son lien, puis l'ajouter à ta liste">${ic("search", "sm")}SoundCloud…</button>${ignBtn(f)}</td></tr>`;
   }).join("")}</tbody></table>`;
+}
+
+/* Supprime des doublons (une ligne, ou tous) après confirmation. Le serveur revérifie chaque fichier au moment d'agir :
+   toujours non lié, même taille, et toujours doublon du même fichier gardé ; sinon il le garde (compté dans `changed`). */
+let DUP_DEL_BUSY = false;
+async function deleteOrphDups(list, btn) {
+  if (!list.length || DUP_DEL_BUSY) return;
+  const size = fmtSize(list.reduce((s, f) => s + f.size, 0)), f0 = list[0];
+  const lines = list.map(f => `• ${f.name}  →  gardé : ${f.duplicate.name}`);
+  const shown = lines.slice(0, 12).join("\n") + (lines.length > 12 ? `\n… et ${lines.length - 12} autre(s)` : "");
+  const what = list.length === 1
+    ? `Supprimer définitivement ${f0.name} (${size}) ?\n\nC'est un doublon : même mix que ${f0.duplicate.name}, le fichier de « ${f0.duplicate.title} », qui est gardé.`
+    : `Supprimer définitivement ${list.length} doublons (${size}) ?\n\n${shown}\n\nChacun a le même mix qu'un fichier lié, de qualité égale ou meilleure, qui est gardé.`;
+  if (!confirm(what + `\n\nSi rekordbox a aussi ${list.length === 1 ? "ce fichier, retire-le" : "ces fichiers, retire-les"} de sa collection. Cette action est irréversible.`)) return;
+  DUP_DEL_BUSY = true;
+  if (btn) { btn.disabled = true; btn.textContent = "Suppression…"; }
+  await act(async () => {
+    const r = await api("/api/clean-orphans", {preview: false, dups: true, files: list.map(f => ({path: f.path, size: f.size, keep: f.duplicate.path}))});
+    toast(`${r.deleted} doublon${r.deleted > 1 ? "s" : ""} supprimé${r.deleted > 1 ? "s" : ""}` + (r.bytes ? ` · ${fmtSize(r.bytes)} libérés` : "")
+      + (r.changed ? ` · ${r.changed} gardé(s) : plus un doublon, ou modifié(s) depuis l'affichage` : "")
+      + (r.errors.length ? ` · ${r.errors.length} erreur(s), voir le Journal` : ""), !!(r.errors.length || r.changed));
+  });
+  DUP_DEL_BUSY = false;
 }
 
 /* ── « Correspond à » (Inbox) : champ de recherche parmi les sons manquants ──
