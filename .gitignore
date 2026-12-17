@@ -25,3 +25,10 @@ dist/
 
 # Bilan local de tools/keymodel/parity.py (noms de tes fichiers)
 tools/keymodel/parity-last.json
+
+# Agentic project gestion
+.scratch/
+docs/adr/
+docs/agents/
+AGENTS.md
+GLOSSARY.md

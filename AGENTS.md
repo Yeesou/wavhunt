@@ -100,3 +100,19 @@ ce qui est refusé.
 - Un aperçu n'est jamais une garantie : seul le recalcul serveur au moment d'agir fait foi.
 - `forget_under` ne purge un cache que si le dossier parent existe encore (préserve un disque externe débranché) ;
   une entrée morte sous un dossier disparu reste volontairement en place.
+
+## Agent skills
+
+### Issue tracker
+
+Les tickets vivent en Markdown local, un dossier par fonctionnalité sous `.scratch/<fonctionnalité>/`. Voir
+`docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Les cinq rôles standard (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), écrits sur
+la ligne `Status:` de chaque ticket. Voir `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Un seul contexte : `GLOSSARY.md` et `docs/adr/` à la racine, créés au besoin. Voir `docs/agents/domain.md`.
