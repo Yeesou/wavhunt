@@ -30,8 +30,10 @@ const openSide = () => { $("#side").classList.add("open"); $("#scrim").classList
 const closeSide = () => { $("#side").classList.remove("open"); $("#scrim").classList.remove("on"); };
 
 /* ── actions ────────────────────────────────────────────── */
+const NOTICED = new Set();
 async function load() {
   LIB = await api("/api/library");
+  for (const n of LIB.notices || []) if (!NOTICED.has(n)) { NOTICED.add(n); toast(n, true, 20000); }
   BYID = new Map(LIB.tracks.map(t => [t.id, t]));
   applyTheme(LIB.config.ui_accent, LIB.config.ui_density);  // le réglage enregistré prime (appli et navigateur)
   renderAll();

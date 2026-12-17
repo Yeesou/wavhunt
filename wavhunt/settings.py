@@ -11,12 +11,12 @@ import requests
 from . import __version__
 from . import core
 from .core import (
-    ACCENTS, API, ApiError, CONFIG_PATH, DATA, DEFAULT_CONFIG, LOCK, LOG_FILE, MUSIC_DIR, TOKEN_PATH, clean_token,
-    fmt_when, load_config, load_lib, load_token, log, norm_path, read_json, require_idle, token_expiry,
+    ACCENTS, API, ApiError, CONFIG_PATH, DATA, DEFAULT_CONFIG, LOG_FILE, MUSIC_DIR, TOKEN_PATH, clean_token,
+    fmt_when, load_config, load_token, log, norm_path, read_json, require_idle, token_expiry,
     token_looks_valid, within, write_json, xml_path
 )
 from .soundcloud import SoundCloud, clean_sc_url
-from .rekordbox import aiff_folder, export_rekordbox
+from .rekordbox import aiff_folder, export_now
 from . import analysis
 
 
@@ -153,8 +153,7 @@ def api_settings_save(body: dict) -> dict:
         analysis.start() if ch["detect_keys"] else analysis.stop()
     if ch.keys() & {"tracks_dir", "rekordbox_xml", "rekordbox_folder", "detect_keys", "export_grid"}:
         try:
-            with LOCK:
-                export_rekordbox(load_lib(), load_config())
+            export_now()
         except Exception as e:
             log(f"⚠ rekordbox.xml non mis à jour : {e}")
     if ch.keys() - {"ui_accent", "ui_density"}:

@@ -1,9 +1,12 @@
 """Analyse en tâche de fond (tonalité + BPM/grille) : tous les fichiers de la bibliothèque qui ne l'ont pas encore été.
 
 Lancée au démarrage, après une synchro, un import ou une liaison, et quand on active le réglage. Un seul fichier à
-la fois (≈ 3 à 4 s chacun) : l'interface reste fluide. Les résultats vont dans keys.json (voir keys) ; à la fin,
-rekordbox.xml est réécrit avec tonalités et grilles. Les fichiers eux-mêmes ne sont pas modifiés ici : tonalité et
-BPM sont écrits dans les nouveaux fichiers (réglage « taguer les nouveaux fichiers ») et par « Écrire les tags ».
+la fois (≈ 3 à 4 s chacun) : l'interface reste fluide. Les résultats vont dans keys.json (voir keys, écrit par
+paquets et à la fin) ; un échec n'est réessayé que si le fichier ou les décodeurs changent (keys.needs_analysis). À la
+fin, seulement si une tonalité ou une grille a été trouvée : copies AIFF mises à jour hors du verrou
+(rekordbox.mirror_library) et rekordbox.xml réécrit (export_soon). Les fichiers eux-mêmes ne sont pas modifiés ici :
+tonalité et BPM sont écrits dans les nouveaux fichiers (réglage « taguer les nouveaux fichiers ») et par « Écrire les
+tags ».
 """
 from __future__ import annotations
 
@@ -11,9 +14,9 @@ import threading
 import time
 from pathlib import Path
 
-from .core import LOCK, load_config, load_lib, log, norm_path, now_iso, save_lib
+from .core import LOCK, load_config, load_lib, log, norm_path, now_iso
 from . import keydetect, keys
-from .rekordbox import export_rekordbox, mirror_all
+from .rekordbox import export_soon, mirror_library
 
 STATE = {"running": False, "done": 0, "total": 0, "current": None, "current_path": None,
          "finished_at": None, "errors": 0}
@@ -74,7 +77,8 @@ def stop() -> None:
 
 
 def _run() -> None:
-    analysed = 0
+    analysed = 0  # fichiers passés à l'analyse
+    found = 0     # … dont on a obtenu une tonalité ou une grille : seuls ceux-là justifient de tout réexporter
     try:
         while True:
             _again.clear()
@@ -98,6 +102,7 @@ def _run() -> None:
                             STATE["errors"] += 1
                             log(f"  ⚠ tonalité de {p.name} : {e['error']}")
                         analysed += 1
+                        found += bool(e.get("camelot") or e.get("grid"))
                 except Exception as ex:  # fichier supprimé ou verrouillé entre-temps
                     STATE["errors"] += 1
                     log(f"  ⚠ tonalité de {p.name} : {ex}")
@@ -107,19 +112,15 @@ def _run() -> None:
                 log(f"Tonalités : {analysed} fichier(s) analysé(s) en {time.time() - t0:.0f} s")
             if _stop.is_set() or not _again.is_set():
                 break
-        if analysed:
+        keys.flush()
+        if found:  # rien de nouveau (que des échecs) : copies AIFF et rekordbox.xml restent tels quels
             cfg = load_config()
-            with LOCK:
-                lib = load_lib()
-                if cfg.get("aiff_enabled"):  # les copies AIFF reçoivent la tonalité et le BPM analysés
-                    try:
-                        mirror_all(lib, cfg)
-                        save_lib(lib)
-                    except Exception as e:
-                        log(f"⚠ dossier AIFF non mis à jour : {e}")
+            if cfg.get("aiff_enabled"):  # les copies AIFF reçoivent la tonalité et le BPM analysés (hors du verrou)
                 try:
-                    export_rekordbox(lib, cfg)
+                    mirror_library(cfg)
                 except Exception as e:
-                    log(f"⚠ rekordbox.xml non mis à jour : {e}")
+                    log(f"⚠ dossier AIFF non mis à jour : {e}")
+            export_soon()
     finally:
+        keys.flush()
         STATE.update(running=False, current=None, current_path=None, finished_at=now_iso())

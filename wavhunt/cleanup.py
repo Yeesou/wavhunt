@@ -167,25 +167,53 @@ def find_orphans(cfg: dict, lib: dict) -> dict:
             "protected": n_protected, "rekordbox": n_rb, "hidden": n_hidden, "busy": n_busy, "dir": str(root)}
 
 
+_MEDIA: dict = {}  # (chemin, taille, date, seuil bas débit) -> {file, duration} : relu seulement si le fichier change
+_BEST: dict = {}   # (Matcher.sig, chemin, nom, durée, titre rekordbox) -> (score, id du son)
+
+
 def media(path, cfg: dict, cache: dict | None = None) -> dict:
-    """Qualité et durée d'un fichier, comme les montre Fichiers non liés : {file, duration}."""
+    """Qualité et durée d'un fichier, comme les montre Fichiers non liés : {file, duration}. Gardé en mémoire tant
+    que le fichier ne change pas (taille, date)."""
     cache = {} if cache is None else cache
     k = norm_path(path)
     if k not in cache:
-        info = probe_audio(Path(path), None, cfg["lq_kbps"])
-        cache[k] = {"file": info, "duration": info.get("duration") or duration_of(path)}  # M4A/FLAC : par mutagen
+        try:
+            st = Path(path).stat()
+            mk = (k, st.st_size, st.st_mtime_ns, cfg["lq_kbps"])
+        except OSError:
+            mk = None
+        v = _MEDIA.get(mk) if mk else None
+        if v is None:
+            info = probe_audio(Path(path), None, cfg["lq_kbps"])
+            v = {"file": info, "duration": info.get("duration") or duration_of(path)}  # M4A/FLAC : par mutagen
+            if mk:
+                if len(_MEDIA) > 20000:
+                    _MEDIA.clear()
+                _MEDIA[mk] = v
+        cache[k] = {"file": dict(v["file"]), "duration": v["duration"]}
     return cache[k]
 
 
 def best_track(f: dict, tracks: list, m: Matcher) -> tuple[float, dict | None]:
     """Le son auquel ressemble le fichier `f` ({path, stem, duration}) : par son nom, ou par le titre et l'artiste que
-    lui donnait ta collection rekordbox (remplit alors f["rekordbox"]). Renvoie (score, son)."""
-    best = max(((m.score(f, t), t) for t in tracks), key=lambda x: x[0], default=(0, None))
+    lui donnait ta collection rekordbox (remplit alors f["rekordbox"]). Renvoie (score, son). Résultat gardé en
+    mémoire tant que ni le fichier (nom, durée) ni les sons (titres, durées : Matcher.sig) ne changent : comparer un
+    fichier à tous les sons est ce qui coûte le plus au rafraîchissement de l'interface."""
     rb = keys.rb_entry(f["path"])
-    if rb and (rb.get("title") or rb.get("artist")):
-        f["rekordbox"] = {"artist": rb.get("artist") or "", "title": rb.get("title") or "", "from": rb.get("from")}
-        g = {"stem": " - ".join(x for x in (rb.get("artist"), rb.get("title")) if x), "duration": f.get("duration")}
+    rbt = (rb.get("artist") or "", rb.get("title") or "") if rb and (rb.get("title") or rb.get("artist")) else None
+    if rbt:
+        f["rekordbox"] = {"artist": rbt[0], "title": rbt[1], "from": rb.get("from")}
+    k = (m.sig, norm_path(f["path"]), f.get("stem"), f.get("duration"), rbt)
+    hit = _BEST.get(k)
+    if hit is not None and (hit[1] is None or hit[1] in m.by_id):
+        return hit[0], (m.by_id[hit[1]] if hit[1] is not None else None)
+    best = max(((m.score(f, t), t) for t in tracks), key=lambda x: x[0], default=(0, None))
+    if rbt:
+        g = {"stem": " - ".join(x for x in rbt if x), "duration": f.get("duration")}
         best = max([best, *((m.score(g, t), t) for t in tracks)], key=lambda x: x[0])
+    if len(_BEST) > 20000:
+        _BEST.clear()
+    _BEST[k] = (best[0], best[1]["id"] if best[1] is not None else None)
     return best
 
 

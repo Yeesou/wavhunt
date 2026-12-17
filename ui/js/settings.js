@@ -137,7 +137,7 @@ async function buildAiff() {  // dossier AIFF « prêt pour rekordbox » : seule
   try {
     const r = await api("/api/aiff-folder", {});
     toast(`Dossier AIFF prêt : ${r.converted} WAV convertis en AIFF, ${r.copied} autres fichiers copiés`
-      + (r.uptodate ? `, ${r.uptodate} déjà à jour` : "") + (r.errors ? ` · ${r.errors} erreur(s), voir le Journal` : ""), !!r.errors);
+      + (r.linked ? `, ${r.linked} FLAC/Opus reliés sans copie` : "") + (r.uptodate ? `, ${r.uptodate} déjà à jour` : "") + (r.errors ? ` · ${r.errors} erreur(s), voir le Journal` : ""), !!r.errors);
     await load();
     if (S.tab === "settings") renderSettings(true);
   } catch (err) { toast(err.message, true); }

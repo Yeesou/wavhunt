@@ -48,7 +48,7 @@ from .core import (
     save_lib, scan_files, unique_path, within, write_json, xml_path
 )
 from . import keys
-from .rekordbox import aiff_folder, export_rekordbox, mirror_taken, mirror_track
+from .rekordbox import aiff_folder, export_now, mirror_taken, mirror_track
 from .tags import bpm_text, write_key_bpm
 
 PHASE_MS = 1.5  # en dessous, deux grilles sont la même (rekordbox arrondit à la ms)
@@ -476,10 +476,10 @@ def apply_plan(plan: dict, accept: set, cfg: dict) -> dict:
                     errors.append(f"dossier AIFF : {e}")
         keys.rb_purge()
         save_lib(lib)
-        try:
-            export_rekordbox(lib, cfg)
-        except Exception as e:
-            errors.append(f"rekordbox.xml non mis à jour : {e}")
+    try:  # hors du verrou (voir rekordbox.export_now)
+        export_now()
+    except Exception as e:
+        errors.append(f"rekordbox.xml non mis à jour : {e}")
     log("Reprise de rekordbox : " + ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in done.items() if v)
         + (f" · {len(errors)} erreur(s)" if errors else "") if any(done.values()) or errors else
         "Reprise de rekordbox : rien à reprendre")

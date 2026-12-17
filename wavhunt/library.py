@@ -57,7 +57,11 @@ def build_entry(raw: dict, old: dict | None, cfg: dict, link_info=None) -> dict:
 
 
 def status_of(t: dict) -> str:
-    return "local" if t.get("local_path") else (t.get("acquire") or "none")
+    # fichier principal introuvable, lien gardé quelque temps par la synchro (sync.reconcile_local) : pas « en local »
+    m = t.get("missing")
+    if t.get("local_path") and not (m and m.get("path") == t["local_path"]):
+        return "local"
+    return t.get("acquire") or "none"
 
 
 def in_scope(t: dict) -> bool:

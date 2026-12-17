@@ -1,5 +1,9 @@
 """Inbox : fichiers téléchargés à trier, et les sons manquants qui leur correspondent. Un fichier déjà importé
-sans être déplacé (copié d'un autre disque, extrait d'un zip, voir api.api_import) n'est plus proposé."""
+sans être déplacé (copié d'un autre disque, extrait d'un zip, voir api.api_import) n'est plus proposé.
+
+L'interface relit les dossiers surveillés toutes les quelques secondes : seuls les fichiers audio et les .zip sont
+examinés (taille et dates données par os.scandir, sans rouvrir chaque fichier), et le contenu d'un zip n'est relu que
+s'il a changé."""
 from __future__ import annotations
 
 import os
@@ -13,17 +17,45 @@ from .audio import probe_audio
 
 
 _PROBE_CACHE: dict = {}
+_ZIP_CACHE: dict = {}  # (chemin, taille, date) -> [(membre, taille)] : un zip n'est relu que s'il change
+_WANTED = AUDIO_EXT | {".zip"}
 
 
 def _walk_files(d: Path):
-    """(fichier, dossier affiché) de tous les fichiers d'un dossier surveillé, sous-dossiers compris.
-    JDownloader range chaque paquet dans son propre sous-dossier : sans ça, ses sons restent invisibles."""
-    for root, dirs, files in os.walk(d):
-        dirs[:] = [x for x in dirs if not x.startswith(".") and x != "__MACOSX"]
-        rel = Path(root).relative_to(d)
-        label = rel.as_posix() if rel.parts else d.name
-        for name in files:
-            yield Path(root) / name, label
+    """(entrée os.DirEntry, dossier affiché) des fichiers audio et .zip d'un dossier surveillé, sous-dossiers
+    compris. JDownloader range chaque paquet dans son propre sous-dossier : sans ça, ses sons restent invisibles.
+    os.scandir donne taille et dates sans rouvrir chaque fichier (Windows), et les autres fichiers (installeurs,
+    PDF…) ne sont même pas examinés : le dossier Téléchargements est relu toutes les quelques secondes."""
+    stack = [(str(d), None)]  # (dossier, chemin relatif affiché ; None = le dossier surveillé lui-même)
+    while stack:
+        root, rel = stack.pop()
+        try:
+            it = os.scandir(root)
+        except OSError:
+            continue
+        with it:
+            for e in it:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        junction = getattr(e, "is_junction", lambda: False)()  # comme os.walk : pas suivi
+                        if not (e.name.startswith(".") or e.name == "__MACOSX" or junction):
+                            stack.append((e.path, e.name if rel is None else f"{rel}/{e.name}"))
+                    elif os.path.splitext(e.name)[1].lower() in _WANTED and e.is_file():
+                        yield e, rel or d.name
+                except OSError:
+                    continue
+
+
+def _zip_members(p: Path, st) -> list:
+    k = (norm_path(p), st.st_size, st.st_mtime_ns)
+    v = _ZIP_CACHE.get(k)
+    if v is None:
+        with zipfile.ZipFile(p) as z:
+            v = [(i.filename, i.file_size) for i in z.infolist() if not i.is_dir()]
+        if len(_ZIP_CACHE) > 2000:
+            _ZIP_CACHE.clear()
+        _ZIP_CACHE[k] = v
+    return v
 
 
 def scan_inbox(cfg: dict, since: float | None = None) -> list[dict]:
@@ -34,13 +66,12 @@ def scan_inbox(cfg: dict, since: float | None = None) -> list[dict]:
         d = Path(d)
         if not d.is_dir():
             continue
-        for p, folder in _walk_files(d):
+        for e, folder in _walk_files(d):
             try:
-                if not p.is_file():
-                    continue
-                st = p.stat()
+                st = e.stat()
             except OSError:
                 continue
+            p = Path(e.path)
             # date d'arrivée : création (fichier extrait d'un zip = vieille mtime) ou fin d'écriture
             arrived = max(st.st_mtime, getattr(st, "st_birthtime", 0) or 0)
             if since and arrived <= since:
@@ -51,19 +82,17 @@ def scan_inbox(cfg: dict, since: float | None = None) -> list[dict]:
                 items.append({**base, "member": None, "name": p.name, "stem": p.stem, "size": st.st_size})
             elif ext == ".zip":
                 try:
-                    with zipfile.ZipFile(p) as z:
-                        infos = z.infolist()
+                    members = _zip_members(p, st)
                 except (zipfile.BadZipFile, OSError, ValueError):
                     continue
                 zip_label = p.relative_to(d).as_posix()
-                for i in infos:
-                    name = i.filename.replace("\\", "/")
+                for member, size in members:
+                    name = member.replace("\\", "/")
                     leaf = name.rsplit("/", 1)[-1]
-                    if (i.is_dir() or "__MACOSX/" in name or leaf.startswith("._")
-                            or Path(leaf).suffix.lower() not in AUDIO_EXT):
+                    if "__MACOSX/" in name or leaf.startswith("._") or Path(leaf).suffix.lower() not in AUDIO_EXT:
                         continue
-                    items.append({**base, "member": i.filename, "name": leaf, "stem": Path(leaf).stem,
-                                  "dir": zip_label, "zip": True, "size": i.file_size})
+                    items.append({**base, "member": member, "name": leaf, "stem": Path(leaf).stem,
+                                  "dir": zip_label, "zip": True, "size": size})
     return items
 
 

@@ -14,7 +14,7 @@ from pathlib import Path
 import requests
 
 from .core import (
-    AUDIO_EXT, LOSSY, ApiError, CONFIG_PATH, DATA, LINKS_PATH, LOCK, SYNC_STATE, TOKEN_PATH, UA, find_track, load_config,
+    AUDIO_EXT, LOSSY, NOTICES, ApiError, CONFIG_PATH, DATA, LINKS_PATH, LOCK, SYNC_STATE, TOKEN_PATH, UA, find_track, load_config,
     load_lib, load_token, log, make_basename, norm_path, now_iso, read_json, require_idle, save_lib, scan_files,
     token_expiry, unique_path, within, write_json, xml_path
 )
@@ -24,8 +24,9 @@ from .soundcloud import SoundCloud, clean_sc_url
 from .links import classify, inspect_link
 from .library import derive
 from . import keys
+from .keydetect import UNKNOWN_FRAMES, sf_stream
 from .tags import bpm_text, set_key_tag, tag_file, tag_track_files, track_files, cover_of, write_key_bpm
-from .rekordbox import aiff_folder, export_rekordbox, mirror_all, mirror_taken, mirror_track
+from .rekordbox import aiff_folder, export_now, export_soon, mirror_library, mirror_taken, mirror_track
 from . import analysis, cleanup, rbimport
 
 
@@ -89,7 +90,7 @@ def api_library() -> dict:
         if best[1] is not None and best[0] >= 0.65:
             f["suggestion"] = {"id": best[1]["id"], "score": best[0]}
             lp = best[1].get("local_path")  # même durée que le fichier du son (à 2 s près) : sans doute le même mix
-            dl = duration_of(lp) if lp and f["duration"] else None
+            dl = cleanup.media(lp, cfg)["duration"] if lp and f["duration"] else None
             f["same_mix"] = bool(dl and abs(dl - f["duration"]) < 2.0)
         f.pop("_n", None); f.pop("_nb", None)
     lib["orphans"] = orphans
@@ -105,6 +106,7 @@ def api_library() -> dict:
     lib["aiff"] = {"dir": str(aiff), "exists": aiff.is_dir(), "auto": bool(cfg.get("aiff_enabled"))}
     lib["sync"] = dict(SYNC_STATE)
     lib["keys"] = analysis.status(lib)
+    lib["notices"] = list(NOTICES)  # fichier abîmé mis de côté, sauvegarde reprise : affiché une fois par l'interface
     return lib
 
 
@@ -121,10 +123,7 @@ def _after_change(lib, cfg, t):
             log(f"⚠ dossier AIFF non mis à jour : {e}")
     derive(t)
     save_lib(lib)
-    try:  # un export raté ne doit pas annuler l'import / la liaison
-        export_rekordbox(lib, cfg)
-    except Exception as e:
-        log(f"⚠ rekordbox.xml non mis à jour : {e}")
+    export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
     analysis.start()  # autres versions, ou tags désactivés : la tonalité suit en tâche de fond
 
 
@@ -185,12 +184,17 @@ def api_segment(tid: int, start: float, dur: float) -> tuple[bytes, float]:
     dur = max(1.0, min(float(dur), SEGMENT_MAX_S))
     try:
         with sf.SoundFile(str(p)) as f:
-            if f.frames >= 2 ** 32:  # FLAC sans durée dans l'en-tête : voir keydetect._sf_mono
-                raise ValueError("nombre d'échantillons inconnu dans l'en-tête")
-            sr, total = f.samplerate, f.frames / f.samplerate
-            a = max(0, min(int(float(start) * sr), f.frames))
-            f.seek(a)
-            data = f.read(int(dur * sr), dtype="int16", always_2d=True)[:, :2]
+            sr, frames = f.samplerate, f.frames
+            if frames < UNKNOWN_FRAMES:
+                total = frames / sr
+                a = max(0, min(int(float(start) * sr), frames))
+                f.seek(a)
+                data = f.read(int(dur * sr), dtype="int16", always_2d=True)[:, :2]
+        if frames >= UNKNOWN_FRAMES:  # FLAC sans durée dans l'en-tête : lu en entier (≈ 0,3 s), puis découpé
+            whole, sr = sf_stream(p, "int16")
+            total = len(whole) / sr
+            a = max(0, min(int(float(start) * sr), len(whole)))
+            data = whole[a:a + int(dur * sr), :2]
     except Exception as e:  # m4a, aac, opus… : ffmpeg, comme l'analyse (keydetect.load_mono, 44,1 kHz)
         data, sr, total = _segment_ffmpeg(p, float(start), dur, e)
     buf = io.BytesIO()
@@ -264,10 +268,7 @@ def api_grid(body: dict) -> dict:
                 log(f"⚠ dossier AIFF non mis à jour : {e}")
         derive(t)
         save_lib(lib)
-        try:
-            export_rekordbox(lib, cfg)
-        except Exception as e:
-            log(f"⚠ rekordbox.xml non mis à jour : {e}")
+        export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
     log(f"Grille de « {t.get('title')} » : " + ("celle de l'analyse" if body.get("reset") else
         f"calée à la main ({t['grid_manual']['bpm']:g} BPM, premier temps à {t['grid_manual']['inizio'] * 1000:.0f} ms)"))
     return {"ok": True, "track": annotate_keys(t, cfg), "tag_error": tag_error}
@@ -315,10 +316,7 @@ def api_track(body: dict) -> dict:
             else:
                 derive(t)
             save_lib(lib)
-            try:
-                export_rekordbox(lib, load_config())
-            except Exception as e:
-                log(f"⚠ rekordbox.xml non mis à jour : {e}")
+            export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
             log(f"Retiré de ta liste : {t.get('name')} (fichier conservé)")
             return {"ok": True, "forgotten": gone}
         if "key" in body:  # tonalité corrigée à la main ; null = revenir à l'analyse
@@ -326,10 +324,7 @@ def api_track(body: dict) -> dict:
             _set_key(lib, cfg, t, body["key"] or None)
             derive(t)
             save_lib(lib)
-            try:
-                export_rekordbox(lib, cfg)
-            except Exception as e:
-                log(f"⚠ rekordbox.xml non mis à jour : {e}")
+            export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
             log(f"Tonalité de « {t.get('title')} » : " + (f"{keys.classic(t['key_manual'])} ({t['key_manual']}), "
                                                             f"corrigée à la main" if t["key_manual"] else "celle de l'analyse"))
             return {"ok": True, "track": annotate_keys(t, cfg)}
@@ -701,10 +696,7 @@ def api_dedupe_versions(body: dict) -> dict:
             done += len(ds)
         if applied:
             save_lib(lib)
-            try:
-                export_rekordbox(lib, cfg)
-            except Exception as e:
-                log(f"⚠ rekordbox.xml non mis à jour : {e}")
+            export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
     log(f"Doublons : {done} fichier(s) mis de côté, gardés dans « Fichiers non liés »"
         + (f" · {changed} son(s) pas touché(s) : changé(s) depuis l'aperçu" if changed else ""))
     for g in applied:
@@ -798,10 +790,7 @@ def api_clean_orphans(body: dict) -> dict:
         for e in r["errors"]:
             log(f"  ⚠ {e['name']} : {e['error']}")
         if r["library_changed"]:
-            try:
-                export_rekordbox(lib, cfg)
-            except Exception as e:
-                log(f"⚠ rekordbox.xml non mis à jour : {e}")
+            export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
     return r
 
 
@@ -910,9 +899,7 @@ def api_reveal(body: dict) -> dict:
 
 def api_rekordbox(_body=None) -> dict:
     cfg = load_config()
-    with LOCK:
-        lib = load_lib()
-        path = export_rekordbox(lib, cfg)
+    path = export_now()  # bouton Exporter : tout de suite (la bibliothèque est relue, le verrou n'est pas tenu)
     return {"ok": True, "path": str(path)}
 
 
@@ -970,10 +957,7 @@ def api_write_tags(_body=None) -> dict:
             if r["ok"]:  # la taille du fichier a changé
                 t["file"] = probe_audio(Path(t["local_path"]), t.get("duration"), cfg["lq_kbps"])
         save_lib(lib)
-        try:
-            export_rekordbox(lib, cfg)
-        except Exception as e:
-            log(f"⚠ rekordbox.xml non mis à jour : {e}")
+        export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
     waiting = analysis.status(lib)
     log(f"Tags écrits dans {total['ok']} fichier(s) · {total['already']} déjà complet(s)"
         + (f" · tonalité pas encore connue pour {waiting['pending']} fichier(s) : analyse en cours, relance "
@@ -987,17 +971,13 @@ def api_write_tags(_body=None) -> dict:
 
 
 def api_build_aiff(_body=None) -> dict:
-    """Bouton « Créer / mettre à jour le dossier AIFF »."""
+    """Bouton « Créer / mettre à jour le dossier AIFF ». Les copies se font hors du verrou (mirror_library) :
+    l'interface reste utilisable pendant le premier passage, qui peut prendre des minutes."""
     require_idle()
     cfg = load_config()
-    with LOCK:
-        lib = load_lib()
-        total = mirror_all(lib, cfg)
-        save_lib(lib)
-        try:
-            export_rekordbox(lib, cfg)
-        except Exception as e:
-            log(f"⚠ rekordbox.xml non mis à jour : {e}")
+    total = mirror_library(cfg)
+    export_soon()
     log(f"Dossier AIFF ({aiff_folder(cfg)}) : {total['converted']} WAV converti(s) en AIFF, {total['copied']} autre(s) "
-        f"fichier(s) copié(s), {total['uptodate']} déjà à jour" + (f", {total['errors']} erreur(s)" if total["errors"] else ""))
+        f"fichier(s) copié(s)" + (f", {total['linked']} FLAC… relié(s) sans copie (lien dur)" if total["linked"] else "")
+        + f", {total['uptodate']} déjà à jour" + (f", {total['errors']} erreur(s)" if total["errors"] else ""))
     return {**total, "dir": str(aiff_folder(cfg))}

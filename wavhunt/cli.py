@@ -7,6 +7,7 @@ import sys
 from .core import load_config, migrate_legacy
 from .sync import sync
 from .api import api_rekordbox
+from .rekordbox import flush_export
 from .server import serve
 from .desktop import run_app
 
@@ -29,6 +30,7 @@ def main():
     cfg = load_config()
     if a.cmd == "sync":
         sync(download=not a.no_download, covers=not a.no_covers)
+        flush_export()  # rekordbox.xml demandé par la synchro : écrit avant de rendre la main
     elif a.cmd == "rekordbox":
         print(api_rekordbox()["path"])
     elif a.cmd == "serve":

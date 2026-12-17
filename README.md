@@ -130,6 +130,19 @@ The sync also never attaches as an *other version* a file that lasts as long as 
 the same mix in another file, not an Extended or a Radio Edit. Linking such a file by hand still works, and
 *Fichiers non liés* points it out (« même durée que le fichier de … : sans doute le même mix »).
 
+**Missing, moved or renamed files.** The sync never drops a link just because a file can't be found for a moment:
+- *Sounds folder not found* while tracks are linked in it (drive unplugged, folder renamed): the sync stops with a
+  message and changes nothing. Plug the drive back in, or pick the right folder in *Paramètres*.
+- *A file moved or renamed inside your sounds folder* (same name in a moved folder, or the same audio under another
+  name, recognised from its key analysis): everything follows it: link, other versions, AIFF copy, hand-set grid,
+  ignored files, key analysis and rekordbox settings. A file already linked to another track is never taken.
+- *A main file that's gone*: its link is kept while its folder is missing (unplugged drive), otherwise for 3 syncs
+  (time to bring it back from the Recycle Bin). Meanwhile it doesn't count as *En local*, and another file that matches
+  the track can take its place. After that, the link goes, and one of the track's other versions, if any, becomes the
+  main file.
+
+Changes you make while a sync is running are kept: the sync only writes what it changed itself.
+
 **Deleting a duplicate file.** When an unlinked file in your sounds folder is the same mix as a track's main file
 (same duration ±2 s) and that main file is at least as good, *Fichiers non liés* marks it as a duplicate
 (« doublon : même mix que le fichier de … ») with a **Supprimer…** button; with two or more,
@@ -202,7 +215,13 @@ DJ software and CDJs read title, artist and artwork **from the file itself**. Ma
    is copied as AIFF (checked sample by sample) and every other file is copied as is, all with tags and artwork
    (M4A files stay M4A: rekordbox reads them natively, and converting AAC to AIFF would only make them bigger). Run it
    again to add what's new, or turn on the switch to keep it up to date automatically (sync, imports, downloads); with
-   the switch on, `rekordbox.xml` points to that folder too. It takes as much disk space as your music.
+   the switch on, `rekordbox.xml` points to that folder too. The app stays usable while it works (the first run can
+   take a few minutes), and a copy's tags are only rewritten when something changed (new key, cover, genre…).
+   Copies take as much disk space as your music, except **FLAC, Opus and OGG files**: Wavhunt never writes tags into
+   those, so instead of a second copy they get a *hard link* (the same file under two names, no extra space). If you
+   edit one of those files' tags with another program (or rekordbox), the change shows up in both folders. On a drive
+   that can't do hard links (FAT/exFAT USB stick, another drive), they are copied as before. Copies made by earlier
+   versions stay as they are.
 3. **Import a folder.** In rekordbox, *File* → *Import* → **Import Folder**, and pick **one** of the two: your music
    folder (original files) or the AIFF folder (artwork for WAVs). Titles, artists and artwork come straight from the
    files.
@@ -214,8 +233,12 @@ Wavhunt analyses the key of every file in the background (about 1 to 2 seconds p
 with the model of [OpenKeyScan](https://github.com/rekordcloud/openkeyscan-analyzer), a convolutional network trained
 on electronic music. It finds the same keys as OpenKeyScan itself (158 out of 159 files on a test library; the
 other one was an MP3 the model hesitated on), without having to install it. WAV, AIFF, FLAC, MP3 and OGG are read
-directly; M4A, AAC and Opus are decoded with ffmpeg if it is installed (`ffmpeg` in the PATH, or
-`python -m pip install imageio-ffmpeg`), otherwise they stay without a key.
+directly, including FLACs whose header doesn't give their length (files encoded on the fly by some download sites);
+M4A, AAC and Opus are decoded with ffmpeg if it is installed (`ffmpeg` in the PATH, or
+`python -m pip install imageio-ffmpeg`), otherwise they stay without a key. A file that can't be analysed (too short,
+unreadable) is not retried at every launch, only when something changes: the file itself, or the decoders available
+(ffmpeg installed, new Wavhunt version). Results are saved to `keys.json` at most every 30 seconds during an analysis
+and when it ends.
 
 - The key appears in the *Clé* column and in the track sheet, in the notation you pick in *Paramètres* → *rekordbox*
   (Camelot `8A`, classic `Am`, Open Key `1m`). A **?** means the model hesitated (confidence under 40 %): check it by
@@ -294,7 +317,9 @@ rewrote it since: click *Relire* and check again.
 ### Optional: your SoundCloud playlists with rekordbox.xml
 
 Wavhunt also writes a `rekordbox.xml` with your tracks grouped in a **SoundCloud** folder, one playlist per SoundCloud
-playlist, plus *likes* and *hors playlists*. It is rewritten after every sync, import or link.
+playlist, plus *likes* and *hors playlists*. It is rewritten a second or two after every sync, import or link (once
+for several changes in a row), and always in full: rekordbox never sees a half-written file. **Export rekordbox**
+rewrites it right away.
 
 1. rekordbox → *Preferences* → *Advanced* → *Database* → *rekordbox xml* → *Imported Library*: pick `rekordbox.xml`
    (its path is in *Paramètres* → *rekordbox*, with a *Copier* button).
@@ -327,6 +352,13 @@ Settings and library live in your user folder, not next to the program:
 
 It holds `config.json` (settings), `library.json` (your library), `links.json` / `cache.json` (caches), `app.log`
 (the log) and, if you add one, `oauth_token.txt`. Set the `WAVHUNT_DATA` environment variable to use another folder.
+
+**Backups.** Every file is written in full before it replaces the old one, so a crash or power cut can't leave it
+half-written. The previous version is kept next to it (`library.json.bak`…), and `library.json`, `config.json` and
+`rekordbox_reprise.json` also get one copy a day in `backups\` (the last 7 days). If a file can't be read at start-up,
+Wavhunt sets it aside as `library.illisible-<date>.json` (never deleted), reloads the `.bak` and tells you; with no
+backup, it starts over with an empty library. To restore an older day: close Wavhunt and copy that day's file from
+`backups\` over `library.json`.
 
 About your Downloads folder: Wavhunt lists the names of the audio files and the contents of zips, and reads the header
 of files that look like a missing track (format, quality). It never moves anything unless you click *Importer*, and

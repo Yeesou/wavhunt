@@ -16,7 +16,7 @@ function acquireText(t) {
   const note = t.acquire_note ? `<p class="${t.link_alive === false ? "bad" : "muted"}">${esc(t.acquire_note)}</p>` : "";
   if (t.status === "local") return `<p>${{auto: `Associé automatiquement (score ${(m.score || 0).toFixed(2)}) : vérifie que c'est le bon fichier.`,
     download: "Téléchargé depuis SoundCloud.", import: `Importé${m.original_filename ? ` depuis <span class="faint">${esc(m.original_filename)}</span>` : ""}.`,
-    manual: "Lié à la main."}[m.method] || "Fichier lié."}</p>`;
+    manual: "Lié à la main.", promoted: "Autre version devenue le fichier principal : l'ancien a disparu."}[m.method] || "Fichier lié."}</p>`;
   if (t.status === "sc_download") return `<p>Bouton <b>Download</b> sur SoundCloud. ${LIB.token_configured ? "Il sera téléchargé à la prochaine synchro." : "Clique-le sur SoundCloud : le fichier sera détecté ici."}</p>`;
   if (t.status === "free_gate") return `<p><b>Buy it</b> → DL gratuit contre du support (follow, like, repost, parfois un email). Le fichier ou le zip est détecté dès qu'il arrive.</p>${note}${storeLinks(t)}`;
   if (t.status === "buy") { const p = mainStore(t)?.price;

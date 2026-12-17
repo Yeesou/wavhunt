@@ -72,19 +72,36 @@ def _pair_score(fn: str, at: str, ti: str, raw: str, F: set, T: set, A: set) -> 
     return min(s, 0.5 + 0.5 * c)  # aucun mot du titre dans le nom de fichier = pas une correspondance
 
 
+_NORMS: dict = {}  # (artiste, titre, nom) -> textes normalisés : la bibliothèque est relue à chaque rafraîchissement
+
+
+def _track_norms(artist: str, title: str, name: str) -> tuple:
+    k = (artist, title, name)
+    v = _NORMS.get(k)
+    if v is None:
+        if len(_NORMS) > 20000:
+            _NORMS.clear()
+        ti, at, raw = norm(title), norm(f"{artist} {title}"), norm(name)
+        # même chose sans ce qui est entre crochets
+        bti, bat = norm(_BRACKETS.sub(" ", title)), norm(_BRACKETS.sub(" ", f"{artist} {title}"))
+        braw = norm(_BRACKETS.sub(" ", name))
+        v = _NORMS[k] = ((ti, at, raw, _tokens(ti), _tokens(at) | _tokens(raw)),
+                         (bti, bat, braw, _tokens(bti), _tokens(bat) | _tokens(braw)))
+    return v
+
+
 class Matcher:
-    """Score de similarité nom de fichier <-> son SoundCloud (0..1)."""
+    """Score de similarité nom de fichier <-> son SoundCloud (0..1). `sig` résume tout ce qui compte pour les
+    scores (titres, artistes, durées) : deux Matcher de même `sig` donnent les mêmes scores."""
 
     def __init__(self, tracks):
-        self.tn, self.tb = {}, {}
+        self.tn, self.tb, self.by_id, sig = {}, {}, {}, []
         for t in tracks:
-            artist, title = t.get("artist") or "", t.get("title") or ""
-            ti, at, raw = norm(title), norm(f"{artist} {title}"), norm(t.get("name") or "")
-            self.tn[t["id"]] = (ti, at, raw, _tokens(ti), _tokens(at) | _tokens(raw))
-            # même chose sans ce qui est entre crochets
-            bti, bat = norm(_BRACKETS.sub(" ", title)), norm(_BRACKETS.sub(" ", f"{artist} {title}"))
-            braw = norm(_BRACKETS.sub(" ", t.get("name") or ""))
-            self.tb[t["id"]] = (bti, bat, braw, _tokens(bti), _tokens(bat) | _tokens(braw))
+            artist, title, name = t.get("artist") or "", t.get("title") or "", t.get("name") or ""
+            self.tn[t["id"]], self.tb[t["id"]] = _track_norms(artist, title, name)
+            self.by_id[t["id"]] = t
+            sig.append((t["id"], artist, title, name, t.get("duration")))
+        self.sig = hash(tuple(sig))
 
     def score(self, f: dict, t: dict) -> float:
         fn = f.get("_n")

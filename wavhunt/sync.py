@@ -1,6 +1,18 @@
-"""Synchronisation : playlists et likes SoundCloud, DL officiels, covers, fichiers déjà présents."""
+"""Synchronisation : playlists et likes SoundCloud, DL officiels, covers, fichiers déjà présents.
+
+Fichiers liés (reconcile_local) :
+  - dossier des sons introuvable alors que des sons y sont liés : synchro refusée, rien n'est touché ;
+  - fichier déplacé ou renommé dans le dossier des sons (même nom, ou même son d'après keys.json) : toutes ses
+    références suivent (principal, autres versions, remplacés, « Pas un doublon », refusés, copie AIFF, grille calée
+    à la main, fichiers ignorés, analyse et réglages repris de rekordbox) ; jamais un fichier déjà cité ailleurs ;
+  - fichier principal introuvable : lien gardé tant que son dossier manque (disque débranché), sinon pendant
+    MISSING_SYNCS synchros (marqué « missing », pas en local ; un autre fichier qui lui correspond peut le remplacer),
+    puis retiré, et une autre version encore présente devient le principal ;
+  - autre version ou fichier remplacé introuvable : oublié, sauf si son dossier manque.
+La synchro travaille sur une copie prise au début ; à la fin, merge_tracks garde ce qui a été enregistré entre-temps."""
 from __future__ import annotations
 
+import copy
 import os
 import re
 import threading
@@ -21,8 +33,8 @@ from .soundcloud import SoundCloud, artwork
 from .links import add_prices, description_links, inspect_link
 from .library import build_entry, derive, in_scope
 from .tags import tag_track_files
-from .rekordbox import export_rekordbox, mirror_all
-from . import analysis
+from .rekordbox import export_soon, mirror_all
+from . import analysis, keys
 
 
 def filename_from_cd(cd: str | None) -> str | None:
@@ -81,39 +93,164 @@ def same_mix(a, b) -> bool:
     return bool(da and db and abs(da - db) < SAME_MIX_S)
 
 
-def reconcile_local(entries: list[dict], cfg: dict) -> tuple[int, int]:
-    """Vérifie les liens existants, associe automatiquement les fichiers du dossier de sons, puis rattache
-    les fichiers restants comme « autre version » d'un son déjà en local (Extended / Radio Edit / DJ Cut…).
+MISSING_SYNCS = 3  # synchros d'affilée sans le fichier (son dossier existe) avant que son lien soit retiré
+
+
+def _folder_gone(p) -> bool:
+    """Le dossier du fichier n'existe plus (disque débranché, dossier renommé ou déplacé) : on ne conclut rien sur le
+    fichier lui-même."""
+    try:
+        return not Path(p).parent.is_dir()
+    except OSError:
+        return True
+
+
+def find_moved(gone: list, files: list[dict], taken: set) -> dict:
+    """Fichiers déplacés ou renommés : pour chaque chemin disparu, le fichier du dossier de sons qui est le même.
+    Même nom (dossier de sons déplacé), sauf si le son diffère ; sinon même son sous un autre nom (empreinte gardée
+    dans keys.json, insensible aux tags). `taken` : fichiers déjà cités (norm_path), jamais repris.
+    Renvoie {norm_path(ancien): nouveau chemin}."""
+    free = [f for f in files if norm_path(f["path"]) not in taken]
+    by_name: dict[str, list] = {}
+    for f in free:
+        by_name.setdefault(f["name"].lower(), []).append(f)
+    idents: dict = {}
+
+    def ident(f):
+        if f["path"] not in idents:
+            idents[f["path"]] = keys.identity(f["path"])
+        return idents[f["path"]]
+
+    out, used = {}, set()
+    for old in gone:
+        k = norm_path(old)
+        if k in out:
+            continue
+        known = (keys.stored(old) or {}).get("ident")
+        same = [f for f in by_name.get(Path(old).name.lower(), []) if f["path"] not in used]
+        hit = same[0] if len(same) == 1 and not (known and ident(same[0]) and ident(same[0]) != known) else None
+        if hit is None and known:
+            ext = Path(old).suffix.lower()
+            hit = next((f for f in free if f["path"] not in used and Path(f["path"]).suffix.lower() == ext
+                        and ident(f) == known), None)
+        if hit:
+            out[k] = hit["path"]
+            used.add(hit["path"])
+    return out
+
+
+def remap_paths(entries: list[dict], moved: dict) -> None:
+    """Remplace les chemins déplacés ({norm_path(ancien): nouveau}) partout où un son les cite."""
+    def m(p):
+        return moved.get(norm_path(p), p) if p else p
+    for t in entries:
+        if t.get("local_path"):
+            t["local_path"] = m(t["local_path"])
+        for k in ("alt_paths", "replaced_files", "not_dup", "alt_rejected"):
+            if t.get(k):
+                t[k] = [m(p) for p in t[k]]
+        if t.get("mirror"):
+            t["mirror"] = {m(s): d for s, d in t["mirror"].items()}
+        g = t.get("grid_manual")
+        if g and g.get("file") in moved:  # grille calée à la main : retenue sur le chemin normalisé du fichier
+            t["grid_manual"] = {**g, "file": norm_path(moved[g["file"]])}
+
+
+def remap_ignored(ignored: list, moved: dict) -> list:
+    out = []
+    for key in ignored or []:
+        p, sep, member = str(key).partition("|")
+        new = moved.get(norm_path(p)) if p else None
+        out.append(f"{new}{sep}{member}" if new else key)
+    return out
+
+
+def _check_links(t: dict) -> str | None:
+    """Fichier principal disparu : gardé lié tant que son dossier manque (disque débranché), ou pendant
+    MISSING_SYNCS synchros (fichier sorti puis remis, restauré de la corbeille…), marqué « missing » (pas en local).
+    Ensuite le lien est retiré et une autre version encore présente devient le fichier principal. Une autre version
+    ou un fichier remplacé disparu (dossier présent) est oublié. Renvoie "present", "offline", "grace" ou None."""
+    lp, m = t.get("local_path"), t.get("missing")
+    if m and m.get("path") != lp:
+        t.pop("missing", None)
+        m = None
+    state = None
+    if lp and Path(lp).exists():
+        t.pop("missing", None)
+        state = "present"
+    elif lp and _folder_gone(lp):
+        t["missing"] = {"path": lp, "since": (m or {}).get("since") or now_iso(), "syncs": (m or {}).get("syncs", 0)}
+        state = "offline"
+    elif lp:
+        n = (m or {}).get("syncs", 0) + 1
+        if n < MISSING_SYNCS:
+            t["missing"] = {"path": lp, "since": (m or {}).get("since") or now_iso(), "syncs": n}
+            log(f"  ⚠ fichier disparu : {lp} (lien gardé ; retiré après {MISSING_SYNCS - n} autre(s) synchro(s) sans lui)")
+            state = "grace"
+        else:
+            log(f"  ⚠ fichier disparu : {lp} (lien retiré)")
+            t.pop("missing", None)
+            t["local_path"], t["match"], t["file"] = None, None, None
+    t["alt_paths"] = [p for p in t.get("alt_paths") or [] if Path(p).exists() or _folder_gone(p)]
+    if t.get("replaced_files"):  # fichier remplacé disparu (supprimé, nettoyé) : la référence part avec lui
+        t["replaced_files"] = [p for p in t["replaced_files"] if Path(p).exists() or _folder_gone(p)]
+    alts = [a for a in t["alt_paths"] if Path(a).exists()]
+    if not t.get("local_path") and alts:  # plus de fichier principal : une autre version encore là le remplace
+        t["local_path"] = alts[0]
+        t["alt_paths"] = [a for a in t["alt_paths"] if a != alts[0]]
+        t["match"] = {"method": "promoted", "at": now_iso()}
+        log(f"  {Path(alts[0]).name} devient le fichier principal de « {t.get('title')} » (l'ancien a disparu)")
+        state = "present"
+    return state
+
+
+def reconcile_local(entries: list[dict], cfg: dict, ignored=()) -> tuple[int, int, dict]:
+    """Suit les fichiers déplacés ou renommés, vérifie les liens existants (voir _check_links), associe
+    automatiquement les fichiers du dossier de sons, puis rattache les fichiers restants comme « autre version » d'un
+    son déjà en local (Extended / Radio Edit / DJ Cut…).
     Jamais touchés : les fichiers remplacés par un meilleur (replaced_files, voir api._mark_replaced), et, comme autre
-    version, un fichier du même mix que le principal (same_mix) : ils deviendraient des doublons dans rekordbox."""
+    version, un fichier du même mix que le principal (same_mix) : ils deviendraient des doublons dans rekordbox.
+    Renvoie (associés, autres versions, déplacés {norm_path(ancien): nouveau}) ; `ignored` : fichiers ignorés, suivis
+    eux aussi (l'appelant applique `remap_ignored`)."""
     files = scan_files(cfg["tracks_dir"], AUDIO_EXT)
+    cited = [p for t in entries for p in [t.get("local_path"), *(t.get("alt_paths") or []),
+                                          *(t.get("replaced_files") or [])] if p]
+    cited += [p for p in (str(k).split("|")[0] for k in ignored or []) if p]
+    present = {norm_path(p) for p in cited if Path(p).exists()}
+    gone = [p for p in cited if norm_path(p) not in present]
+    moved = find_moved(gone, files, present) if gone else {}
+    if moved:
+        remap_paths(entries, moved)
+        keys.follow_moves(moved)
+        log(f"{len(moved)} fichier(s) déplacé(s) ou renommé(s) retrouvé(s) : liens, analyses et réglages suivent")
+    states = {t["id"]: _check_links(t) for t in entries}
+    offline = sum(1 for s in states.values() if s == "offline")
+    if offline:
+        log(f"  ⚠ {offline} fichier(s) dans un dossier introuvable (disque débranché ?) : liens gardés")
     linked = set()
     for t in entries:
-        lp = t.get("local_path")
-        if lp and Path(lp).exists():
-            linked.add(norm_path(lp))
-        elif lp:
-            log(f"  ⚠ fichier disparu : {lp}")
-            t["local_path"], t["match"], t["file"] = None, None, None
-        t["alt_paths"] = [p for p in (t.get("alt_paths") or []) if Path(p).exists() and t.get("local_path")]
-        linked |= {norm_path(p) for p in t["alt_paths"]}
-        if t.get("replaced_files"):  # fichier remplacé disparu (supprimé, nettoyé) : la référence part avec lui
-            t["replaced_files"] = [p for p in t["replaced_files"] if Path(p).exists()]
+        if t.get("local_path"):
+            linked.add(norm_path(t["local_path"]))
+        linked |= {norm_path(p) for p in t.get("alt_paths") or []}
     # Un fichier remplacé par un meilleur (import, liaison) reste dans « Fichiers non liés » : jamais ré-associé ni
     # rattaché comme « autre version » automatiquement (sinon il revient dans rekordbox comme un doublon)
     replaced = {norm_path(p) for t in entries for p in t.get("replaced_files") or []}
     free = [f for f in files if norm_path(f["path"]) not in linked and norm_path(f["path"]) not in replaced]
     for f in free:
         f["duration"] = probe_audio(Path(f["path"])).get("duration")
-    todo = [t for t in entries if not t.get("local_path") and (t.get("match") or {}).get("method") != "unlinked"]
+    # un son dont le fichier a disparu (dossier présent) peut recevoir un autre fichier qui lui correspond
+    todo = [t for t in entries if (not t.get("local_path") or states[t["id"]] == "grace")
+            and (t.get("match") or {}).get("method") != "unlinked"]
     idx = {t["id"]: t for t in entries}
     n = 0
     for tid, f, s in best_pairs(todo, free, cfg["match_threshold"]):
+        idx[tid].pop("missing", None)
         idx[tid]["local_path"] = f["path"]
         idx[tid]["match"] = {"method": "auto", "score": s, "at": now_iso()}
+        states[tid] = "present"
         linked.add(norm_path(f["path"]))
         n += 1
-    owners = [t for t in entries if t.get("local_path")]
+    owners = [t for t in entries if t.get("local_path") and states[t["id"]] == "present"]
     m = Matcher(owners)
     n_alt = 0
     for f in free:
@@ -126,7 +263,38 @@ def reconcile_local(entries: list[dict], cfg: dict) -> tuple[int, int]:
             t["alt_paths"].append(f["path"])
             linked.add(norm_path(f["path"]))
             n_alt += 1
-    return n, n_alt
+    return n, n_alt, moved
+
+
+def merge_tracks(base: dict, ours: list[dict], current: list[dict]) -> list[dict]:
+    """Fin de synchro : elle a travaillé sur une copie prise au début (`base`, {id: son}) ; ce qui a été enregistré
+    entre-temps (liaison, note, « Pas un doublon »…) ne doit pas être écrasé. Par son et par champ : ce qui a changé
+    dans la bibliothèque (`current`) depuis le début de la synchro est gardé, le reste vient de la synchro (`ours`).
+    Un son retiré entre-temps le reste ; un son ajouté entre-temps (ajout à la main) est gardé ; un son que la synchro
+    oublie (like retiré) est gardé s'il a été modifié entre-temps."""
+    cur = {t["id"]: t for t in current}
+    out, seen = [], set()
+    for t in ours:
+        tid = t["id"]
+        seen.add(tid)
+        b, c = base.get(tid), cur.get(tid)
+        if c is None:
+            if b is None:
+                out.append(t)  # nouveau son de la synchro
+            continue  # sinon : retiré de la liste pendant la synchro
+        b = b or {}
+        merged = dict(t)
+        for k in set(c) | set(b):
+            if c.get(k) != b.get(k):
+                if k in c:
+                    merged[k] = c[k]
+                else:
+                    merged.pop(k, None)
+        out.append(derive(merged))
+    for tid, c in cur.items():
+        if tid not in seen and (tid not in base or c != base[tid]):
+            out.append(c)
+    return out
 
 
 def sync_covers(entries: list[dict], cfg: dict) -> int:
@@ -166,14 +334,32 @@ def sync_covers(entries: list[dict], cfg: dict) -> int:
         return sum(ex.map(fetch, need))
 
 
+def check_tracks_dir(cfg: dict, lib: dict) -> None:
+    """Dossier des sons absent alors que des sons y sont liés (disque débranché, dossier renommé) : la synchro est
+    refusée, sinon tous ces liens passeraient pour des fichiers disparus. Absent et rien de lié (premier lancement) :
+    il est créé."""
+    root = Path(cfg["tracks_dir"])
+    if root.is_dir():
+        return
+    r = norm_path(root).rstrip("\\/") + os.sep
+    if any(norm_path(p).startswith(r) for t in lib["tracks"]
+           for p in [t.get("local_path"), *(t.get("alt_paths") or [])] if p):
+        raise RuntimeError(f"Dossier des sons introuvable : {root} (disque débranché ? dossier renommé ?). "
+                           f"Synchro annulée, aucun lien touché : rebranche le disque, ou choisis le bon dossier "
+                           f"dans Paramètres.")
+    root.mkdir(parents=True, exist_ok=True)
+
+
 def sync(download: bool = True, covers: bool = True) -> dict:
     cfg = load_config()
-    Path(cfg["tracks_dir"]).mkdir(parents=True, exist_ok=True)
-    Path(cfg["covers_dir"]).mkdir(parents=True, exist_ok=True)
     log("Synchro SoundCloud…")
-    sc = SoundCloud(load_token())
     with LOCK:
         lib = load_lib()
+    check_tracks_dir(cfg, lib)
+    Path(cfg["covers_dir"]).mkdir(parents=True, exist_ok=True)
+    sc = SoundCloud(load_token())
+    base = {t["id"]: copy.deepcopy(t) for t in lib["tracks"]}  # état au début : voir merge_tracks
+    ignored = list(lib.get("ignored_files") or [])
     old = {t["id"]: t for t in lib["tracks"]}
     fetched = []
     for url in cfg["playlists"]:
@@ -270,7 +456,7 @@ def sync(download: bool = True, covers: bool = True) -> dict:
         # sinon : like retiré d'un son jamais gardé → on l'oublie
     entries = list(new.values())
 
-    n_auto, n_alt = reconcile_local(entries, cfg)
+    n_auto, n_alt, moved = reconcile_local(entries, cfg, ignored)
     if n_auto:
         log(f"{n_auto} fichier(s) du dossier de sons associé(s) automatiquement")
     if n_alt:
@@ -292,7 +478,10 @@ def sync(download: bool = True, covers: bool = True) -> dict:
             downloaded = [t["id"] for t in todo if download_track(sc, t, cfg)]
 
     for t in entries:
-        t["file"] = probe_audio(Path(t["local_path"]), t.get("duration"), cfg["lq_kbps"]) if t.get("local_path") else None
+        if not t.get("local_path"):
+            t["file"] = None
+        elif Path(t["local_path"]).exists():  # fichier introuvable (lien gardé) : on garde ce qu'on en savait
+            t["file"] = probe_audio(Path(t["local_path"]), t.get("duration"), cfg["lq_kbps"])
 
     # prix des sons à acheter (Bandcamp, Hardstyle.com, Hardtunes, iTunes ; gardés une semaine dans .links.json)
     try:
@@ -315,8 +504,9 @@ def sync(download: bool = True, covers: bool = True) -> dict:
 
     if cfg.get("aiff_enabled"):  # dossier AIFF « prêt pour rekordbox » : seulement ce qui a changé
         r = mirror_all({"tracks": entries}, cfg)
-        if r["converted"] or r["copied"] or r["errors"]:
+        if r["converted"] or r["copied"] or r["linked"] or r["errors"]:
             log(f"Dossier AIFF : {r['converted']} converti(s), {r['copied']} copié(s)"
+                + (f", {r['linked']} relié(s) sans copie" if r["linked"] else "")
                 + (f", {r['errors']} erreur(s)" if r["errors"] else ""))
 
     for t in entries:
@@ -337,10 +527,12 @@ def sync(download: bool = True, covers: bool = True) -> dict:
         if likes_ok:
             lib["likes"] = ({"url": cfg["likes"], "title": "likes", "track_ids": [r["id"] for _d, r in liked]}
                             if cfg.get("likes") else None)
-        lib["tracks"] = entries
+        lib["tracks"] = merge_tracks(base, entries, lib["tracks"])
+        if moved:
+            lib["ignored_files"] = remap_ignored(lib.get("ignored_files"), moved)
         lib["last_sync"] = summary
         save_lib(lib)
-        export_rekordbox(lib, cfg)
+    export_soon(0)  # tout de suite, mais hors du verrou
     log(f"Terminé : {summary['local']}/{summary['total']} en local · {len(added)} nouveau(x) · "
         f"{len(removed)} retiré(s) · {len(downloaded)} téléchargé(s) · {summary['triage']} like(s) à trier")
     return summary

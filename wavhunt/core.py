@@ -1,5 +1,11 @@
 """Socle commun : nom et dossiers de l'app, réglages, journal, fichiers JSON, bibliothèque,
-token SoundCloud, chemins de fichiers et erreurs renvoyées à l'interface."""
+token SoundCloud, chemins de fichiers et erreurs renvoyées à l'interface.
+
+Fichiers JSON (write_json / read_json) : jamais à moitié écrits (fichier temporaire forcé sur le disque, puis
+renommé) ; la version précédente reste en .bak, et library.json, config.json et rekordbox_reprise.json ont en plus une
+copie par jour dans backups/ (les BACKUP_DAYS derniers jours). Un fichier illisible (zéros laissés par une coupure,
+texte tronqué) est mis de côté sous « <nom>.illisible-<date>.json », jamais supprimé, et le .bak est repris ; sans .bak,
+on repart de zéro. Dans les deux cas, un message part dans NOTICES (affiché par l'interface)."""
 from __future__ import annotations
 
 import base64
@@ -9,6 +15,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -123,7 +130,11 @@ ACCENTS = ("acid", "menthe", "cyan", "glacier", "lavande", "rose", "ambre", "bla
 APP_WINDOW = None  # fenêtre pywebview (mode application), posée par desktop.run_app : sélecteurs de dossier natifs
 
 LOG: list[str] = []
-LOCK = threading.RLock()
+LOCK = threading.RLock()  # library.json et config.json : lire-modifier-écrire, toujours court
+# Écritures dans les fichiers audio (tags, copies du dossier AIFF) : une seule à la fois, pour qu'une copie ne lise
+# jamais un fichier en train d'être tagué. Pris après LOCK, jamais l'inverse : un travail long sur les fichiers
+# (dossier AIFF) tient FILE_LOCK un son à la fois, sans LOCK, et l'interface reste utilisable.
+FILE_LOCK = threading.RLock()
 SYNC_STATE = {"running": False, "started_at": None, "finished_at": None, "error": None, "summary": None}
 
 
@@ -151,18 +162,130 @@ def log(msg: str) -> None:
         pass
 
 
-def read_json(path: Path, default):
+# Fichiers de l'utilisateur (pas des caches) : une copie datée par jour, dans backups/, en plus du .bak.
+PRECIOUS = ("library.json", "config.json", "rekordbox_reprise.json")
+BACKUP_DIR = DATA / "backups"
+BACKUP_DAYS = 7
+NOTICES: list[str] = []  # messages importants à montrer dans l'interface (fichier abîmé, reprise d'une sauvegarde)
+
+
+def _bak(path: Path) -> Path:
+    return path.with_name(path.name + ".bak")
+
+
+def _parse(path: Path):
+    """Contenu JSON d'un fichier. ValueError s'il est illisible (zéros laissés par une coupure, texte tronqué…)."""
+    raw = path.read_bytes()
+    if not raw.strip(b"\x00 \t\r\n"):
+        raise ValueError("rempli de zéros : coupure pendant un enregistrement ?" if b"\x00" in raw else "fichier vide")
+    return json.loads(raw.decode("utf-8"))
+
+
+def _notice(path: Path, msg: str) -> None:
+    log(f"⚠ {msg}")
+    if path.name in PRECIOUS and msg not in NOTICES:
+        NOTICES.append(msg)
+
+
+def _from_backup(path: Path, default, why: str):
+    """Version précédente (.bak) d'un fichier absent ou illisible, sinon `default`."""
+    bak = _bak(path)
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
-    except FileNotFoundError:
+        data = _parse(bak)
+    except (OSError, ValueError):
+        _notice(path, f"{why} Aucune sauvegarde lisible : {path.name} repart de zéro.")
         return default
+    _notice(path, f"{why} Version précédente reprise ({bak.name}).")
+    return data
+
+
+def read_json(path: Path, default):
+    """Contenu d'un fichier JSON. Absent : sa version précédente (.bak) s'il en a une, sinon `default`. Illisible :
+    il est mis de côté (renommé, jamais supprimé) et on reprend le .bak. Une autre erreur (fichier verrouillé…) remonte
+    telle quelle : on ne met rien de côté sur une erreur passagère."""
+    path = Path(path)
+    try:
+        return _parse(path)
+    except FileNotFoundError:
+        # une écriture ne fait jamais disparaître le fichier (voir write_bytes_atomic) : absent = supprimé ou mis de côté
+        return _from_backup(path, default, f"{path.name} introuvable.") if _bak(path).exists() else default
+    except (ValueError, UnicodeDecodeError) as e:
+        aside = path.with_name(f"{path.stem}.illisible-{datetime.now():%Y%m%d-%H%M%S}{path.suffix}")
+        try:
+            _replace(path, aside)
+        except FileNotFoundError:
+            pass  # une autre requête l'a déjà mis de côté
+        return _from_backup(path, default, f"{path.name} était illisible ({e}) : mis de côté sous {aside.name}.")
+
+
+def _replace(src, dst) -> None:
+    """os.replace, réessayé quelques fois : sous Windows, un antivirus ou un indexeur qui lit le fichier le bloque
+    un court instant."""
+    for i in range(6):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == 5:
+                raise
+            time.sleep(0.05 * (i + 1))
+
+
+def write_bytes_atomic(path: Path, data: bytes, keep_previous: bool = True) -> None:
+    """Écrit un fichier sans jamais laisser une version à moitié écrite : fichier temporaire forcé sur le disque
+    (fsync), puis renommé. Sans fsync, une coupure juste après peut laisser un fichier de la bonne taille rempli de
+    zéros (Windows a enregistré le renommage, pas le contenu). L'ancienne version devient le .bak (lien dur : rien
+    n'est recopié) ; pour les fichiers de l'utilisateur, une copie datée par jour en plus."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if keep_previous and path.exists():
+            _keep_previous(path)
+        _replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def write_json(path: Path, data) -> None:
-    path = Path(path)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    write_bytes_atomic(path, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def _keep_previous(path: Path) -> None:
+    """La version actuelle (déjà sur le disque) devient le .bak ; première écriture du jour d'un fichier de
+    l'utilisateur : elle est aussi copiée dans backups/. Une sauvegarde ratée n'empêche jamais l'écriture."""
+    bak, side = _bak(path), path.with_name(path.name + ".bak.tmp")
+    try:
+        side.unlink(missing_ok=True)
+        try:
+            os.link(path, side)
+        except OSError:  # pas de lien dur possible (clé FAT32…) : copie
+            shutil.copy2(path, side)
+        _replace(side, bak)
+    except OSError as e:
+        side.unlink(missing_ok=True)
+        log(f"⚠ sauvegarde de {path.name} impossible : {e}")
+        return
+    if path.name not in PRECIOUS or path.parent != DATA:
+        return
+    snap = BACKUP_DIR / f"{path.stem}-{datetime.now():%Y-%m-%d}{path.suffix}"
+    if snap.exists():
+        return
+    try:
+        BACKUP_DIR.mkdir(exist_ok=True)
+        with open(bak, "rb") as fi, open(snap.with_name(snap.name + ".tmp"), "wb") as fo:
+            shutil.copyfileobj(fi, fo, 1 << 20)
+            fo.flush()
+            os.fsync(fo.fileno())
+        _replace(snap.with_name(snap.name + ".tmp"), snap)
+        old = sorted(BACKUP_DIR.glob(f"{path.stem}-????-??-??{path.suffix}"))
+        for p in old[:-BACKUP_DAYS]:
+            p.unlink(missing_ok=True)
+    except OSError as e:
+        log(f"⚠ copie du jour de {path.name} impossible : {e}")
 
 
 def migrate_legacy() -> None:

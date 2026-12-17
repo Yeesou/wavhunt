@@ -3,7 +3,9 @@
 L'analyse elle-même est dans keydetect (tonalité, modèle d'OpenKeyScan) et beatgrid (BPM et grille) ; la tâche de
 fond qui analyse la bibliothèque est dans analysis. Ici :
   - keys.json (dossier de données) garde le résultat de chaque fichier (tonalité et grille), avec sa taille, sa date
-    et une empreinte du son : quand Wavhunt (ou rekordbox, Mp3tag…) réécrit seulement les tags, il reste valable ;
+    et une empreinte du son : quand Wavhunt (ou rekordbox, Mp3tag…) réécrit seulement les tags, il reste valable.
+    Pendant une analyse, il est écrit au plus toutes les SAVE_EVERY secondes (flush à la fin et à la fermeture). Un
+    échec garde les décodeurs du moment (« dec ») : il n'est réessayé que s'ils changent ;
   - la tonalité d'un son = celle corrigée à la main s'il y en a une, sinon celle de l'analyse de son fichier ;
   - sa grille = celle calée à la main dans l'éditeur (library.json, grid_manual, valable seulement pour le fichier
     principal où elle a été calée), sinon celle de l'analyse. Les grilles sont dans le temps du son décodé ; grid()
@@ -16,10 +18,12 @@ tag ID3 TKEY, lu par rekordbox, Serato et Traktor. L'interface affiche la notati
 """
 from __future__ import annotations
 
+import atexit
 import hashlib
 import os
 import re
 import threading
+import time
 from pathlib import Path
 
 from .core import DATA, norm_path, now_iso, read_json, write_json
@@ -109,8 +113,34 @@ def _load() -> dict:
     return _cache
 
 
+SAVE_EVERY = 30  # s : pendant l'analyse, keys.json est réécrit au plus toutes les 30 s (et à la fin)
+_dirty_since: float | None = None
+
+
 def _save() -> None:
+    global _dirty_since
     write_json(KEYS_PATH, _load())
+    _dirty_since = None
+
+
+def _save_soon() -> None:
+    """Enregistre plus tard (appelant sous _lock) : une analyse toutes les 3 s ne réécrit pas tout le fichier à
+    chaque fois. Au pire, une coupure perd les 30 dernières secondes d'analyse, refaites au lancement suivant."""
+    global _dirty_since
+    if _dirty_since is None:
+        _dirty_since = time.monotonic()
+    elif time.monotonic() - _dirty_since >= SAVE_EVERY:
+        _save()
+
+
+def flush() -> None:
+    """Écrit ce qui attend (fin de l'analyse, fermeture de l'appli)."""
+    with _lock:
+        if _dirty_since is not None:
+            _save()
+
+
+atexit.register(flush)
 
 
 def forget_under(root, keep=()) -> int:
@@ -152,6 +182,42 @@ def _identity(p: Path) -> str | None:
         return None
 
 
+def identity(path) -> str | None:
+    return _identity(Path(path))
+
+
+def stored(path) -> dict | None:
+    """Entrée enregistrée pour ce chemin, sans vérifier le fichier (il a pu disparaître ou être déplacé)."""
+    with _lock:
+        e = _load().get(norm_path(path))
+        return dict(e) if e else None
+
+
+def follow_moves(moved: dict) -> int:
+    """Fichiers déplacés ou renommés ({norm_path(ancien): nouveau chemin}) : leur analyse et leurs réglages repris de
+    rekordbox suivent. Rien n'est écrasé si le nouveau chemin a déjà les siens."""
+    n = 0
+    with _lock:
+        data = _load()
+        for old, new in moved.items():
+            k = norm_path(new)
+            if old in data and k not in data:
+                data[k] = data.pop(old)
+                n += 1
+        if n:
+            _save()
+    with _rb_lock:
+        data, m = _rb_load(), 0
+        for old, new in moved.items():
+            k = norm_path(new)
+            if old in data and k not in data:
+                data[k] = data.pop(old)
+                m += 1
+        if m:
+            write_json(RB_PATH, data)
+    return n + m
+
+
 def entry(path) -> dict | None:
     """Entrée du cache de ce fichier si c'est toujours le même son (seuls ses tags ont pu changer), sinon None."""
     p = Path(path)
@@ -169,7 +235,7 @@ def entry(path) -> dict | None:
     if ident and ident == e.get("ident"):
         with _lock:
             e.update(size=st.st_size, mtime=int(st.st_mtime))
-            _save()
+            _save_soon()
         return e
     return None
 
@@ -279,7 +345,7 @@ def _mp3_offset(path, e: dict | None = None) -> float:
         if e is not None:
             with _lock:
                 e["mp3_offset"] = off
-                _save()
+                _save_soon()
     return off or 0.0
 
 
@@ -318,12 +384,17 @@ def grid(path, manual: dict | None = None) -> dict | None:
     return {**g, "inizio": round(first, 4), "battito": battito, "mp3_offset_ms": round(off * 1000, 1)}
 
 
+def _retry(e: dict) -> bool:
+    """Un échec est réessayé seulement si les décodeurs ont changé depuis (ffmpeg installé, nouvelle version de
+    Wavhunt…) : sinon il échouerait encore, à chaque lancement. Un fichier remplacé ou recopié n'a plus d'entrée
+    (voir entry) et repart de zéro."""
+    return e.get("dec") != keydetect.decoders()
+
+
 def needs_analysis(path) -> bool:
     e = entry(path)
-    # Un échec précédent est réessayé au prochain passage : ffmpeg a pu être installé depuis, ou le fichier a pu
-    # être remplacé (en-tête FLAC sans durée, fichier copié pendant l'analyse…).
     return (not e or e.get("model") != MODEL or e.get("grid_v") != beatgrid.VERSION
-            or bool(e.get("error")) or bool(e.get("grid_error")))
+            or ((bool(e.get("error")) or bool(e.get("grid_error"))) and _retry(e)))
 
 
 def analyze(path) -> dict:
@@ -334,8 +405,9 @@ def analyze(path) -> dict:
     old = entry(p)
     e = dict(old or {})
     e.update(size=st.st_size, mtime=int(st.st_mtime), at=now_iso())
-    need_key = e.get("model") != MODEL or bool(e.get("error"))
-    need_grid = e.get("grid_v") != beatgrid.VERSION or bool(e.get("grid_error"))
+    retry = _retry(e)
+    need_key = e.get("model") != MODEL or (bool(e.get("error")) and retry)
+    need_grid = e.get("grid_v") != beatgrid.VERSION or (bool(e.get("grid_error")) and retry)
     if need_key or need_grid:
         try:
             y, sr = keydetect.load_mono(p)
@@ -360,11 +432,15 @@ def analyze(path) -> dict:
             except Exception as ex:
                 e["grid_error"] = str(ex)[:200] or ex.__class__.__name__
         del y
+    if e.get("error") or e.get("grid_error"):
+        e["dec"] = keydetect.decoders()
+    else:
+        e.pop("dec", None)
     if not old or not e.get("ident"):
         e["ident"] = _identity(p)
     with _lock:
         _load()[norm_path(p)] = e
-        _save()
+        _save_soon()
     return e
 
 

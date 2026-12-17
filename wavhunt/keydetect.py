@@ -157,17 +157,53 @@ def unsupported_reason(path) -> str | None:
     return f"format {ext.lstrip('.') or 'inconnu'} non pris en charge pour la tonalité"
 
 
+UNKNOWN_FRAMES = 2 ** 32  # ≈ 27 h à 44,1 kHz : au-delà, l'en-tête ne donne pas la longueur
+
+
+def sf_stream(path, dtype: str = "float32"):
+    """Lit tout un fichier dont l'en-tête ne donne pas la longueur : un FLAC encodé à la volée (ffmpeg) a
+    total_samples = 0, libsndfile le présente avec 2^63-1 trames. sf.read essaie d'allouer tout ça, et SoundFile.read
+    se repositionne après chaque bloc, ce qui échoue sur ces fichiers : on lit bloc par bloc avec l'appel de libsndfile
+    lui-même, jusqu'à la fin. Renvoie (tableau 2D trames × canaux, fréquence)."""
+    import numpy as np
+    import soundfile as sf
+    read, ctype = {"float32": (sf._snd.sf_readf_float, "float*"), "int16": (sf._snd.sf_readf_short, "short*")}[dtype]
+    parts, n = [], 1 << 16
+    with sf.SoundFile(str(path)) as f:
+        ch, sr = f.channels, f.samplerate
+        while True:
+            buf = np.empty((n, ch), dtype=dtype)
+            got = read(f._file, sf._ffi.cast(ctype, buf.ctypes.data), n)
+            if got <= 0:
+                break
+            parts.append(buf[:got])
+    if not parts:
+        raise ValueError("nombre d'échantillons inconnu dans l'en-tête, et aucun son lisible")
+    return np.concatenate(parts), int(sr)
+
+
 def _sf_mono(path: Path):
-    """Lecture native (soundfile). Refuse les fichiers dont l'en-tête annonce un nombre de trames absurde : un FLAC
-    encodé à la volée (ffmpeg) a total_samples = 0, libsndfile le présente alors avec 2^63-1 trames et échoue en
-    essayant d'allouer le tableau correspondant (« array is too big »)."""
+    """Lecture native (soundfile), y compris un FLAC sans longueur dans l'en-tête (sf_stream)."""
     import numpy as np
     import soundfile as sf
     info = sf.info(str(path))
-    if info.frames >= 2 ** 32:  # ≈ 27 h à 44,1 kHz : aucun fichier de musique légitime
-        raise ValueError("nombre d'échantillons inconnu dans l'en-tête")
-    data, sr = sf.read(str(path), dtype="float32", always_2d=True)
+    if info.frames >= UNKNOWN_FRAMES:
+        data, sr = sf_stream(path)
+    else:
+        data, sr = sf.read(str(path), dtype="float32", always_2d=True)
     return np.ascontiguousarray(data.mean(axis=1)), int(sr)
+
+
+@lru_cache(maxsize=1)
+def decoders() -> str:
+    """Ce qui sert à décoder ici : un échec d'analyse n'est réessayé que si ça change (ffmpeg installé depuis…).
+    Calculé une fois par lancement."""
+    try:
+        import soundfile as sf
+        v = sf.__version__
+    except Exception:
+        v = "-"
+    return f"sf{v}+stream|ffmpeg:{'oui' if ffmpeg_exe() else 'non'}"
 
 
 def load_mono(path: Path):

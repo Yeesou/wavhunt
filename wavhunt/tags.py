@@ -4,12 +4,22 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import functools
 import struct
 from pathlib import Path
 
-from .core import log, norm_path, within
+from .core import FILE_LOCK, log, norm_path, within
 from .audio import wav_info
 from . import keys
+
+
+def _one_at_a_time(f):
+    """Écriture dans un fichier audio : sous FILE_LOCK (voir core), jamais en même temps qu'une copie AIFF."""
+    @functools.wraps(f)
+    def run(*a, **kw):
+        with FILE_LOCK:
+            return f(*a, **kw)
+    return run
 
 
 # Les WAV / AIFF des gates n'ont souvent aucun tag : rekordbox (Explorateur, collection, clé USB), Serato ou Traktor
@@ -357,12 +367,16 @@ def track_files(t: dict) -> list:
     return files
 
 
+TAGGABLE = (".wav", ".aif", ".aiff", ".mp3", ".m4a", ".mp4")  # formats que tag_file sait compléter
+
+
+@_one_at_a_time
 def tag_file(p: Path, t: dict, title, cover, mime, key: str | None = None, bpm: str | None = None) -> str:
     """Complète les tags d'un fichier (WAV, AIFF, MP3, m4a) : "ok", "already", "unsupported" ou "odd". Lève une
     exception en cas d'erreur. `key` : tonalité en notation classique (Am, F#m…), écrite dans TKEY (MP3/WAV/AIFF) ou
     « initialkey » (m4a) si le fichier n'en a pas déjà une ; `bpm` : BPM, dans TBPM ou « tmpo » s'il n'y en a pas."""
     ext = p.suffix.lower()
-    if ext not in (".wav", ".aif", ".aiff", ".mp3", ".m4a", ".mp4"):
+    if ext not in TAGGABLE:
         return "unsupported"  # flac, opus… : pas encore géré
     artist = t.get("artist") or ""
     # album = titre (usage des singles) : sinon les lecteurs rangent tout dans un même « album inconnu »
@@ -411,6 +425,7 @@ def bpm_for_tag(p: Path, cfg: dict, t: dict | None = None) -> str | None:
     return bpm_text(float(g["bpm"]))
 
 
+@_one_at_a_time
 def set_bpm_tag(p: Path, bpm: str) -> str:
     """Remplace le BPM (TBPM, ou « tmpo » pour un m4a) après un calage de grille à la main : "ok", "same" ou
     "unsupported". Écrit sur une copie vérifiée, puis remplace l'original (échoue proprement si le fichier est
@@ -452,6 +467,7 @@ def set_bpm_tag(p: Path, bpm: str) -> str:
     return "ok"
 
 
+@_one_at_a_time
 def set_key_tag(p: Path, key: str) -> str:
     """Remplace la tonalité (TKEY, ou « initialkey » pour un m4a) : correction à la main. "ok", "same" ou
     "unsupported". Écrit sur une copie vérifiée, puis remplace l'original."""

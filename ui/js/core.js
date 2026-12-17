@@ -143,11 +143,11 @@ function priceTotal(list) {  // un album partagé par plusieurs sons n'est compt
   const txt = Object.entries(byCur).map(([c, a]) => `${a.toFixed(2).replace(".", ",")} ${({EUR: "€", USD: "$", GBP: "£"})[c] || c}`).join(" + ");
   return {txt, items: seen.size, known: list.filter(t => mainStore(t)?.price).length};
 }
-function toast(msg, err = false) {
+function toast(msg, err = false, ms = 0) {
   const d = document.createElement("div");
   d.textContent = msg;
   if (err) d.className = "err";
   $("#toast").appendChild(d);
-  setTimeout(() => d.remove(), err ? 7000 : 4200);
+  setTimeout(() => d.remove(), ms || (err ? 7000 : 4200));
 }
 function empty(iconName, text) { return `<div class="empty">${ic(iconName)}${text}</div>`; }
