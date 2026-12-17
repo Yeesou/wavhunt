@@ -19,12 +19,11 @@ from .core import (
     token_expiry, unique_path, within, write_json, xml_path
 )
 from .matching import Matcher
-from .audio import duration_of, probe_audio
+from .audio import UNKNOWN_FRAMES, duration_of, ffmpeg_exe, probe_audio, sf_stream
 from .soundcloud import SoundCloud, clean_sc_url
 from .links import classify, inspect_link
 from .library import derive
 from . import keys
-from .keydetect import UNKNOWN_FRAMES, sf_stream
 from .tags import bpm_text, set_key_tag, tag_file, tag_track_files, track_files, cover_of, write_key_bpm
 from .rekordbox import aiff_folder, export_now, export_soon, mirror_library, mirror_taken, mirror_track
 from . import analysis, cleanup, rbimport
@@ -204,7 +203,7 @@ def api_segment(tid: int, start: float, dur: float) -> tuple[bytes, float]:
 
 def _segment_ffmpeg(p: Path, start: float, dur: float, why: Exception):
     import numpy as np
-    from .keydetect import REF_SR, ffmpeg_exe
+    from .keydetect import REF_SR
     exe = ffmpeg_exe()
     if not exe:
         raise ApiError(f"Lecture du fichier impossible pour l'éditeur de grille : {why}")

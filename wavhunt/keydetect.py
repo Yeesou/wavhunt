@@ -16,12 +16,13 @@ simplement non analysés.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import threading
 from functools import lru_cache
 from pathlib import Path
+
+from .audio import UNKNOWN_FRAMES, ffmpeg_exe, sf_stream
 
 FMIN, N_BINS, BPO = 65.0, 105, 24     # paramètres de la CQT d'OpenKeyScan
 FPS = 5                               # hop de 8820 échantillons à 44,1 kHz = 0,2 s
@@ -121,25 +122,6 @@ def cqt(y, sr: int):
     return np.log1p(np.abs(out)).T
 
 
-@lru_cache(maxsize=1)
-def ffmpeg_exe() -> str | None:
-    """ffmpeg pour décoder m4a/aac/opus (libsndfile ne le fait pas), sinon None. Cherché dans le PATH, à côté du
-    programme, puis dans imageio-ffmpeg (paquet facultatif qui embarque un binaire)."""
-    exe = shutil.which("ffmpeg")
-    if exe:
-        return exe
-    name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
-    here = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-    for p in (Path(sys.executable).with_name(name), here / name, Path(__file__).resolve().parent.parent / name):
-        if p.is_file():
-            return str(p)
-    try:
-        import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:
-        return None
-
-
 def can_decode(path) -> bool:
     """Ce fichier peut-il être décodé ici (nativement, ou via ffmpeg pour m4a/aac/opus) ?"""
     ext = Path(path).suffix.lower()
@@ -155,31 +137,6 @@ def unsupported_reason(path) -> str | None:
         return (f"{ext.lstrip('.')} : ffmpeg est nécessaire pour décoder ce format (installe-le, ou convertis "
                 f"le fichier en WAV/MP3)")
     return f"format {ext.lstrip('.') or 'inconnu'} non pris en charge pour la tonalité"
-
-
-UNKNOWN_FRAMES = 2 ** 32  # ≈ 27 h à 44,1 kHz : au-delà, l'en-tête ne donne pas la longueur
-
-
-def sf_stream(path, dtype: str = "float32"):
-    """Lit tout un fichier dont l'en-tête ne donne pas la longueur : un FLAC encodé à la volée (ffmpeg) a
-    total_samples = 0, libsndfile le présente avec 2^63-1 trames. sf.read essaie d'allouer tout ça, et SoundFile.read
-    se repositionne après chaque bloc, ce qui échoue sur ces fichiers : on lit bloc par bloc avec l'appel de libsndfile
-    lui-même, jusqu'à la fin. Renvoie (tableau 2D trames × canaux, fréquence)."""
-    import numpy as np
-    import soundfile as sf
-    read, ctype = {"float32": (sf._snd.sf_readf_float, "float*"), "int16": (sf._snd.sf_readf_short, "short*")}[dtype]
-    parts, n = [], 1 << 16
-    with sf.SoundFile(str(path)) as f:
-        ch, sr = f.channels, f.samplerate
-        while True:
-            buf = np.empty((n, ch), dtype=dtype)
-            got = read(f._file, sf._ffi.cast(ctype, buf.ctypes.data), n)
-            if got <= 0:
-                break
-            parts.append(buf[:got])
-    if not parts:
-        raise ValueError("nombre d'échantillons inconnu dans l'en-tête, et aucun son lisible")
-    return np.concatenate(parts), int(sr)
 
 
 def _sf_mono(path: Path):

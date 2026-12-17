@@ -17,9 +17,9 @@ import requests
 
 from . import __version__
 from .core import (
-    ApiError, IMG_EXT, LIB_PATH, LOG, RES, SYNC_STATE, load_config, load_lib, log, norm_path, within
+    ApiError, AUDIO_EXT, IMG_EXT, LIB_PATH, LOG, RES, SYNC_STATE, load_config, load_lib, log, norm_path, within
 )
-from .audio import pcm_layout, swap_pcm, wav_peaks
+from .audio import pcm_layout, swap_pcm, waveform
 from .sync import start_sync
 from . import analysis
 from .inbox import api_candidates, api_inbox
@@ -101,12 +101,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api_library())
             if u.path == "/api/inbox":
                 return self._json(api_inbox(float(q["since"][0]) if q.get("since") else None))
-            if u.path == "/api/peaks":
+            if u.path == "/api/peaks":  # forme d'onde du lecteur, tous formats ; None si refusé ou illisible
                 cfg = load_config()
                 p = Path(q.get("path", [""])[0])
-                ok = (p.suffix.lower() in (".wav", ".aif", ".aiff") and p.is_file()
+                ok = (p.suffix.lower() in AUDIO_EXT and p.is_file()
                       and within(p, [cfg["tracks_dir"], *cfg["inbox_dirs"]]))
-                return self._json({"peaks": wav_peaks(p) if ok else None})
+                return self._json({"peaks": waveform(p) if ok else None})
             if u.path == "/api/key-passages":
                 return self._json(api_key_passages(int(q["id"][0])))
             if u.path == "/api/segment":  # extrait audio pour l'éditeur de grille (+ durée totale du fichier)

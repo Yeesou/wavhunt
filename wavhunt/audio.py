@@ -1,16 +1,22 @@
-"""Fichiers audio : format et qualité (WAV, AIFF, MP3…), forme d'onde, et conversion WAV → AIFF sans perte."""
+"""Fichiers audio : format et qualité (WAV, AIFF, MP3…), décodage (soundfile, puis ffmpeg), forme d'onde, et
+conversion WAV → AIFF sans perte."""
 from __future__ import annotations
 
 import hashlib
 import os
 import shutil
 import struct
+import subprocess
+import sys
+import threading
 import zipfile
 from array import array
+from collections import OrderedDict
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 
-from .core import LOSSY
+from .core import LOSSY, norm_path
 
 
 @contextmanager
@@ -133,15 +139,199 @@ def aiff_info(path: Path) -> dict | None:
             "kbps": round(byte_rate * 8 / 1000), "duration": round(L["data_size"] / byte_rate, 1) if byte_rate else None}
 
 
-_PEAKS_CACHE: dict = {}
+# ── décodage : soundfile (libsndfile) d'abord, puis ffmpeg pour ce qu'il ne lit pas (m4a, aac, opus) ──────────
+
+UNKNOWN_FRAMES = 2 ** 32  # ≈ 27 h à 44,1 kHz : au-delà, l'en-tête ne donne pas la longueur
 
 
-def wav_peaks(path: Path, n: int = 800) -> list | None:
-    """Forme d'onde d'aperçu (style CDJ) d'un WAV ou d'un AIFF : n couples (crête, RMS) entre 0 et 1.
-    Lit seulement de petites fenêtres réparties dans le fichier : rapide même sur 100 Mo."""
-    key = (str(path), path.stat().st_mtime, n)
-    if key in _PEAKS_CACHE:
-        return _PEAKS_CACHE[key]
+@lru_cache(maxsize=1)
+def ffmpeg_exe() -> str | None:
+    """ffmpeg pour décoder m4a/aac/opus (libsndfile ne le fait pas), sinon None. Cherché dans le PATH, à côté du
+    programme, puis dans imageio-ffmpeg (paquet facultatif qui embarque un binaire)."""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    here = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    for p in (Path(sys.executable).with_name(name), here / name, Path(__file__).resolve().parent.parent / name):
+        if p.is_file():
+            return str(p)
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def sf_blocks(f, dtype: str = "float32"):
+    """Le son d'un fichier ouvert avec soundfile, bloc par bloc (tableaux trames × canaux), jusqu'à la fin. Lu avec
+    l'appel de libsndfile lui-même : marche aussi quand l'en-tête ne donne pas la longueur (un FLAC encodé à la volée
+    par ffmpeg a total_samples = 0, libsndfile le présente avec 2^63-1 trames ; sf.read essaie d'allouer tout ça, et
+    SoundFile.read se repositionne après chaque bloc, ce qui échoue sur ces fichiers)."""
+    import numpy as np
+    import soundfile as sf
+    read, ctype = {"float32": (sf._snd.sf_readf_float, "float*"), "int16": (sf._snd.sf_readf_short, "short*")}[dtype]
+    size = 1 << 16
+    while True:
+        buf = np.empty((size, f.channels), dtype=dtype)
+        got = read(f._file, sf._ffi.cast(ctype, buf.ctypes.data), size)
+        if got <= 0:
+            return
+        yield buf[:got]
+
+
+def sf_stream(path, dtype: str = "float32"):
+    """Lit tout un fichier, y compris quand l'en-tête ne donne pas la longueur (voir sf_blocks).
+    Renvoie (tableau 2D trames × canaux, fréquence)."""
+    import numpy as np
+    import soundfile as sf
+    with sf.SoundFile(str(path)) as f:
+        parts, sr = list(sf_blocks(f, dtype)), f.samplerate
+    if not parts:
+        raise ValueError("nombre d'échantillons inconnu dans l'en-tête, et aucun son lisible")
+    return np.concatenate(parts), int(sr)
+
+
+def _sf_file_blocks(path: Path):
+    import soundfile as sf
+    with sf.SoundFile(str(path)) as f:
+        yield from sf_blocks(f)
+
+
+def _ffmpeg_blocks(path: Path):
+    """Le son décodé par ffmpeg, en stéréo, bloc par bloc (trames × 2, entre -1 et 1), sans tout garder en mémoire."""
+    import numpy as np
+    exe = ffmpeg_exe()
+    if not exe:
+        raise ValueError("ffmpeg absent")
+    cmd = [str(exe), "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0", "-ac", "2",
+           "-f", "s16le", "-acodec", "pcm_s16le", "-"]
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kw)
+    done, tail = False, b""
+    try:
+        while True:
+            chunk = pr.stdout.read(1 << 18)
+            if not chunk:
+                break
+            chunk = tail + chunk
+            k = len(chunk) // 4 * 4  # trames entières : 2 canaux × 16 bits
+            tail = chunk[k:]
+            if k:
+                yield np.frombuffer(chunk[:k], dtype="<i2").reshape(-1, 2).astype(np.float32) / 32768.0
+        done = True
+    finally:
+        if not done:  # lecture abandonnée : on n'attend pas la fin du décodage
+            pr.kill()
+        pr.stdout.close()
+        pr.wait()
+    if pr.returncode != 0:
+        raise ValueError("décodage ffmpeg impossible")
+
+
+# ── forme d'onde du lecteur (et de la vue d'ensemble de l'éditeur de grille) ─────────────────────────────────────
+
+_WAVE_SLICES = 16384  # tranches gardées pendant le décodage : entre 1 et 2 fois ce nombre
+
+
+def _wave_of(blocks, n: int) -> list | None:
+    """n couples (crête, RMS) entre 0 et 1, tous canaux confondus, d'un son lu bloc par bloc (tableaux trames ×
+    canaux, entre -1 et 1). Une seule passe, sans garder le son, quel que soit le découpage des blocs : la longueur
+    peut n'être connue qu'à la fin (FLAC sans durée dans l'en-tête, ffmpeg). Le son est découpé en tranches de `hop`
+    trames (crête, somme des carrés, nombre d'échantillons) ; quand il y en a trop, elles sont regroupées deux par
+    deux et `hop` double : la mémoire reste bornée, même pour un mix de deux heures. Un échantillon aberrant (NaN
+    dans un WAV flottant) compte comme du silence. None si le son est vide."""
+    import numpy as np
+    hop, rest = 16, None
+    peaks, sumsq, counts = np.zeros(0, np.float32), np.zeros(0, np.float64), np.zeros(0, np.int64)
+
+    def add_slices(h):  # une ligne de h = une tranche
+        nonlocal peaks, sumsq, counts
+        peaks = np.concatenate([peaks, h.max(axis=1)])
+        sumsq = np.concatenate([sumsq, np.square(h, dtype=np.float64).sum(axis=1)])
+        counts = np.concatenate([counts, np.full(len(h), h.shape[1], np.int64)])
+
+    for b in blocks:
+        b = np.nan_to_num(np.abs(b), nan=0.0, posinf=1.0)
+        if rest is not None and len(rest):
+            b = np.concatenate([rest, b])
+        m = len(b) // hop * hop
+        if m:
+            add_slices(b[:m].reshape(m // hop, -1))
+        rest = b[m:]
+        if len(peaks) > 2 * _WAVE_SLICES:  # regroupées deux par deux (une tranche impaire reste seule à la fin)
+            k = len(peaks) // 2 * 2
+            peaks = np.concatenate([peaks[:k].reshape(-1, 2).max(axis=1), peaks[k:]])
+            sumsq = np.concatenate([sumsq[:k].reshape(-1, 2).sum(axis=1), sumsq[k:]])
+            counts = np.concatenate([counts[:k].reshape(-1, 2).sum(axis=1), counts[k:]])
+            hop *= 2
+    if rest is not None and len(rest):
+        add_slices(rest.reshape(1, -1))
+    if not len(peaks):
+        return None
+    # chaque barre regroupe les tranches de sa part du son (moins de tranches que de barres : elles se répètent)
+    starts = np.minimum(np.arange(n) * len(peaks) // n, len(peaks) - 1)
+    peak = np.maximum.reduceat(peaks, starts)
+    rms = np.sqrt(np.add.reduceat(sumsq, starts) / np.add.reduceat(counts, starts))
+    return [[round(min(float(p), 1.0), 3), round(min(float(r), 1.0), 3)] for p, r in zip(peak, rms)]
+
+
+def _decoded_wave(path: Path, n: int) -> list | None:
+    """Même chemin que l'extrait de l'éditeur de grille : soundfile d'abord, puis ffmpeg pour ce qu'il ne lit pas."""
+    for blocks in (_sf_file_blocks, _ffmpeg_blocks):
+        try:
+            out = _wave_of(blocks(path), n)
+        except Exception:
+            continue
+        if out:
+            return out
+    return None
+
+
+def _wave_millis(path: Path, n: int) -> array | None:
+    """L'onde d'un fichier, à plat et en millièmes (crête, RMS, crête, RMS…) : 3 Ko au lieu de 100 en listes Python.
+    None si le fichier est illisible."""
+    try:
+        out = _decoded_wave(path, n) or _pcm_wave(path, n)
+        return array("H", (round(v * 1000) for pair in out for v in pair)) if out else None
+    except Exception:  # illisible, ou valeur aberrante (NaN dans un WAV flottant lu sans numpy) : pas d'onde
+        return None
+
+
+_WAVE_CACHE: OrderedDict = OrderedDict()  # (chemin, date de modification, taille, n) -> _wave_millis
+_WAVE_CACHE_MAX = 1000                    # ≈ 3 Ko par fichier
+_WAVE_CACHE_LOCK = threading.Lock()
+
+
+def waveform(path, n: int = 800) -> list | None:
+    """Forme d'onde d'aperçu (style CDJ) de tout fichier audio que l'app sait décoder (WAV, AIFF, FLAC, MP3, OGG ;
+    m4a, aac, opus avec ffmpeg) : n couples (crête, RMS) entre 0 et 1, None si le fichier est illisible. Sans numpy
+    ni soundfile, seuls les WAV et AIFF ont une onde (lue directement). Calculée une fois par fichier, puis gardée en
+    mémoire tant que le fichier ne change pas (date de modification, taille) : un fichier remplacé est recalculé."""
+    path = Path(path)
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (norm_path(path), st.st_mtime_ns, st.st_size, n)
+    with _WAVE_CACHE_LOCK:
+        millis = _WAVE_CACHE.get(key)
+        if millis is not None:
+            _WAVE_CACHE.move_to_end(key)
+    if millis is None:
+        millis = _wave_millis(path, n)
+        if millis is None:
+            return None
+        with _WAVE_CACHE_LOCK:
+            _WAVE_CACHE[key] = millis
+            while len(_WAVE_CACHE) > _WAVE_CACHE_MAX:
+                _WAVE_CACHE.popitem(last=False)
+    return [[millis[i] / 1000, millis[i + 1] / 1000] for i in range(0, len(millis), 2)]
+
+
+def _pcm_wave(path: Path, n: int) -> list | None:
+    """Repli sans numpy ni soundfile, pour un WAV ou un AIFF PCM : lit seulement de petites fenêtres réparties dans
+    le fichier (rapide même sur 100 Mo). None pour tout autre fichier."""
     L = pcm_layout(path)
     if not L:
         return None
@@ -173,7 +363,6 @@ def wav_peaks(path: Path, n: int = 800) -> list | None:
             pk = max(abs(max(vals)), abs(min(vals))) / full
             rms = (sum(v * v for v in vals) / len(vals)) ** 0.5 / full
             out.append([round(min(pk, 1.0), 3), round(min(rms, 1.0), 3)])
-    _PEAKS_CACHE[key] = out
     return out
 
 

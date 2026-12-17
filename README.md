@@ -45,8 +45,9 @@ which ones are nowhere to be found quickly turns into a spreadsheet nightmare. W
   by hand. Keys the model isn't sure about are marked with a *?*.
 - **Handles files that aren't on your playlists.** Search SoundCloud or paste a track link: the track joins your
   library tagged *hors playlists* (off-playlist) and keeps syncing. Add it to a playlist later and the tag goes away.
-- And more: a player with waveform, covers, notes, *to buy* and *nowhere to be found* lists, duplicate detection,
-  alternate versions (extended, radio edit…), 8 accent colours.
+- And more: a player with a waveform for every format (WAV, AIFF, FLAC, MP3, OGG; M4A, AAC and Opus with ffmpeg),
+  covers, notes, *to buy* and *nowhere to be found* lists, duplicate detection, alternate versions (extended, radio
+  edit…), 8 accent colours.
 
 <p align="center"><img src="docs/screenshots/track.png" alt="A track that is a free download behind a Hypeddit gate" width="900"></p>
 
@@ -419,7 +420,7 @@ Wavhunt.pyw       double-click launcher (no console window)
 wavhunt/          the Python side, one module per job; each one only imports the ones above it:
   core.py           app folders, settings, log, library file, SoundCloud token, paths
   matching.py       title clean-up, matching files to tracks
-  audio.py          file format and quality, waveform, WAV → AIFF
+  audio.py          file format and quality, decoding (soundfile, then ffmpeg), waveform, WAV → AIFF
   keydetect.py      key of an audio file (OpenKeyScan's model with numpy + onnxruntime; ffmpeg for m4a/aac/opus)
   beatgrid.py       BPM and beatgrid of an audio file, placed on the kick's attack (numpy)
   keys.py           key notations, per-file analysis cache (key + grid), settings brought back from rekordbox, a track's key
@@ -440,6 +441,7 @@ wavhunt/          the Python side, one module per job; each one only imports the
   cli.py            command line
   models/           the key model (openkeyscan.onnx) and its licence
 tools/keymodel/   export_onnx.py (PyTorch → ONNX) and parity.py (checks Wavhunt's keys against OpenKeyScan's)
+tests/            scripts run on throwaway data (python tests/test_waveform.py), PASS/FAIL count, non-zero exit on failure
 ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)
