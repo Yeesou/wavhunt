@@ -6,7 +6,8 @@ fond qui analyse la bibliothèque est dans analysis. Ici :
     et une empreinte du son : quand Wavhunt (ou rekordbox, Mp3tag…) réécrit seulement les tags, il reste valable.
     Pendant une analyse, il est écrit au plus toutes les SAVE_EVERY secondes (flush à la fin et à la fermeture). Un
     échec garde les décodeurs du moment (« dec ») : il n'est réessayé que s'ils changent ;
-  - la tonalité d'un son = celle corrigée à la main s'il y en a une, sinon celle de l'analyse de son fichier ;
+  - la tonalité d'un fichier (key_of) : pour le fichier principal, celle corrigée à la main s'il y en a une ; sinon
+    (et pour une autre version) celle reprise de rekordbox, sinon celle de l'analyse du fichier ;
   - sa grille = celle calée à la main dans l'éditeur (library.json, grid_manual, valable seulement pour le fichier
     principal où elle a été calée), sinon celle de l'analyse. Les grilles sont dans le temps du son décodé ; grid()
     ajoute le décalage des MP3 « gapless » pour l'export rekordbox.
@@ -450,19 +451,28 @@ def can_analyze(p) -> bool:
 
 # ── tonalité d'un son ───────────────────────────────────────────────────────────────────────────────────────────
 def track_key(t: dict) -> dict | None:
-    """{'camelot', 'src': 'manual'|'auto', 'conf', 'second', 'auto', 'tag'} ; {'error'} ; None = pas encore analysé."""
-    e = cached(t["local_path"]) if t.get("local_path") else None
+    """Tonalité du son : celle de son fichier principal (key_of)."""
+    return key_of(t, t.get("local_path"))
+
+
+def key_of(t: dict, path) -> dict | None:
+    """Tonalité d'un des fichiers du son `t` (None : le principal, même s'il n'y en a pas encore) :
+    {'camelot', 'src': 'manual'|'rekordbox'|'auto', 'conf', 'second', 'auto', 'tag'} ; {'error'} ; None = pas encore
+    analysé. Le fichier principal suit la correction à la main (key_manual) ; une autre version a la sienne : reprise
+    de rekordbox, sinon son analyse."""
+    main = not path or bool(t.get("local_path")) and norm_path(path) == norm_path(t["local_path"])
+    e = cached(path) if path else None
     base = {"auto": e.get("camelot"), "conf": e.get("conf"), "second": e.get("second"), "tag": e.get("tag")} if e else {}
-    if t.get("key_manual") in CAMELOT:
+    if main and t.get("key_manual") in CAMELOT:
         return {"camelot": t["key_manual"], "src": "manual", **base}
-    rbk = (rb_entry(t["local_path"]) or {}).get("key") if t.get("local_path") else None
+    rbk = (rb_entry(path) or {}).get("key") if path else None
     if rbk in CAMELOT:  # reprise de rekordbox (fichier lié après la reprise, sinon c'est key_manual)
         return {"camelot": rbk, "src": "rekordbox", **base}
     if e and e.get("camelot"):
         return {"camelot": e["camelot"], "src": "auto", **base}
     if e and e.get("error"):
         return {"error": e["error"], "tag": e.get("tag")}
-    reason = keydetect.unsupported_reason(t["local_path"]) if t.get("local_path") else None
+    reason = keydetect.unsupported_reason(path) if path else None
     if reason:
         return {"error": reason}
     return None
@@ -470,12 +480,5 @@ def track_key(t: dict) -> dict | None:
 
 def file_key(t: dict, path) -> str | None:
     """Tonalité (Camelot) d'un des fichiers d'un son : le principal suit la correction à la main, les autres versions
-    ont leur propre analyse."""
-    if t.get("local_path") and norm_path(path) == norm_path(t["local_path"]):
-        k = track_key(t) or {}
-        return k.get("camelot")
-    rbk = (rb_entry(path) or {}).get("key")
-    if rbk in CAMELOT:  # corrigée dans rekordbox, puis reprise
-        return rbk
-    e = cached(path)
-    return e.get("camelot") if e else None
+    ont leur propre tonalité (reprise de rekordbox, sinon leur analyse)."""
+    return (key_of(t, path) or {}).get("camelot")

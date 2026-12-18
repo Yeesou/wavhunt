@@ -219,9 +219,9 @@ document.addEventListener("click", async e => {
     S.sort = S.sort.key === d.sort ? {key: d.sort, dir: -S.sort.dir} : {key: d.sort, dir: 1}; persist(); renderRows();
   } else if ("lsort" in d) {
     S.lsort = S.lsort.key === d.lsort ? {key: d.lsort, dir: -S.lsort.dir} : {key: d.lsort, dir: d.lsort === "liked" ? -1 : 1}; persist(); renderLikes();
-  } else if ("play" in d) {
-    const t = BYID.get(+d.play);
-    if (PLAYING?.id === t.id && audio.src) audio.paused ? audio.play() : audio.pause(); else playTrack(t);
+  } else if ("play" in d) {  // data-path : la version à écouter (sinon la principale)
+    const t = BYID.get(+d.play), v = (t.versions || []).find(x => x.path === d.path);
+    if (PLAYING?.id === t.id && PLAYING.path === (v ? v.path : t.local_path) && audio.src) audio.paused ? audio.play() : audio.pause(); else playTrack(t, true, v);
   } else if ("prev" in d) { play(d.prev, d.prev.split(/[\\/]/).pop(), "aperçu", "");
   } else if ("reveal" in d) { api("/api/reveal", {path: d.reveal}).catch(err => toast(err.message, true));
   } else if ("link" in d) { act(() => api("/api/link", {id: +d.id, path: d.link}), "Fichier lié");
@@ -269,7 +269,7 @@ document.addEventListener("click", async e => {
   } else if ("checkOnly" in d) { showToCheck();
   } else if ("open" in d) { go("tracks"); renderDrawer(+d.open);
   } else if ("close" in d) { closeDrawer();
-  } else if (el.matches("tr[data-id]")) { renderDrawer(+el.dataset.id); }
+  } else if (el.matches("tr[data-id]")) { renderDrawer(+el.dataset.id, el.dataset.path || null); }  // ligne d'une version : fiche sur elle
 });
 
 document.addEventListener("submit", e => {
@@ -315,7 +315,7 @@ $("#keyNot").addEventListener("click", e => { const b = e.target.closest("[data-
 $("#onlyCheck").addEventListener("change", e => { S.onlyCheck = e.target.checked; persist(); renderTracksHead(); renderRows(); });
 $("#btnXml").addEventListener("click", () => api("/api/rekordbox", {}).then(r => toast("rekordbox.xml généré : " + r.path)).catch(e => toast(e.message, true)));
 $("#btnCopy").addEventListener("click", async () => {
-  const miss = sortBy(visible(), SORTS, S.sort).filter(t => t.status !== "local");
+  const miss = sortRows(visibleRows(), S.sort).map(r => r.t).filter(t => t.status !== "local");  // sans fichier : une ligne par son
   const txt = miss.map(t => `${t.artist} - ${t.title}\t${STATUS[t.status].label}\t${t.acquire_url || t.url}`).join("\n");
   try { await navigator.clipboard.writeText(txt); toast(`${miss.length} son(s) manquant(s) copiés`); } catch { toast("Copie impossible", true); }
 });

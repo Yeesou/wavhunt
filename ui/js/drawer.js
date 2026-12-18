@@ -3,9 +3,9 @@
 
 /* ── fiche d'un son ─────────────────────────────────────── */
 const findBtn = t => `<button class="btn" data-find="${t.id}">${ic("link")}Trouver un fichier…</button>`;
-function ctaFor(t) {
-  const q = encodeURIComponent(`${t.artist} ${t.title}`);
-  if (t.status === "local") return `<button class="btn btn-primary" data-play="${t.id}">${ic("play")}Écouter</button><button class="btn" data-reveal="${esc(t.local_path)}">${ic("folder")}Afficher le fichier</button>`;
+function ctaFor(t, cur = null) {  // cur : la version sélectionnée (écouter, afficher son fichier)
+  const q = encodeURIComponent(`${t.artist} ${t.title}`), p = cur ? cur.path : t.local_path;
+  if (t.status === "local") return `<button class="btn btn-primary" data-play="${t.id}" data-path="${esc(p)}">${ic("play")}Écouter</button><button class="btn" data-reveal="${esc(p)}">${ic("folder")}Afficher le fichier</button>`;
   if (t.status === "sc_download") return `<a class="btn btn-primary" ${ext(t.url)}>${ic("download")}Download sur SoundCloud</a>${findBtn(t)}`;
   if (t.status === "free_gate") return `<a class="btn btn-primary" ${ext(t.acquire_url)}>${ic("download")}Free DL · ${esc(svcName(t, t.acquire_url))}</a>${findBtn(t)}`;
   if (t.status === "buy") return `<a class="btn btn-primary" ${ext(t.acquire_url)}>${ic("cart")}Acheter · ${esc(svcName(t, t.acquire_url))}${mainStore(t)?.price ? ` · ${esc(mainStore(t).price.text)}` : ""}</a>${findBtn(t)}`;
@@ -23,10 +23,16 @@ function acquireText(t) {
     return `<p><b>Buy it</b> → store payant${p ? ` : <b>${esc(p.text)}</b>${p.what === "album" ? " pour l'album entier" : p.what === "sortie" ? " pour la sortie (WAV)" : ""}${p.from ? ", prix minimum : tu peux payer plus pour soutenir l'artiste" : ""}` : svcName(t, t.acquire_url) === "Beatport" ? " (Beatport ne donne pas ses prix aux applis)" : ""}.</p>${note}${storeLinks(t)}`; }
   return t.acquire_note ? `${note}${storeLinks(t)}` : `<p>Pas de Buy it ni de lien de DL : cherche ailleurs ou écris à l'artiste.</p>`;
 }
-function renderDrawer(id) {
+/* path : fichier de la version à sélectionner (clic sur sa ligne) ; sans : la même version si le son est déjà ouvert,
+   sinon la principale */
+function renderDrawer(id, path) {
   const t = BYID.get(id);
   if (!t) return closeDrawer();
+  if (path !== undefined) OPEN_V = path;
+  else if (OPEN !== id) OPEN_V = null;
   OPEN = id;
+  const cur = (t.versions || []).find(v => v.path === openPath(t)) || null;  // version sélectionnée
+  const alt = cur && !cur.main ? cur : null;
   const d = $("#drawer");
   const q = encodeURIComponent(`${t.artist} ${t.title}`);
   const flags = [t.ignored && "Ignoré", t.removed && "Retiré des playlists", t.sc_unavailable && "Indispo sur SoundCloud"].filter(Boolean);
@@ -42,7 +48,7 @@ function renderDrawer(id) {
         ${flags.length ? `<div class="d-links">${flags.map(f => `<span class="tag">${f}</span>`).join("")}</div>` : ""}
       </div>
     </div>
-    <div class="d-cta">${ctaFor(t)}</div>
+    <div class="d-cta">${ctaFor(t, cur)}</div>
 
     <section class="d-sec"><h3>Récupération</h3>
       ${acquireText(t)}
@@ -51,11 +57,17 @@ function renderDrawer(id) {
     </section>
 
     <section class="d-sec"><h3>Fichier local</h3>
+      ${alt ? `
+        <p class="muted">Version sélectionnée : <b>${esc(alt.name)}</b></p>
+        <div class="path">${esc(alt.path)}</div>
+        <div class="btns" style="align-items:center">${fileBadge(alt.file)}<span class="num">${fmtSize(alt.file?.size)}</span>${alt.duration ? `<span class="num">${fmtDur(alt.duration)}</span>` : ""}</div>
+        <div class="btns"><button class="btn sm" data-alt-main="${esc(alt.path)}" data-id="${t.id}" title="En faire la version principale">Principale</button><button class="btn sm" data-alt-remove="${esc(alt.path)}" data-id="${t.id}" title="Ne plus la rattacher à ce son">Retirer</button></div>
+        <h3 style="margin-top:18px">Fichier principal</h3>` : ""}
       ${t.local_path ? `
         <div class="path">${esc(t.local_path)}</div>
         <div class="btns" style="align-items:center">${fileBadge(t.file)}<span class="num">${fmtSize(t.file?.size)}</span>${t.file?.duration ? `<span class="num">${fmtDur(t.file.duration)}</span>` : ""}</div>
         <div class="btns"><button class="btn sm" data-find="${t.id}">${ic("link", "sm")}Changer…</button><button class="btn sm" data-unlink="${t.id}">${ic("unlink", "sm")}Délier</button></div>
-        ${t.alt_paths?.length ? `<h3 style="margin-top:18px">Autres versions en local</h3>${t.alt_paths.map(p => `
+        ${t.alt_paths?.some(p => p !== alt?.path) ? `<h3 style="margin-top:18px">Autres versions en local</h3>${t.alt_paths.filter(p => p !== alt?.path).map(p => `
           <div class="list-row"><div class="grow">${esc(p.split(/[\\/]/).pop())}</div><div class="end">
             <button class="btn-icon" data-prev="${esc(p)}" aria-label="Écouter">${ic("play", "sm")}</button>
             <button class="btn sm" data-alt-main="${esc(p)}" data-id="${t.id}" title="En faire la version principale">Principale</button>
@@ -91,9 +103,9 @@ function renderDrawer(id) {
   $("#ign").addEventListener("change", e => update(t.id, {ignored: e.target.checked}));
   $("#want")?.addEventListener("change", e => setWanted(t.id, e.target.checked));
   $$("tr.sel").forEach(r => r.classList.remove("sel"));
-  $$(`tr[data-id="${id}"]`).forEach(r => r.classList.add("sel"));
+  $$(`tr[data-id="${id}"]`).forEach(r => { if (r.dataset.path === undefined || r.dataset.path === openPath(t)) r.classList.add("sel"); });
 }
-function closeDrawer() { OPEN = null; $("#drawer").hidden = true; $$("tr.sel").forEach(r => r.classList.remove("sel")); }
+function closeDrawer() { OPEN = OPEN_V = null; $("#drawer").hidden = true; $$("tr.sel").forEach(r => r.classList.remove("sel")); }
 
 /* ── tonalité : affichage, origine, correction à la main ── */
 function keySection(t) {
@@ -164,7 +176,7 @@ function parseMmss(v) {
   const m = String(v).trim().match(/^(?:(\d+):)?(\d+(?:[.,]\d+)?)$/);
   return m ? (+(m[1] || 0)) * 60 + parseFloat(m[2].replace(",", ".")) : NaN;
 }
-const psgSel = t => (SEL && SEL.id === t.id) ? SEL : null;
+const psgSel = t => (SEL && SEL.id === t.id && SEL.path === t.local_path) ? SEL : null;  // passage du fichier principal
 function passageBlock(t) {
   const ps = PSG?.id === t.id ? PSG : null, sel = psgSel(t), r = ps?.result;
   const same = p => sel && Math.abs(sel.start - p.start) < 0.5 && Math.abs(sel.end - p.end) < 0.5;

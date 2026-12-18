@@ -30,25 +30,54 @@ from . import analysis, cleanup, rbimport
 
 
 def annotate_keys(t: dict, cfg: dict) -> dict:
-    """Tonalité du son et de ses autres versions, pour l'interface (calculée à la volée, pas enregistrée)."""
-    k = keys.track_key(t)
-    if k and not cfg.get("detect_keys", True) and k.get("src") != "manual":
-        k = None  # détection désactivée : seulement les tonalités corrigées à la main
-    t["key"] = k
+    """Tonalité, BPM et fichier du son et de chacune de ses versions, pour l'interface (calculés à la volée, pas
+    enregistrés). t["versions"] : les versions du module versions (la principale d'abord, avec leur nom affiché),
+    chacune avec son fichier (format, qualité), sa durée, sa tonalité et sa grille : une ligne de la liste par
+    version. La principale reprend la tonalité et la grille du son (key, grid)."""
     on = cfg.get("detect_keys", True)
+    t["key"] = _key_view(t, t.get("local_path"), on)
     t["alt_keys"] = {p: keys.file_key(t, p) for p in t.get("alt_paths") or []} if on else {}
-    e = keys.entry(t["local_path"]) if on and t.get("local_path") else None
-    # BPM + premier temps, dans le temps du son décodé (celui du lecteur et de l'éditeur de grille) : calée à la
-    # main si c'est le cas, sinon reprise de rekordbox, sinon celle de l'analyse (calée sur le kick)
-    manual = keys.manual_grid(t, t["local_path"]) if t.get("local_path") else None
-    rb = keys.rb_grid(t["local_path"]) if t.get("local_path") and not manual else None
-    raw = keys.grid_raw(t["local_path"]) if e else None
-    t["grid"] = ({**manual, "src": "manual"} if manual
-                 else {**keys.to_decoded(t["local_path"], rb), "markers": len(rb["markers"])} if rb
-                 else {**raw, "src": "auto"} if raw else None)
-    t["grid_auto"] = raw
-    t["grid_error"] = e.get("grid_error") if e else None
+    main = _grid_view(t, t["local_path"], on) if t.get("local_path") else (None, None, None)
+    t["grid"], t["grid_auto"], t["grid_error"] = main
+    t["versions"] = versions.of(t)
+    for v in t["versions"]:
+        if v["main"]:
+            v.update(key=t["key"], grid=t["grid"], grid_error=t["grid_error"])
+        else:
+            g, _, err = _grid_view(t, v["path"], on)
+            v.update(key=_key_view(t, v["path"], on), grid=g, grid_error=err)
+        v.update(_version_file(t, v, cfg))
     return t
+
+
+def _key_view(t: dict, path, on: bool) -> dict | None:
+    """Tonalité d'un fichier du son pour l'interface : détection désactivée, seulement celle corrigée à la main."""
+    k = keys.key_of(t, path)
+    return k if k and (on or k.get("src") == "manual") else None
+
+
+def _grid_view(t: dict, path, on: bool) -> tuple:
+    """(grille, grille de l'analyse, erreur) d'un fichier du son. BPM + premier temps, dans le temps du son décodé
+    (celui du lecteur et de l'éditeur de grille) : calée à la main si c'est le cas (fichier principal seulement), sinon
+    reprise de rekordbox, sinon celle de l'analyse (calée sur le kick)."""
+    e = keys.entry(path) if on else None
+    manual = keys.manual_grid(t, path)
+    rb = keys.rb_grid(path) if not manual else None
+    raw = keys.grid_raw(path) if e else None
+    g = ({**manual, "src": "manual"} if manual
+         else {**keys.to_decoded(path, rb), "markers": len(rb["markers"])} if rb
+         else {**raw, "src": "auto"} if raw else None)
+    return g, raw, e.get("grid_error") if e else None
+
+
+def _version_file(t: dict, v: dict, cfg: dict) -> dict:
+    """Fichier d'une version (format, qualité) et sa durée : ceux enregistrés pour le fichier principal (comme la liste
+    les montrait), sinon mesurés (cleanup.media, gardé en mémoire tant que le fichier ne change pas)."""
+    f = t.get("file") if v["main"] else None
+    if not (f and f.get("ext")):
+        m = cleanup.media(v["path"], cfg)
+        return {"file": m["file"], "duration": m["duration"]}
+    return {"file": f, "duration": f.get("duration") or cleanup.media(v["path"], cfg)["duration"]}
 
 
 def api_library() -> dict:

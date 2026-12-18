@@ -123,6 +123,21 @@ files), section *Dans tes Téléchargements*: pick the right track in the *Corre
 anything you don't want to link: click the **×** to ignore it. Ignored files go to a folded *Fichiers ignorés* section
 at the bottom of the page (nothing is deleted), where *Ne plus ignorer* brings them back.
 
+**Versions in the list.** Each version of a track (its main file and its *other versions*) has its own row in
+*Sons*, under the name it gets everywhere (see *How a track's versions are named* below): `HOMICIDE` and
+`HOMICIDE (Extended Mix)` are two rows. A track with a single version keeps a single row, as before.
+- A row shows its version's duration (measured in the file, or SoundCloud's when the file doesn't give it), key, BPM
+  and file (format, quality). The cover, artist, playlists, status, genre and date are the track's, on every row.
+- The search looks at each row's name and mix, and at the track's artist and other details (SoundCloud title, genre,
+  label, tags, notes): `homicide` shows every version of HOMICIDE, `extended` the Extended Mixes, main files included.
+- Sorting applies to rows. When rows tie, a track's versions stay together, the main one first.
+- The counts (sidebar, status chips, total under the list) count tracks, not rows: HOMICIDE and its Extended Mix
+  count as one.
+- A row's play button plays its version, and the player shows its name. Clicking a row opens the track's sheet with
+  that version selected: its file comes first in *Fichier local*, with *Principale* and *Retirer*.
+- The key correction in the sheet and the grid editor still work on the main file: an other version's BPM is shown
+  in the list but doesn't open the grid editor yet.
+
 **Replaced files and other versions.** When a better file replaces a track's file (import, link), the old one stays
 in your sounds folder, in *Fichiers non liés*: Wavhunt remembers it was replaced, and the sync never links it again
 on its own (neither as an *other version* of the track, nor to a second SoundCloud entry of the same song).
@@ -252,8 +267,8 @@ DJ software and CDJs read title, artist and artwork **from the file itself**. Ma
 4. **Tracks already in your collection:** select them → right-click → *Reload Tag*.
 
 **How a track's versions are named.** A track can have several versions: its main file and its *other versions*
-(Extended Mix, DJ Cut, Radio Edit, without predrop…). In `rekordbox.xml` and in the title tag Wavhunt writes into the
-files:
+(Extended Mix, DJ Cut, Radio Edit, without predrop…). In the list, the player, `rekordbox.xml` and the title tag
+Wavhunt writes into the files:
 - the main version keeps the track's title as is: `HOMICIDE`;
 - another version is named after its mix: `HOMICIDE (Extended Mix)`. The mix is guessed from the file name: its last
   group in parentheses or brackets, skipping a copy number (`(2)`), a group already in the track's title, whatever
@@ -481,7 +496,8 @@ wavhunt/          the Python side, one module per job; each one only imports the
   models/           the key model (openkeyscan.onnx) and its licence
 tools/keymodel/   export_onnx.py (PyTorch → ONNX) and parity.py (checks Wavhunt's keys against OpenKeyScan's)
 tests/            scripts run on throwaway data (python tests/test_waveform.py, test_versions.py,
-                  test_export_versions.py, test_remixes.py), PASS/FAIL count, non-zero exit on failure
+                  test_export_versions.py, test_remixes.py, test_library_versions.py; node tests/test_list_rows.js
+                  for the list's rows), PASS/FAIL count, non-zero exit on failure
 ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)

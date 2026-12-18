@@ -2,8 +2,9 @@
 
 Module pur : ni réseau ni écriture, il ne lit que des noms (titre et artiste du son, noms de ses fichiers).
 library.json reste la source de vérité sur les fichiers : local_path (version principale), puis alt_paths (autres
-versions), dans cet ordre. rekordbox.xml et le tag titre écrit dans les fichiers (et leurs copies AIFF) prennent leur
-nom ici, pour qu'une version porte le même nom partout.
+versions), dans cet ordre. La liste des sons (une ligne par version : api.annotate_keys les renvoie avec leur fichier,
+leur durée, leur tonalité et leur BPM), le lecteur, rekordbox.xml et le tag titre écrit dans les fichiers (et leurs
+copies AIFF) prennent leur nom ici, pour qu'une version porte le même nom partout.
 
 Nom affiché :
   - la version principale porte le titre du son tel quel (un son à une seule version garde donc son nom) ;

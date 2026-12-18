@@ -3,7 +3,7 @@
 
 /* ── lecteur (deck) + forme d'onde ──────────────────────── */
 let PLAYING = null, PEAKS = null, raf = 0;
-let SEL = null;           // passage sélectionné {id, start, end} (secondes) : analyse de tonalité d'un passage
+let SEL = null;           // passage sélectionné {id, path, start, end} (secondes) : analyse de tonalité d'un passage
 let PENDING_SEEK = null, STOP_AT = null;
 const audio = $("#audio");
 function play(path, title, sub, cover, id = null, autoplay = true, coverFallback = "") {
@@ -29,8 +29,9 @@ function play(path, title, sub, cover, id = null, autoplay = true, coverFallback
   syncRowPlay();
   drawWave();
 }
-function playTrack(t, autoplay = true) {
-  play(t.local_path, t.title, t.artist, thumb(t), t.id, autoplay, t.cover_path ? remoteCover(t) : "");
+/* un son, ou une de ses versions `v` (t.versions) : le lecteur affiche le nom de la version */
+function playTrack(t, autoplay = true, v = null) {
+  play(v ? v.path : t.local_path, v ? v.name : t.title, t.artist, thumb(t), t.id, autoplay, t.cover_path ? remoteCover(t) : "");
 }
 function setSelection(sel, from = "code") {
   SEL = sel;
@@ -40,8 +41,8 @@ function setSelection(sel, from = "code") {
 function seekTo(sec) { if (audio.readyState >= 1) { audio.currentTime = sec; drawWave(); } else PENDING_SEEK = sec; }
 /* charge le son dans le lecteur (sans le lancer) et affiche le passage ; play = true : l'écoute jusqu'à la fin du passage */
 function showPassage(t, sel, playIt = false) {
-  if (PLAYING?.id !== t.id) playTrack(t, false);
-  setSelection({id: t.id, start: sel.start, end: sel.end});
+  if (PLAYING?.id !== t.id || PLAYING.path !== t.local_path) playTrack(t, false);  // le fichier principal, pas une autre version
+  setSelection({id: t.id, path: t.local_path, start: sel.start, end: sel.end});
   seekTo(sel.start);
   STOP_AT = playIt ? sel.end : null;
   if (playIt) audio.play().catch(() => {});
@@ -72,7 +73,7 @@ function drawWave() {
     ctx.fillStyle = "#2a2a33"; ctx.fillRect(0, mid - 1, w, 2);
     ctx.fillStyle = `rgb(${P})`; ctx.fillRect(0, mid - 1, px, 2);
   }
-  if (SEL && PLAYING && SEL.id === PLAYING.id && audio.duration) {  // passage sélectionné
+  if (SEL && PLAYING && SEL.id === PLAYING.id && SEL.path === PLAYING.path && audio.duration) {  // passage sélectionné
     const x0 = w * SEL.start / audio.duration, x1 = w * SEL.end / audio.duration;
     ctx.fillStyle = `rgba(${P},.16)`; ctx.fillRect(x0, 0, x1 - x0, h);
     ctx.fillStyle = `rgba(${P},.9)`; ctx.fillRect(x0, 0, 1.5, h); ctx.fillRect(Math.max(x0, x1 - 1.5), 0, 1.5, h);
@@ -102,7 +103,7 @@ $("#wave").addEventListener("pointermove", e => {
   if (Math.abs(e.clientX - waveDrag.x0) > 5) waveDrag.moved = true;
   if (waveDrag.moved && PLAYING?.id) {
     const a = waveTime(waveDrag.x0, waveDrag.r), b = waveTime(e.clientX, waveDrag.r);
-    SEL = {id: PLAYING.id, start: Math.min(a, b), end: Math.max(a, b)};
+    SEL = {id: PLAYING.id, path: PLAYING.path, start: Math.min(a, b), end: Math.max(a, b)};
     drawWave();
   }
 });
