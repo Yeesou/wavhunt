@@ -126,7 +126,7 @@ at the bottom of the page (nothing is deleted), where *Ne plus ignorer* brings t
 **Replaced files and other versions.** When a better file replaces a track's file (import, link), the old one stays
 in your sounds folder, in *Fichiers non liés*: Wavhunt remembers it was replaced, and the sync never links it again
 on its own (neither as an *other version* of the track, nor to a second SoundCloud entry of the same song).
-Otherwise it would reach rekordbox as a duplicate named after the file (`KUKO - Adrenalin` next to `Adrenalin`).
+Otherwise it would reach rekordbox as a duplicate (`Adrenalin` next to `Adrenalin`).
 The sync also never attaches as an *other version* a file that lasts as long as the track's main file (±2 s): that's
 the same mix in another file, not an Extended or a Radio Edit. Linking such a file by hand still works, and
 *Fichiers non liés* points it out (« même durée que le fichier de … : sans doute le même mix »).
@@ -227,6 +227,20 @@ DJ software and CDJs read title, artist and artwork **from the file itself**. Ma
    folder (original files) or the AIFF folder (artwork for WAVs). Titles, artists and artwork come straight from the
    files.
 4. **Tracks already in your collection:** select them → right-click → *Reload Tag*.
+
+**How a track's versions are named.** A track can have several versions: its main file and its *other versions*
+(Extended Mix, DJ Cut, Radio Edit, without predrop…). In `rekordbox.xml` and in the title tag Wavhunt writes into the
+files:
+- the main version keeps the track's title as is: `HOMICIDE`;
+- another version is named after its mix: `HOMICIDE (Extended Mix)`. The mix is guessed from the file name: its last
+  group in parentheses or brackets, skipping a copy number (`(2)`), a group already in the track's title, whatever
+  the case or accents (`(Von Bikräv Remix)` for a track that is that remix) and download or release mentions
+  (`[FREE DL]`, `[BUY = FREE DOWNLOAD]`, `[OUT NOW]`);
+- another version whose mix can't be guessed keeps its file name without the artist
+  (`DJ GOT US FALLING IN LOVE AGAIN (2)`).
+
+A track with a single version keeps exactly its name. As with every tag, a title already in a file is kept: the
+version's name only goes into files (and AIFF-folder copies) that don't have a title yet.
 
 ### Keys
 
@@ -420,6 +434,7 @@ Wavhunt.pyw       double-click launcher (no console window)
 wavhunt/          the Python side, one module per job; each one only imports the ones above it:
   core.py           app folders, settings, log, library file, SoundCloud token, paths
   matching.py       title clean-up, matching files to tracks
+  versions.py       a track's versions: order, mix name guessed from the file name, name shown in rekordbox and tags
   audio.py          file format and quality, decoding (soundfile, then ffmpeg), waveform, WAV → AIFF
   keydetect.py      key of an audio file (OpenKeyScan's model with numpy + onnxruntime; ffmpeg for m4a/aac/opus)
   beatgrid.py       BPM and beatgrid of an audio file, placed on the kick's attack (numpy)
@@ -441,7 +456,8 @@ wavhunt/          the Python side, one module per job; each one only imports the
   cli.py            command line
   models/           the key model (openkeyscan.onnx) and its licence
 tools/keymodel/   export_onnx.py (PyTorch → ONNX) and parity.py (checks Wavhunt's keys against OpenKeyScan's)
-tests/            scripts run on throwaway data (python tests/test_waveform.py), PASS/FAIL count, non-zero exit on failure
+tests/            scripts run on throwaway data (python tests/test_waveform.py, test_versions.py,
+                  test_export_versions.py), PASS/FAIL count, non-zero exit on failure
 ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)

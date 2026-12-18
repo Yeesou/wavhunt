@@ -23,8 +23,8 @@ from .audio import UNKNOWN_FRAMES, duration_of, ffmpeg_exe, probe_audio, sf_stre
 from .soundcloud import SoundCloud, clean_sc_url
 from .links import classify, inspect_link
 from .library import derive
-from . import keys
-from .tags import bpm_text, set_key_tag, tag_file, tag_track_files, track_files, cover_of, write_key_bpm
+from . import keys, versions
+from .tags import bpm_text, set_key_tag, tag_file, tag_track_files, cover_of, write_key_bpm
 from .rekordbox import aiff_folder, export_now, export_soon, mirror_library, mirror_taken, mirror_track
 from . import analysis, cleanup, rbimport
 
@@ -286,7 +286,7 @@ def _set_key(lib, cfg, t, camelot) -> None:
     if name and p and p.is_file() and cfg.get("write_tags") and within(p, [cfg["tracks_dir"]]):
         try:
             cover, mime = cover_of(t)
-            title = next((ti for sp, ti in track_files(t) if norm_path(sp) == norm_path(p)), t.get("title"))
+            title = versions.name_of(t, p) or t.get("title")
             tag_file(p, t, title, cover, mime, name)  # pas encore de tag : on l'ajoute avec la tonalité
             if set_key_tag(p, name) == "ok":
                 log(f"Tonalité {name} écrite dans {p.name}")
@@ -580,7 +580,7 @@ def dup_versions(lib: dict, cfg: dict | None = None) -> dict:
             dups.append({"id": t["id"], "title": label(t), "path": gone,
                          "action": "swap" if gone == main else "detach", "gone": gone, "name": Path(gone).name,
                          "keep": keep, "main": Path(keep).name,
-                         "rekordbox_name": t.get("title") if gone == main else Path(gone).stem,
+                         "rekordbox_name": versions.name_of(t, gone),
                          "duration": round(_duration(gone, cache) or 0, 1)})
         groups.append({"id": _group_id(t["id"], keep, gone_list), "track_id": t["id"], "title": label(t),
                        "swap": keep != main, "grid": _grid_preview(t, main, keep, cache=cache) if keep != main else None,

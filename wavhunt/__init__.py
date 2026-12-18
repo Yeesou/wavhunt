@@ -3,6 +3,7 @@
 Modules, du socle vers l'interface (chacun n'importe que ceux d'avant) :
   core        nom et dossiers de l'app, réglages, journal, bibliothèque, token, chemins
   matching    nettoyer les titres, associer des fichiers aux sons
+  versions    versions d'un son : ordre, nom du mix deviné, nom affiché (rekordbox.xml, tags)
   audio       format et qualité des fichiers, forme d'onde, WAV -> AIFF
   keydetect   tonalité d'un fichier (modèle d'OpenKeyScan, numpy + onnxruntime)
   beatgrid    BPM et grille d'un fichier, calés sur l'attaque du kick (numpy)

@@ -22,6 +22,12 @@ def clean_title(t: str) -> str:
     return re.sub(r"\s{2,}", " ", t).strip(" -–—|*")
 
 
+def is_free_mention(group: str) -> bool:
+    """Le texte d'un groupe entre parenthèses ou crochets est-il une mention de téléchargement (« FREE DL »,
+    « BUY = FREE DOWNLOAD », « OUT NOW »…) ? Même règle que clean_title."""
+    return bool(_FREE_BRACKET.fullmatch(f"({group})"))
+
+
 def split_artist_title(name: str, raw: dict) -> tuple[str, str]:
     clean = clean_title(name) or name
     m = re.match(r"^(.+?)\s+[-–—|]\s+(.+)$", clean)

@@ -25,8 +25,8 @@ from xml.sax.saxutils import quoteattr
 from .core import (FILE_LOCK, LOCK, load_config, load_lib, log, norm_path, now_iso, save_lib, within,
                    write_bytes_atomic, xml_path)
 from .audio import can_aiff, probe_audio, wav_to_aiff
-from .tags import TAGGABLE, bpm_for_tag, cover_of, key_for_tag, tag_file, track_files
-from . import keys
+from .tags import TAGGABLE, bpm_for_tag, cover_of, key_for_tag, tag_file
+from . import keys, versions
 
 
 def aiff_folder(cfg: dict) -> Path:
@@ -110,7 +110,8 @@ def mirror_track(t: dict, cfg: dict, taken: set | None = None) -> dict:
     old, new = t.get("mirror") or {}, {}
     cover: list = []
     with FILE_LOCK:
-        for src_s, title in track_files(t):
+        for v in versions.of(t):
+            src_s, title = v["path"], v["name"]
             src = Path(src_s)
             if not src.is_file():
                 if src_s in old:  # introuvable mais encore lié (disque débranché…) : sa copie reste la sienne
@@ -178,13 +179,13 @@ def mirror_library(cfg: dict) -> dict:
     with LOCK:
         snap = load_lib()
     total = mirror_all(snap, cfg)
-    done = {t["id"]: (track_files(t), t.get("mirror") or {}) for t in snap["tracks"] if t.get("local_path")}
+    done = {t["id"]: (versions.of(t), t.get("mirror") or {}) for t in snap["tracks"] if t.get("local_path")}
     with LOCK:
         lib = load_lib()
         changed = False
         for t in lib["tracks"]:
             r = done.get(t["id"])
-            if r and t.get("local_path") and track_files(t) == r[0] and (t.get("mirror") or {}) != r[1]:
+            if r and t.get("local_path") and versions.of(t) == r[0] and (t.get("mirror") or {}) != r[1]:
                 t["mirror"] = r[1]
                 changed = True
         if changed:
@@ -292,8 +293,9 @@ def export_rekordbox(lib: dict, cfg: dict) -> Path:
     q = lambda v: quoteattr(_CTRL.sub("", str(v if v is not None else "")))
     rows, ids = [], {}  # ids : son -> [TrackID de la version principale, puis des autres versions]
     for t in entries:
-        files = [(Path(t["local_path"]), t.get("file") or {}, t.get("title"))]
-        files += [(Path(p), _probe(Path(p), cfg), Path(p).stem) for p in t.get("alt_paths") or [] if Path(p).exists()]
+        # nom de chaque version : celui du module versions (principale nue, autres « Titre (Nom du mix) »)
+        files = [(Path(v["path"]), (t.get("file") or {}) if v["main"] else _probe(Path(v["path"]), cfg), v["name"])
+                 for v in versions.of(t) if v["main"] or Path(v["path"]).exists()]
         # tonalité et grille du fichier d'origine (les copies du dossier AIFF ont le même son)
         # + repères (cues) repris de rekordbox : renvoyés tels quels, pour qu'un Import To Collection ne les efface pas
         files = [(pa, f, nm, key_for_tag(t, pa, cfg), _grid(t, pa, cfg), (keys.rb_entry(pa) or {}).get("cues"))

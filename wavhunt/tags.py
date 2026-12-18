@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import functools
 import struct
@@ -10,7 +9,7 @@ from pathlib import Path
 
 from .core import FILE_LOCK, log, norm_path, within
 from .audio import wav_info
-from . import keys
+from . import keys, versions
 
 
 def _one_at_a_time(f):
@@ -357,16 +356,6 @@ def cover_of(t: dict) -> tuple:
     return None, "image/jpeg"
 
 
-def track_files(t: dict) -> list:
-    """[(chemin, titre)] : le fichier principal puis les autres versions (titre = nom du fichier sans l'artiste)."""
-    artist = t.get("artist") or ""
-    files = [(t["local_path"], t.get("title"))] if t.get("local_path") else []
-    for a in t.get("alt_paths") or []:
-        stem = Path(a).stem
-        files.append((a, re.sub(rf"^{re.escape(artist)}\s*-\s*", "", stem, flags=re.I) if artist else stem))
-    return files
-
-
 TAGGABLE = (".wav", ".aif", ".aiff", ".mp3", ".m4a", ".mp4")  # formats que tag_file sait compléter
 
 
@@ -514,8 +503,7 @@ def write_key_bpm(p: Path, t: dict, key: str | None = None, bpm: str | None = No
     d'abord les siens (titre, artiste, cover : tag_file), sinon set_key_tag / set_bpm_tag n'auraient rien à
     remplacer. Lève une exception si le fichier est verrouillé."""
     cover, mime = cover_of(t)
-    title = next((ti for sp, ti in track_files(t) if norm_path(sp) == norm_path(p)), t.get("title"))
-    tag_file(p, t, title, cover, mime, key, bpm)
+    tag_file(p, t, versions.name_of(t, p) or t.get("title"), cover, mime, key, bpm)
     if key:
         set_key_tag(p, key)
     if bpm:
@@ -524,11 +512,12 @@ def write_key_bpm(p: Path, t: dict, key: str | None = None, bpm: str | None = No
 
 def tag_track_files(t: dict, cfg: dict, analyze: bool = False) -> dict:
     """Complète les tags du fichier principal et des autres versions d'un son (seulement dans le dossier de sons).
-    analyze=True : analyse la tonalité des fichiers qui ne l'ont pas encore été (nouveaux fichiers)."""
+    Le titre écrit est le nom affiché de chaque version (module versions). analyze=True : analyse la tonalité des
+    fichiers qui ne l'ont pas encore été (nouveaux fichiers)."""
     out = {"ok": 0, "already": 0, "unsupported": 0, "odd": 0, "errors": 0}
     cover, mime = cover_of(t)
-    for s_path, title in track_files(t):
-        p = Path(s_path)
+    for v in versions.of(t):
+        p, title = Path(v["path"]), v["name"]
         if not p.is_file() or not within(p, [cfg["tracks_dir"]]):
             continue
         try:
