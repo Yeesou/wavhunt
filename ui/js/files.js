@@ -39,7 +39,7 @@ const ignBtn = f => `<button class="btn-icon ign-x" data-ign-file="${esc(tpKey(f
 const unmatchedDownloads = () => INBOX ? INBOX.files.filter(f => !f.suggestions.length && !isIgn(f)) : [];
 const visibleOrphans = () => LIB.orphans.map((f, i) => [f, i]).filter(([f]) => !isIgn(f));
 function updateOrphBadge() {
-  const folder = visibleOrphans().length, n = folder + unmatchedDownloads().length;
+  const folder = visibleOrphans().length + (LIB.remixes || []).length, n = folder + unmatchedDownloads().length;
   $("#nOrph").textContent = n || "";
   $("#nOrph").classList.toggle("hot", folder > 0);  // les Téléchargements (samples…) ne « clignotent » pas
 }
@@ -60,19 +60,62 @@ document.addEventListener("toggle", e => { if (e.target.classList?.contains("ign
 async function renderOrphans(loadDownloads = false) {
   const box = $("#orphList");
   if (!INBOX && loadDownloads) {  // les Téléchargements sont analysés à l'ouverture de la vue
-    box.innerHTML = orphanFolderHtml() + `<div class="orph-h">Dans tes Téléchargements</div>` + empty("inbox", "Analyse de tes Téléchargements…");
-    try { INBOX = await api("/api/inbox"); } catch (e) { box.innerHTML = orphanFolderHtml() + empty("info", esc(e.message)); return; }
+    box.innerHTML = orphanTopHtml() + `<div class="orph-h">Dans tes Téléchargements</div>` + empty("inbox", "Analyse de tes Téléchargements…");
+    try { INBOX = await api("/api/inbox"); } catch (e) { box.innerHTML = orphanTopHtml() + empty("info", esc(e.message)); return; }
     if (S.tab === "inbox") renderInbox();
   }
   const dl = unmatchedDownloads();
   updateOrphBadge();
-  box.innerHTML = orphanFolderHtml()
+  box.innerHTML = orphanTopHtml()
     + `<div class="orph-h">Dans tes Téléchargements<b>${dl.length}</b><small>${INBOX ? esc(INBOX.dirs.join(" · ")) : ""}</small></div>`
     + (!INBOX ? empty("inbox", "Analyse de tes Téléchargements…")
        : dl.length ? `<p class="muted orph-d">Ils ne ressemblent à aucun son de ta liste. Choisis le bon son dans <i>Correspond à</i>, ou <b>SoundCloud…</b> pour le chercher (ou coller son lien) : il est ajouté à ta liste et le fichier importé. La croix ${ic("x", "sm")} les ignore.</p>` + fileTable(dl, true)
        : empty("check", "Rien d'autre dans tes Téléchargements."))
     + ignoredHtml();
 }
+/* en tête de la vue : les remixes rangés comme versions, puis le dossier de sons */
+const orphanTopHtml = () => remixesHtml() + orphanFolderHtml();
+/* remixes rangés comme versions (LIB.remixes : la sélection du serveur, la même que l'action) : en tête de la vue,
+   seulement s'il y en a. Groupés par son ; « Les sortir des versions… » les renvoie dans la liste ci-dessous. */
+function remixesHtml() {
+  const list = LIB.remixes || [];
+  if (!list.length) return "";
+  const groups = new Map();
+  for (const r of list) groups.set(r.id, [...(groups.get(r.id) || []), r]);
+  const label = r => r.artist ? `${r.artist} - ${r.title}` : r.title, fname = r => r.path.split(/[\\/]/).pop();
+  return `<div class="orph-h">Remixes rangés comme versions<b>${list.length}</b></div>
+    <p class="muted orph-d">Ces fichiers sont rangés comme autres versions d'un son, mais leur nom porte un crédit de remix que le son n'a pas : ce sont d'autres sons. Sortis des versions, ils reviennent ci-dessous, prêts à être liés à leur propre son SoundCloud. Aucun fichier n'est touché.</p>`
+    + [...groups.values()].map(rs => `<section class="dup-card"><div class="dup-h">${BYID.get(rs[0].id) ? `<a href="#" data-open="${rs[0].id}">${esc(label(rs[0]))}</a>` : esc(label(rs[0]))}</div>
+      ${rs.map(r => `<div class="dup-file"><span class="dup-role gone" title="Crédit de remix absent du son">${esc(r.credit)}</span>
+        <span class="grow dup-name">${esc(fname(r))}</span>
+        <button class="btn-icon" data-prev="${esc(r.path)}" aria-label="Écouter ${esc(fname(r))}" title="Écouter">${ic("play")}</button>
+        <button class="btn-icon" data-reveal="${esc(r.path)}" aria-label="Afficher dans l'explorateur" title="Afficher dans l'explorateur">${ic("folder")}</button></div>`).join("")}</section>`).join("")
+    + `<div class="dup-foot"><span class="muted">${list.length} fichier${list.length > 1 ? "s" : ""} de ${groups.size} son${groups.size > 1 ? "s" : ""}</span><span class="grow"></span>
+      <button class="btn btn-primary sm" id="remixUnfile">Les sortir des versions…</button></div>`;
+}
+/* Sort les remixes listés des versions, après confirmation. Le serveur recalcule la liste au moment d'agir et ne touche
+   qu'aux fichiers confirmés encore concernés ; un fichier disparu entre-temps est signalé, sans bloquer les autres. */
+let REMIX_BUSY = false;
+async function unfileRemixes(btn) {
+  const list = LIB.remixes || [];
+  if (!list.length || REMIX_BUSY) return;
+  const lines = list.map(r => `• ${r.path.split(/[\\/]/).pop()}  (rangé sous « ${r.title} »)`);
+  const shown = lines.slice(0, 14).join("\n") + (lines.length > 14 ? `\n… et ${lines.length - 14} autre(s)` : "");
+  const n = (one, many) => list.length > 1 ? many : one;  // singulier ou pluriel
+  if (!confirm(`Sortir ${list.length} ${n("remix", "remixes")} des versions :\n\n${shown}\n\nAucun fichier n'est touché : ${n("il passe", "ils passent")} dans Fichiers non liés, et la synchro ne ${n("le", "les")} range plus comme version. ${n("Il sort", "Ils sortent")} de rekordbox.xml jusqu'à ce que tu ${n("le lies à son", "les lies à leur")} propre son.\n\nContinuer ?`)) return;
+  REMIX_BUSY = true;
+  btn.disabled = true; btn.textContent = "En cours…";
+  await act(async () => {
+    const r = await api("/api/unfile-remixes", {preview: false, files: list.map(x => ({id: x.id, path: x.path}))});
+    const warn = r.missing.length || r.changed || r.not_shown;
+    toast(`${r.unfiled} remix${r.unfiled > 1 ? "es" : ""} sorti${r.unfiled > 1 ? "s" : ""} des versions : dans Fichiers non liés`
+      + (r.missing.length ? ` · introuvable${r.missing.length > 1 ? "s" : ""}, pas touché${r.missing.length > 1 ? "s" : ""} : ${r.missing.join(", ")}` : "")
+      + (r.changed ? ` · ${r.changed} pas touché(s) : changé(s) depuis l'affichage` : "")
+      + (r.not_shown ? ` · ${r.not_shown} nouveau(x), pas touché(s) : vérifie la liste` : ""), !!warn);
+  });
+  REMIX_BUSY = false;
+}
+
 /* doublon d'un fichier gardé (f.duplicate, calculé par le serveur) : même mix qu'un fichier lié à un son, de qualité égale
    ou meilleure ; on peut le supprimer */
 const orphDups = () => visibleOrphans().filter(([f]) => f.duplicate);
@@ -92,6 +135,7 @@ function orphanFolderHtml() {
     let sug = '<span class="faint">aucun son de ta liste : trouve-le sur SoundCloud →</span>';
     if (r) sug = `ancien fichier de <a href="#" data-open="${r.id}">${esc(r.title)}</a>, remplacé${f.replaced.main ? ` par ${esc(f.replaced.main)}` : ""} : un doublon ${dup ? dupDelBtn(f, i) : `· <a href="#" data-tab="dups">Doublons</a>`}`;
     else if (dup) sug = `doublon : même mix que le fichier de <a href="#" data-open="${dup.id}">${esc(BYID.get(dup.id)?.title || dup.title)}</a> (en ${keepOf}), qui est gardé ${dupDelBtn(f, i)}`;
+    else if (t && t.status === "local" && f.remix) sug = `remix (${esc(f.remix)}) : un autre son que <a href="#" data-open="${t.id}">${esc(t.title)}</a>, trouve-le sur SoundCloud →`;
     else if (t) sug = t.status === "local"
       ? `${sameMix ? `même durée que le fichier de <a href="#" data-open="${t.id}">${esc(t.title)}</a> : sans doute le même mix (un doublon)`
                    : `autre version de <a href="#" data-open="${t.id}">${esc(t.title)}</a> ?`} <button class="btn sm" data-alt-link="${esc(f.path)}" data-id="${t.id}">Lier comme version</button>`

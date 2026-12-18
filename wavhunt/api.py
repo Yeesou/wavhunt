@@ -55,6 +55,9 @@ def api_library() -> dict:
     cfg = load_config()
     with LOCK:
         lib = load_lib()
+    # remixes rangés comme versions : la liste de l'action (api_unfile_remixes), avant que la boucle ci-dessous ne
+    # délie pour l'affichage les sons dont le fichier principal a disparu
+    remixes = _remixes_to_unfile(lib, cfg)
     linked = set()
     for t in lib["tracks"]:
         lp = t.get("local_path")
@@ -91,8 +94,11 @@ def api_library() -> dict:
             lp = best[1].get("local_path")  # même durée que le fichier du son (à 2 s près) : sans doute le même mix
             dl = cleanup.media(lp, cfg)["duration"] if lp and f["duration"] else None
             f["same_mix"] = bool(dl and abs(dl - f["duration"]) < 2.0)
+            if lp:  # un remix de ce son est un autre son, jamais une version : pas de « Lier comme version »
+                f["remix"] = versions.remix_credit(best[1], f["path"])
         f.pop("_n", None); f.pop("_nb", None)
     lib["orphans"] = orphans
+    lib["remixes"] = remixes
     lib["ignored_files"] = [k for k in lib.get("ignored_files") or [] if Path(k.split("|")[0]).exists()]
     lib["token_configured"] = bool(load_token())
     lib["token_expires"] = token_expiry(load_token())
@@ -736,6 +742,72 @@ def api_dup_distinct(body: dict) -> dict:
         save_lib(lib)
     log(f"Doublons : {what} (retenu)")
     return {"ok": True}
+
+
+def _remixes_to_unfile(lib: dict, cfg: dict) -> list[dict]:
+    """Remixes rangés comme versions (versions.misfiled_remixes) que l'on peut sortir des versions : ceux dont le
+    fichier est sur le disque, directement dans le dossier de sons, là où Fichiers non liés les montrera ensuite. Un
+    remix rangé dans un sous-dossier ou ailleurs reste tel quel (une fois sorti, il ne serait plus visible nulle part)."""
+    root = norm_path(cfg["tracks_dir"])
+    return [r for r in versions.misfiled_remixes(lib["tracks"])
+            if Path(r["path"]).is_file() and norm_path(Path(r["path"]).parent) == root]
+
+
+def api_unfile_remixes(body: dict) -> dict:
+    """Remixes rangés comme versions (versions.misfiled_remixes : crédit de remix absent du son).
+    {preview: true} (défaut) : {remixes: [{id, title, artist, path, credit}]}. Ne touche à rien.
+    {preview: false, files: [{id, path}] de l'aperçu confirmé} : liste recalculée sous le verrou (un aperçu peut avoir
+    vieilli) ; seuls les fichiers confirmés ET encore dans la liste sortent des versions : ils quittent alt_paths et
+    entrent dans alt_rejected (la synchro ne les rattache plus à ce son), et leur correspondance AIFF (mirror), devenue
+    morte, est retirée (la copie reste sur le disque). Aucun fichier n'est touché : ils repassent dans « Fichiers non
+    liés » et sortent de rekordbox.xml jusqu'à ce que tu les lies ; leurs analyses restent dans keys.json (par
+    fichier). Pas touchés : un fichier confirmé disparu du disque (`missing`, ses noms), un fichier confirmé qui n'est
+    plus dans la liste (`changed` : lié ailleurs, déjà sorti), un remix rangé depuis l'aperçu (`not_shown`).
+    Refusé pendant une synchro. Une ligne par fichier sorti dans le Journal."""
+    preview = body.get("preview", True) is not False
+    confirmed = body.get("files")
+    if not preview and (not isinstance(confirmed, list) or not confirmed):
+        raise ApiError("Aperçu manquant : rouvre Fichiers non liés avant de sortir les remixes des versions")
+    key = lambda r: (r["id"], norm_path(r["path"]))  # noqa: E731
+    cfg = load_config()
+    with LOCK:
+        if not preview:
+            require_idle()  # sous le verrou : une synchro ne peut pas démarrer entre ce contrôle et l'écriture
+        lib = load_lib()
+        found = _remixes_to_unfile(lib, cfg)
+        if preview:
+            return {"remixes": found}
+        shown = {}  # (son, fichier) que tu as vus et confirmés -> chemin tel que reçu
+        for c in confirmed:
+            try:
+                shown[(int(c["id"]), norm_path(c["path"]))] = str(c["path"])
+            except (KeyError, TypeError, ValueError):
+                continue
+        todo = list({key(r): r for r in found if key(r) in shown}.values())
+        done = {key(r) for r in todo}
+        missing = [Path(p).name for k, p in shown.items() if k not in done and not Path(p).is_file()]
+        changed = len(shown) - len(todo) - len(missing)
+        not_shown = sum(1 for r in found if key(r) not in shown)
+        by_id = {t["id"]: t for t in lib["tracks"]}
+        for r in todo:
+            t, n = by_id[r["id"]], norm_path(r["path"])
+            t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) != n]
+            t["alt_rejected"] = [*(x for x in t.get("alt_rejected") or [] if norm_path(x) != n), r["path"]]
+            _give_mirror(t, None, r["path"])  # la copie AIFF n'est plus celle d'une version de ce son : la copie reste
+        if todo:
+            save_lib(lib)
+    if todo:
+        export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
+    log(f"Remixes rangés comme versions : {len(todo)} sorti(s) des versions, dans Fichiers non liés"
+        + (f" · {len(missing)} introuvable(s) sur le disque, pas touché(s)" if missing else "")
+        + (f" · {changed} plus dans la liste depuis l'aperçu, pas touché(s)" if changed else "")
+        + (f" · {not_shown} rangé(s) depuis l'aperçu, pas touché(s)" if not_shown else ""))
+    for r in todo:
+        log(f"  {Path(r['path']).name} sorti des versions de « {r['title']} » (« {r['credit']} » : un autre son) ; "
+            f"aucun fichier touché, hors de rekordbox.xml jusqu'à ce que tu le lies")
+    for name in missing:
+        log(f"  ⚠ {name} : introuvable sur le disque, pas touché")
+    return {"ok": True, "unfiled": len(todo), "missing": missing, "changed": changed, "not_shown": not_shown}
 
 
 def api_ignore_file(body: dict) -> dict:

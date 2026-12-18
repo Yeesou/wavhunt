@@ -12,7 +12,18 @@ Nom affiché :
 Devinette du mix : le dernier groupe entre parenthèses ou crochets du nom du fichier, en écartant un numéro de copie
 (« (2) »), un groupe déjà présent dans le titre du son (sans tenir compte de la casse ni des accents) et les mentions
 de téléchargement (« [FREE DL] », « [OUT NOW] »… : même règle que matching.clean_title). À défaut, la principale est
-« Original Mix » (jamais affiché, puisqu'elle porte le titre nu) et les autres sont à nommer."""
+« Original Mix » (jamais affiché, puisqu'elle porte le titre nu) et les autres sont à nommer.
+
+Remixes rangés comme versions (remix_credit, misfiled_remixes) : un remix est un autre son, jamais une version.
+  - Sélectionnée : une autre version dont le nom de fichier porte un crédit de remix (un groupe entre parenthèses ou
+    crochets qui se termine par « Remix ») absent du titre du son et du nom de son fichier principal.
+  - Protégés : la version principale (jamais sélectionnée), et un crédit déjà dans le titre (« Fugue 451 (Von Bikräv
+    Remix) ») ou dans le nom du fichier principal, sans tenir compte de la casse ni des accents.
+  - Pas repéré : un edit d'un autre DJ, sans le mot « Remix » (retiré à la main depuis la fiche).
+Une seule règle, remix_credit : misfiled_remixes la passe sur les autres versions de chaque son pour l'aperçu et
+l'action de api.api_unfile_remixes (refusée pendant une synchro ; les fichiers sortent de alt_paths vers alt_rejected,
+aucun fichier n'est touché), et sync.reconcile_local l'applique à chaque fichier libre avant de le ranger comme
+version : il ne range jamais un tel fichier comme version."""
 from __future__ import annotations
 
 import re
@@ -27,6 +38,7 @@ GUESSED, UNNAMED = "guessed", "unnamed"  # mix deviné / à nommer
 
 _GROUP = re.compile(r"\(([^()\[\]]*)\)|\[([^()\[\]]*)\]")  # (…) ou […], sans imbrication
 _COPY = re.compile(r"\d+")                                 # « (2) » : numéro d'une copie
+_REMIX = re.compile(r"(?<!\w)remix$", re.I)                # « (Ikkhi Remix) » : crédit de remix
 
 
 def _comparable(s: str) -> str:
@@ -78,3 +90,23 @@ def name_of(t: dict, path) -> str | None:
     relatif). None : ce fichier n'est pas une version de ce son."""
     k = norm_path(path)
     return next((v["name"] for v in of(t) if norm_path(v["path"]) == k), None)
+
+
+def remix_credit(t: dict, path) -> str | None:
+    """Crédit de remix (« Ikkhi Remix ») que porte le nom du fichier `path` et que le son `t` n'a pas : un groupe
+    entre parenthèses ou crochets qui se termine par « Remix », absent du titre du son et du nom de son fichier
+    principal. Ce fichier est alors un autre son, jamais une version de `t`. None : pas de tel crédit."""
+    main = Path(t["local_path"]).stem if t.get("local_path") else ""
+    for a, b in _GROUP.findall(Path(path).stem):
+        g = " ".join((a or b).split())
+        if _REMIX.search(g) and not _in(g, t.get("title") or "") and not _in(g, main):
+            return g
+    return None
+
+
+def misfiled_remixes(tracks: list[dict]) -> list[dict]:
+    """Remixes rangés comme versions : les autres versions (alt_paths) dont le nom porte un crédit de remix absent
+    du son (remix_credit). [{"id", "title", "artist", "path", "credit"}], dans l'ordre de la bibliothèque. La même
+    sélection sert à l'aperçu, à l'action qui les sort des versions, et à la synchro qui ne les rattache plus."""
+    return [{"id": t["id"], "title": t.get("title"), "artist": t.get("artist"), "path": p, "credit": c}
+            for t in tracks if t.get("local_path") for p in t.get("alt_paths") or [] if (c := remix_credit(t, p))]

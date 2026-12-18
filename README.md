@@ -131,6 +131,29 @@ The sync also never attaches as an *other version* a file that lasts as long as 
 the same mix in another file, not an Extended or a Radio Edit. Linking such a file by hand still works, and
 *Fichiers non liés* points it out (« même durée que le fichier de … : sans doute le même mix »).
 
+**Remixes filed as versions.** A remix is a track of its own, with its own SoundCloud page: never a version. Wavhunt
+spots an *other version* whose file name carries a remix credit (a group in parentheses or brackets ending in
+« Remix », like `(Ikkhi Remix)`) that is in neither the track's title nor its main file's name. `Fugue 451 (Von Bikräv
+Remix)` is that remix, so its files stay versions; the main file is never picked. Only files directly in your sounds
+folder are picked, where *Fichiers non liés* will show them afterwards; one in a sub-folder or elsewhere stays as it
+is. When there are some, they're listed at the top of *Fichiers non liés*, under *Remixes rangés comme versions (N)*,
+grouped by track.
+**Les sortir des versions…** asks for confirmation, then takes them out of the track's versions:
+- no file is touched (moved, renamed or deleted). They go back to the *Fichiers non liés* list, and leave
+  `rekordbox.xml` until you link them to their own track;
+- their AIFF-folder copy stays on disk (only its link to the old track goes), and so do their key and grid analyses
+  (kept per file);
+- Wavhunt recomputes the list when you confirm, and only touches the files you saw that are still filed as remixes.
+  A file gone from disk in the meantime is reported and left alone, without stopping the others;
+- it's refused while a sync is running, and each file is written to the *Journal*.
+
+The sync never attaches such a file as an other version, whether you took it out or it just arrived. It stays in
+*Fichiers non liés*, where the sync links it to its own SoundCloud track when that track is in your list without a
+file. Otherwise *Fichiers non liés* says « remix (…) : un autre son que … » instead of offering *Lier comme version*,
+and **SoundCloud…** finds it. Like any unlinked file, it would be listed by the clean-up of unlinked files below
+until you link it. An edit by another DJ (`JALO KICK EDIT`) isn't spotted: take it out with *Retirer* in the track's
+sheet.
+
 **Missing, moved or renamed files.** The sync never drops a link just because a file can't be found for a moment:
 - *Sounds folder not found* while tracks are linked in it (drive unplugged, folder renamed): the sync stops with a
   message and changes nothing. Plug the drive back in, or pick the right folder in *Paramètres*.
@@ -434,7 +457,8 @@ Wavhunt.pyw       double-click launcher (no console window)
 wavhunt/          the Python side, one module per job; each one only imports the ones above it:
   core.py           app folders, settings, log, library file, SoundCloud token, paths
   matching.py       title clean-up, matching files to tracks
-  versions.py       a track's versions: order, mix name guessed from the file name, name shown in rekordbox and tags
+  versions.py       a track's versions: order, mix name guessed from the file name, name shown in rekordbox and tags,
+                    remixes filed as versions
   audio.py          file format and quality, decoding (soundfile, then ffmpeg), waveform, WAV → AIFF
   keydetect.py      key of an audio file (OpenKeyScan's model with numpy + onnxruntime; ffmpeg for m4a/aac/opus)
   beatgrid.py       BPM and beatgrid of an audio file, placed on the kick's attack (numpy)
@@ -457,7 +481,7 @@ wavhunt/          the Python side, one module per job; each one only imports the
   models/           the key model (openkeyscan.onnx) and its licence
 tools/keymodel/   export_onnx.py (PyTorch → ONNX) and parity.py (checks Wavhunt's keys against OpenKeyScan's)
 tests/            scripts run on throwaway data (python tests/test_waveform.py, test_versions.py,
-                  test_export_versions.py), PASS/FAIL count, non-zero exit on failure
+                  test_export_versions.py, test_remixes.py), PASS/FAIL count, non-zero exit on failure
 ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)

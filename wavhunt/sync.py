@@ -34,7 +34,7 @@ from .links import add_prices, description_links, inspect_link
 from .library import build_entry, derive, in_scope
 from .tags import tag_track_files
 from .rekordbox import export_soon, mirror_all
-from . import analysis, keys
+from . import analysis, keys, versions
 
 
 def filename_from_cd(cd: str | None) -> str | None:
@@ -209,7 +209,9 @@ def reconcile_local(entries: list[dict], cfg: dict, ignored=()) -> tuple[int, in
     automatiquement les fichiers du dossier de sons, puis rattache les fichiers restants comme « autre version » d'un
     son déjà en local (Extended / Radio Edit / DJ Cut…).
     Jamais touchés : les fichiers remplacés par un meilleur (replaced_files, voir api._mark_replaced), et, comme autre
-    version, un fichier du même mix que le principal (same_mix) : ils deviendraient des doublons dans rekordbox.
+    version, un fichier du même mix que le principal (same_mix) : ils deviendraient des doublons dans rekordbox ; ni
+    un remix (versions.remix_credit : crédit de remix absent du son), qui est un autre son : il reste non lié, et peut
+    être associé à son propre son SoundCloud.
     Renvoie (associés, autres versions, déplacés {norm_path(ancien): nouveau}) ; `ignored` : fichiers ignorés, suivis
     eux aussi (l'appelant applique `remap_ignored`)."""
     files = scan_files(cfg["tracks_dir"], AUDIO_EXT)
@@ -259,7 +261,7 @@ def reconcile_local(entries: list[dict], cfg: dict, ignored=()) -> tuple[int, in
         s, t = max(((m.score(f, o), o) for o in owners), key=lambda x: x[0], default=(0, None))
         if t and s >= cfg["alt_threshold"] and \
                 norm_path(f["path"]) not in {norm_path(p) for p in t.get("alt_rejected") or []} and \
-                not same_mix(f["path"], t["local_path"]):
+                not versions.remix_credit(t, f["path"]) and not same_mix(f["path"], t["local_path"]):
             t["alt_paths"].append(f["path"])
             linked.add(norm_path(f["path"]))
             n_alt += 1

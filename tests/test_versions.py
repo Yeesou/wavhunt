@@ -101,6 +101,28 @@ check("« [BUY = FREE DOWNLOAD] », « (Free Download) » et « [OUT NOW] » éc
        ("[BUY = FREE DOWNLOAD]", "(Free Download)", "(Radio Edit) [FREE DL]", "(VIP) [OUT NOW]", "[IRDL003]")],
       [None, None, "Radio Edit", "VIP", "IRDL003"])
 
+# ── remixes rangés comme versions ─────────────────────────────────────────────────────────────────────────────────
+tunnel = {**son("Restricted, Nik Sitz", "Tunnel Vision", "Restricted, Nik Sitz - Tunnel Vision (Extended Mix).wav",
+                *(f"Restricted, Nik Sitz - Tunnel Vision ({r} Remix).flac"
+                  for r in ("Ikkhi", "Junkie Kid", "KX CHR", "PSP & PYREZ", "So Juice"))), "id": 1898669598}
+no_sleep = {**son("Vlace & Marco Leckbert", "No Sleep", "Vlace & Marco Leckbert - No Sleep.flac",
+                  "Vlace & Marco Leckbert - No Sleep.mp3"), "id": 2310216767}
+library = [{**homicide, "id": 2400241068}, {**fugue, "id": 2208663587}, {**copy, "id": 7}, tunnel, no_sleep,
+           {**forever, "id": 2179893487}]
+check("les 5 remixes de Tunnel Vision sont sélectionnés, et rien d'autre",
+      [(r["id"], Path(r["path"]).name, r["credit"]) for r in versions.misfiled_remixes(library)],
+      [(1898669598, f"Restricted, Nik Sitz - Tunnel Vision ({r} Remix).flac", f"{r} Remix")
+       for r in ("Ikkhi", "Junkie Kid", "KX CHR", "PSP & PYREZ", "So Juice")])
+credit_in_title = son("Restricted, Nik Sitz", "Tunnel Vision (Ikkhi Remix)", "Restricted, Nik Sitz - Tunnel Vision (Ikkhi Remix).wav",
+          "Restricted, Nik Sitz - Tunnel Vision [ikkhi remix] (Extended Mix).wav")
+credit_in_main = son("Ikkhi", "Tunnel Vision", "Ikkhi - Tunnel Vision (Ikkhi Remix).wav", "Ikkhi - Tunnel Vision (Ikkhi Remix) (Extended).wav")
+check("le crédit présent dans le titre ou dans le fichier principal (casse comprise) : une vraie version, pas un remix",
+      versions.misfiled_remixes([credit_in_title, credit_in_main]), [])
+check("crédit d'un fichier proposé comme version : celui du remix, sinon rien",
+      [versions.remix_credit(tunnel, "D:/Sons/Restricted, Nik Sitz - Tunnel Vision [So Juice Remix] [FREE DL].wav"),
+       versions.remix_credit(tunnel, "D:/Sons/Restricted, Nik Sitz - Tunnel Vision (Radio Edit).wav"),
+       versions.remix_credit(tunnel, "D:/Sons/Restricted, Nik Sitz - Tunnel Vision (Remixed).wav")],
+      ["So Juice Remix", None, None])
 
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{RESULTS['PASS']} PASS, {RESULTS['FAIL']} FAIL")
