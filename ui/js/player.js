@@ -36,8 +36,10 @@ function fetchPeaks(path) {  // crêtes/RMS normalisées, ou null si l'onde n'es
     return j.peaks.map(([p, r]) => [p / mx, r / mx]);
   }).catch(() => null);
 }
-function drawPeaks(ctx, peaks, w, h, px) {  // px : jusqu'où la partie jouée est en couleur ; sans onde, un trait
-  const mid = h / 2, P = getComputedStyle(document.documentElement).getPropertyValue("--p-rgb").trim() || "198,255,61";
+const accentRgb = () => getComputedStyle(document.documentElement).getPropertyValue("--p-rgb").trim() || "198,255,61";
+/* px : jusqu'où la partie jouée est en couleur ; sans onde, un trait. P : couleur d'accent (lue une fois par dessin) */
+function drawPeaks(ctx, peaks, w, h, px, P = accentRgb()) {
+  const mid = h / 2;
   if (peaks) {
     const n = peaks.length, cols = Math.max(1, Math.floor(w / 2));
     for (let c = 0; c < cols; c++) {
@@ -82,8 +84,8 @@ function drawWave() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   const prog = audio.duration ? audio.currentTime / audio.duration : 0, px = w * prog;
-  const P = getComputedStyle(document.documentElement).getPropertyValue("--p-rgb").trim() || "198,255,61";
-  drawPeaks(ctx, PEAKS, w, h, px);
+  const P = accentRgb();
+  drawPeaks(ctx, PEAKS, w, h, px, P);
   if (SEL && PLAYING && SEL.id === PLAYING.id && SEL.path === PLAYING.path && audio.duration) {  // passage sélectionné
     const x0 = w * SEL.start / audio.duration, x1 = w * SEL.end / audio.duration;
     ctx.fillStyle = `rgba(${P},.16)`; ctx.fillRect(x0, 0, x1 - x0, h);
