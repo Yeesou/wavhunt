@@ -2,25 +2,35 @@
 "use strict";
 
 /* ── filtres / tri ──────────────────────────────────────── */
-/* Vue Sons : une ligne par version (t.versions, renvoyées par l'API, la principale d'abord), {t, v, i} ; un son sans
-   fichier donne une ligne sans version. Filtres et compteurs portent sur les sons, la recherche et le tri sur les lignes. */
-const rowsOf = t => t.versions?.length ? t.versions.map((v, i) => ({t, v, i})) : [{t, v: null, i: 0}];
-const rowPath = r => r.v ? r.v.path : r.t.local_path || "";
+/* Vue Sons : une ligne par version (t.versions, renvoyées par l'API, la principale d'abord), {t, v, i}. Un son sans
+   fichier principal (pas encore de fichier, ou disparu) a une ligne sans version, puis celles des autres versions
+   encore là, jusqu'à ce que la synchro en fasse la principale. Filtres et compteurs portent sur les sons, la recherche
+   et le tri sur les lignes. */
+const rowsOf = t => {
+  const vs = (t.versions || []).map((v, i) => ({t, v, i}));
+  return vs[0]?.v.main ? vs : [{t, v: null, i: -1}, ...vs];
+};
+const rowPath = r => r.v ? r.v.path : "";  // une ligne sans version n'a pas de fichier
+/* durée d'une ligne : celle du fichier de sa version, sinon celle de SoundCloud pour la principale (ou un son sans
+   fichier) ; null : une autre version dont le fichier ne donne pas sa durée (SoundCloud parle d'un autre mix) */
+const rowDur = r => r.v && !r.v.main ? r.v.duration || null : r.v?.duration || r.t.duration || 0;
 /* fichier de la version ouverte dans la fiche (OPEN_V), sinon le principal */
 const openPath = t => (t.versions || []).find(v => v.path === OPEN_V)?.path || t.local_path || "";
-function pass(t) {
-  if (t.triage) return false;
-  if (S.hideIgnored && t.ignored) return false;
-  if (S.hideRemoved && t.removed) return false;
-  if (S.onlyNew && !isNew(t)) return false;
-  if (S.onlyCheck && !needsCheck(t)) return false;
-  if (S.playlist === LIKES ? !t.liked_at : S.playlist === MANUAL ? !offPl(t) : S.playlist && !t.playlists.includes(S.playlist)) return false;
-  return rowsOf(t).some(r => matchQ(t, S.q, r.v));  // une de ses lignes correspond à la recherche
+/* lignes du son `t` que garde la vue Sons, hors puces de statut : aucune s'il est filtré (playlist, ignorés…), sinon
+   celles qui correspondent à la recherche */
+function rowsShown(t) {
+  if (t.triage) return [];
+  if (S.hideIgnored && t.ignored) return [];
+  if (S.hideRemoved && t.removed) return [];
+  if (S.onlyNew && !isNew(t)) return [];
+  if (S.onlyCheck && !needsCheck(t)) return [];
+  if (S.playlist === LIKES ? !t.liked_at : S.playlist === MANUAL ? !offPl(t) : S.playlist && !t.playlists.includes(S.playlist)) return [];
+  return rowsOf(t).filter(r => matchQ(t, S.q, r.v));
 }
-const visible = () => LIB.tracks.filter(t => pass(t) && (!S.statuses.length || S.statuses.includes(t.status)));
-const visibleRows = () => visible().flatMap(t => rowsOf(t).filter(r => matchQ(t, S.q, r.v)));
+const pass = t => rowsShown(t).length > 0;  // les puces comptent les sons de chaque statut
+const visibleRows = () => LIB.tracks.flatMap(t => !S.statuses.length || S.statuses.includes(t.status) ? rowsShown(t) : []);
 const SORTS = {  // par ligne : ce qui est propre à la version (nom, durée, fichier, tonalité, BPM), le reste au son
-  title: r => norm(r.v ? r.v.name : r.t.title), status: r => ORDER.indexOf(r.t.status), duration: r => r.v?.duration || r.t.duration || 0,
+  title: r => norm(r.v ? r.v.name : r.t.title), status: r => ORDER.indexOf(r.t.status), duration: r => rowDur(r) || 0,
   genre: r => norm(r.t.genre || "~"), date: r => r.t.created_at || "",
   file: r => { const f = (r.v || r.t).file; return f ? (f.lossless ? 10000 : 0) + (f.kbps || 0) : -1; },
   key: r => { const c = (r.v || r.t).key?.camelot; return c ? parseInt(c) * 2 + (c.endsWith("B") ? 1 : 0) : 99; },  // ordre de la roue
@@ -28,16 +38,13 @@ const SORTS = {  // par ligne : ce qui est propre à la version (nom, durée, fi
   playlist: r => { const i = LIB.playlists.findIndex(p => r.t.playlists.includes(p.slug)); return i < 0 ? 99 : i; },
 };
 const LSORTS = {title: t => norm(t.title), liked: t => t.liked_at || "", status: t => ORDER.indexOf(t.status), duration: t => t.duration || 0, genre: t => norm(t.genre || "~")};
-function sortBy(list, fns, s) {
+/* tri selon s = {key, dir} (fns : la valeur triée de chaque clé) ; à égalité, `tie` (par défaut, le titre) */
+function sortBy(list, fns, s, tie = (a, b) => norm(a.title).localeCompare(norm(b.title))) {
   const f = fns[s.key] || Object.values(fns)[0];
-  return list.slice().sort((a, b) => { const x = f(a), y = f(b); return ((x < y) ? -1 : (x > y) ? 1 : 0) * s.dir || norm(a.title).localeCompare(norm(b.title)); });
+  return list.slice().sort((a, b) => { const x = f(a), y = f(b); return ((x < y) ? -1 : (x > y) ? 1 : 0) * s.dir || tie(a, b); });
 }
 /* lignes de la vue Sons ; à égalité, les versions d'un même son restent ensemble, la principale d'abord */
-function sortRows(rows, s) {
-  const f = SORTS[s.key] || SORTS.title;
-  return rows.slice().sort((a, b) => { const x = f(a), y = f(b);
-    return ((x < y) ? -1 : (x > y) ? 1 : 0) * s.dir || norm(a.t.title).localeCompare(norm(b.t.title)) || a.t.id - b.t.id || a.i - b.i; });
-}
+const sortRows = (rows, s) => sortBy(rows, SORTS, s, (a, b) => norm(a.t.title).localeCompare(norm(b.t.title)) || a.t.id - b.t.id || a.i - b.i);
 function markSort(sel, attr, s) {
   $$(sel).forEach(th => {
     const on = th.dataset[attr] === s.key;
@@ -152,9 +159,12 @@ function renderRows() {
     : `${ic("search")}Aucun son ne correspond aux filtres.`;
   $("#rows").innerHTML = list.map(trackRow).join("");
 }
+/* sons sans fichier de la liste affichée, dans son ordre, une fois chacun (« Copier les manquants ») : un son dont le
+   fichier principal a disparu peut avoir plusieurs lignes */
+const missingTracks = () => [...new Set(sortRows(visibleRows(), S.sort).map(r => r.t))].filter(t => t.status !== "local");
 /* une ligne : le nom, la durée, la tonalité, le BPM et le fichier de sa version ; le reste est celui du son */
 function trackRow(r) {
-  const {t, v} = r, x = v || t, path = rowPath(r), name = v ? v.name : t.title;
+  const {t, v} = r, path = rowPath(r), name = v ? v.name : t.title;
   const on = !!path && PLAYING?.id === t.id && PLAYING.path === path;
   return `
     <tr class="click ${t.ignored ? "ign" : ""} ${OPEN === t.id && openPath(t) === path ? "sel" : ""} ${on ? "playing" : ""}" data-id="${t.id}" data-path="${esc(path)}" tabindex="0">
@@ -162,11 +172,11 @@ function trackRow(r) {
       <td><div class="tt">${esc(name)}${isNew(t) ? ' <span class="tag new">NEW</span>' : ""}</div><div class="ta">${esc(t.artist)}</div></td>
       <td class="c-pl">${plChips(t)}</td>
       <td>${stPill(t)}${actionLink(t)}</td>
-      <td class="num c-dur">${fmtDur(v?.duration || t.duration)}</td>
-      <td class="c-key">${path ? keyBadge({local_path: path, key: x.key}) : ""}</td>
-      <td class="c-bpm">${path ? bpmCell(t, v) : ""}</td>
+      <td class="num c-dur">${rowDur(r) == null ? '<span class="faint">—</span>' : fmtDur(rowDur(r))}</td>
+      <td class="c-key">${v ? keyBadge(v.key) : ""}</td>
+      <td class="c-bpm">${v ? bpmCell(t, v) : ""}</td>
       <td class="c-genre ta">${esc(t.genre || "")}</td>
-      <td class="c-file">${fileBadge(x.file)}</td>
+      <td class="c-file">${fileBadge(v?.file)}</td>
       <td class="num c-date">${fmtDate(t.created_at)}</td>
       <td class="row-act"><a class="btn-icon" ${ext(t.url)} aria-label="Ouvrir sur SoundCloud" title="Ouvrir sur SoundCloud">${ic("ext")}</a></td>
     </tr>`;

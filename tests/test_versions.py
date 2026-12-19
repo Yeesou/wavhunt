@@ -74,6 +74,9 @@ fugue = son("Contrefaçon", "Fugue 451 (Von Bikräv Remix)", "Contrefaçon - Fug
             "Contrefaçon - Fugue 451 (Von Bikräv Remix).flac")
 check("Fugue 451 : ni « (2) » ni le groupe du titre ne sont un mix",
       [(v["mix"], v["state"]) for v in versions.of(fugue)], [("Original Mix", "guessed"), (None, "unnamed")])
+check("« Original Mix » par défaut (absent du nom du fichier) marqué comme tel, pas celui lu dans « (Original Mix) »",
+      [(v["mix"], v["mix_default"]) for t in (fugue, one) for v in versions.of(t)],
+      [("Original Mix", True), (None, False), ("Original Mix", False)])
 check("Fugue 451 : la version à nommer garde le nom de son fichier sans l'artiste", names(fugue),
       ["Fugue 451 (Von Bikräv Remix)", "Fugue 451 (Von Bikräv Remix)"])
 copy = son("Contrefaçon", "Fugue 451 (Von Bikräv Remix)", "Contrefaçon - Fugue 451 (Von Bikräv Remix).flac",

@@ -126,10 +126,15 @@ at the bottom of the page (nothing is deleted), where *Ne plus ignorer* brings t
 **Versions in the list.** Each version of a track (its main file and its *other versions*) has its own row in
 *Sons*, under the name it gets everywhere (see *How a track's versions are named* below): `HOMICIDE` and
 `HOMICIDE (Extended Mix)` are two rows. A track with a single version keeps a single row, as before.
-- A row shows its version's duration (measured in the file, or SoundCloud's when the file doesn't give it), key, BPM
-  and file (format, quality). The cover, artist, playlists, status, genre and date are the track's, on every row.
+- A row shows its version's duration, key, BPM and file (format, quality). The duration is measured in the file; when
+  the file doesn't give it, the main version shows SoundCloud's and another version shows `—` (SoundCloud's is the
+  main mix's). The cover, artist, playlists, status, genre and date are the track's, on every row.
 - The search looks at each row's name and mix, and at the track's artist and other details (SoundCloud title, genre,
   label, tags, notes): `homicide` shows every version of HOMICIDE, `extended` the Extended Mixes, main files included.
+  The *Original Mix* a main file gets when its name has no mix in it is shown nowhere, so it isn't searched either.
+- A track whose main file is gone (deleted, or linked to another track) keeps its row, without a file and not
+  *En local*, and its other versions still on disk keep theirs, playable, until the sync makes one of them the main
+  file. *Principale* in the sheet does it right away.
 - Sorting applies to rows. When rows tie, a track's versions stay together, the main one first.
 - The counts (sidebar, status chips, total under the list) count tracks, not rows: HOMICIDE and its Extended Mix
   count as one.
