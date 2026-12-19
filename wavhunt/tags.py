@@ -1,4 +1,8 @@
-"""Tags dans les fichiers (titre, artiste, album, tonalité, cover…), pour rekordbox, Serato ou Traktor."""
+"""Tags dans les fichiers (titre, artiste, album, tonalité, cover…), pour rekordbox, Serato ou Traktor.
+
+Un tag n'est écrit que là où il manque (tag_file : un titre, un artiste… déjà là restent). Seuls remplacent une
+valeur : la tonalité et le BPM corrigés à la main (set_key_tag, set_bpm_tag), et le titre quand le nom d'une version
+change (nom de mix saisi ou remis à la devinette : retitle), seulement s'il vaut l'ancien nom écrit par Wavhunt."""
 from __future__ import annotations
 
 import os
@@ -139,9 +143,35 @@ def _info_chunk(entries: list) -> bytes:
     return b"LIST" + struct.pack("<I", len(body)) + body + (b"\x00" if len(body) & 1 else b"")
 
 
-def write_wav_info(p: Path, want: dict) -> str:
+def _info_entries(p: Path, chunk) -> list:
+    """[(id, valeur brute)] du bloc LIST/INFO `chunk` d'un WAV (voir _riff_layout) ; [] s'il n'y en a pas."""
+    if chunk is None:
+        return []
+    _, off, n, _ = chunk
+    with open(p, "rb") as f:
+        f.seek(off + 12)
+        body, q = f.read(n - 4), 0
+    out = []
+    while q + 8 <= len(body):
+        k, m = body[q:q + 4], struct.unpack("<I", body[q + 4:q + 8])[0]
+        out.append((k, body[q + 8:q + 8 + m]))
+        q += 8 + m + (m & 1)
+    return out
+
+
+def _info_text(v: bytes) -> str:
+    """Valeur d'un champ INFO en texte : UTF-8 (ce qu'écrit Wavhunt), sinon Latin-1 (vieux logiciels)."""
+    v = v.strip(b"\x00 \r\n\t")
+    try:
+        return v.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return v.decode("latin-1").strip()
+
+
+def write_wav_info(p: Path, want: dict, replace=()) -> str:
     """Complète le bloc LIST/INFO d'un WAV (titre, artiste, album, genre, commentaire) sans toucher au son.
-    "ok", "already" (rien ne manque), "unsupported" ou "odd" (structure inhabituelle : on ne touche pas)."""
+    `replace` : champs (b"INAM"…) réécrits même s'ils sont déjà remplis (retitle). "ok", "already" (rien ne manque),
+    "unsupported" ou "odd" (structure inhabituelle : on ne touche pas)."""
     lay = _riff_layout(p)
     if not lay:
         return "unsupported"
@@ -152,17 +182,8 @@ def write_wav_info(p: Path, want: dict) -> str:
     info_i = next((i for i, c in enumerate(chunks) if c[0] == b"LIST" and c[3] == b"INFO"), None)
     if data_i is None:
         return "odd"
-    existing = []
-    if info_i is not None:
-        _, off, n, _ = chunks[info_i]
-        with open(p, "rb") as f:
-            f.seek(off + 12)
-            body, q = f.read(n - 4), 0
-        while q + 8 <= len(body):
-            k, m = body[q:q + 4], struct.unpack("<I", body[q + 4:q + 8])[0]
-            existing.append((k, body[q + 8:q + 8 + m]))
-            q += 8 + m + (m & 1)
-    have = {k for k, v in existing if v.strip(b"\x00 \r\n\t")}
+    existing = _info_entries(p, chunks[info_i] if info_i is not None else None)
+    have = {k for k, v in existing if v.strip(b"\x00 \r\n\t") and k not in replace}
     adds = [(k, str(want[key]).encode("utf-8") + b"\x00") for k, key in INFO_FIELDS if want.get(key) and k not in have]
     if not adds:
         return "already"
@@ -383,6 +404,77 @@ def tag_file(p: Path, t: dict, title, cover, mime, key: str | None = None, bpm: 
     if r == "already":  # tag existant : on complète ce qui manque
         r = complete_id3(p, want, (cover, mime) if cover else None)
     return "ok" if "ok" in (r, r_info) else r
+
+
+def _retitle_id3(p: Path, old: str, new: str, found: list) -> bool:
+    """TIT2 d'un tag ID3 (MP3, chunk id3 d'un WAV ou d'un AIFF) remplacé par `new` s'il vaut `old` (voir retitle).
+    Ajoute le titre lu à `found`. Écrit sur une copie vérifiée, puis remplace l'original."""
+    import mutagen
+    from mutagen.id3 import TIT2
+    f = mutagen.File(p)
+    if f is None or f.tags is None or not hasattr(f.tags, "getall"):
+        return False
+    cur = " ".join(str(x) for fr in f.tags.getall("TIT2") for x in fr.text).strip()
+    found.append(cur)
+    if cur != old:
+        return False
+    before = (f.info.length, getattr(f.info, "sample_rate", None))
+    if shutil.disk_usage(p.parent).free < p.stat().st_size + 50_000_000:
+        raise OSError("plus assez de place sur le disque pour écrire sans risque")
+    tmp = p.with_name(f".{p.name}.wavhunt.tmp")
+    shutil.copy2(p, tmp)
+    try:
+        g = mutagen.File(tmp)
+        version = 4 if g.tags.version[:2] == (2, 4) else 3
+        g.tags.delall("TIT2")
+        g.tags.add(TIT2(encoding=1, text=[new]))
+        g.save(v2_version=version)
+        h = mutagen.File(tmp)
+        if (abs(h.info.length - before[0]) > 0.5 or getattr(h.info, "sample_rate", None) != before[1]
+                or [str(x) for fr in h.tags.getall("TIT2") for x in fr.text] != [new]):
+            raise OSError("vérification après écriture ratée")
+        os.replace(tmp, p)  # échoue proprement si le fichier est ouvert ailleurs (lecture dans rekordbox…)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return True
+
+
+@_one_at_a_time
+def retitle(p: Path, old: str | None, new: str | None) -> str:
+    """Le nom affiché d'une version a changé (nom de mix saisi ou remis à la devinette : api.api_version_mix) : le
+    titre déjà écrit dans le fichier `p` suit, seulement là où il vaut l'ancien nom `old` (celui que Wavhunt y a
+    écrit) : TIT2 (MP3, tag ID3 d'un WAV ou d'un AIFF), INAM du bloc INFO d'un WAV (celui que lit rekordbox), ©nam
+    d'un m4a. Un titre que tu as mis toi-même reste ; un titre vide n'est pas touché ici, tag_file le complète comme
+    tout tag. Rien d'autre ne change (l'album reste). "ok" (titre remplacé), "kept" (un titre à toi, gardé), "same"
+    (rien à changer) ou "unsupported" (FLAC, Opus… : jamais tagués). Écrit sur une copie vérifiée (bloc INFO : comme
+    write_wav_info) ; lève une exception si le fichier est verrouillé."""
+    ext = p.suffix.lower()
+    if ext not in TAGGABLE:
+        return "unsupported"
+    if not old or not new or old == new:
+        return "same"
+    found, replaced = [], False  # titres lus (un par emplacement) ; l'un d'eux a été remplacé
+    if ext in (".m4a", ".mp4"):
+        from mutagen.mp4 import MP4
+        cur = " ".join(str(x) for x in (MP4(p).tags or {}).get("\xa9nam") or []).strip()
+        found.append(cur)
+        if cur == old:
+            def edit(mp4_tags):
+                mp4_tags["\xa9nam"] = [new]
+            _mp4_save(p, edit)
+            replaced = True
+    else:
+        if ext == ".wav":
+            lay = _riff_layout(p)
+            info = next((c for c in lay[0] if c[0] == b"LIST" and c[3] == b"INFO"), None) if lay else None
+            cur = next((_info_text(v) for k, v in _info_entries(p, info) if k == b"INAM"), "")
+            found.append(cur)
+            if cur == old:
+                replaced = write_wav_info(p, {"title": new}, replace={b"INAM"}) == "ok"
+        replaced = _retitle_id3(p, old, new, found) or replaced
+    if replaced:
+        return "ok"
+    return "kept" if any(x and x != new for x in found) else "same"
 
 
 def key_for_tag(t: dict, p: Path, cfg: dict, analyze: bool = False) -> str | None:

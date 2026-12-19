@@ -297,7 +297,8 @@ Wavhunt writes into the files:
   (`DJ GOT US FALLING IN LOVE AGAIN (2)`).
 
 A mix name you type in the sheet's *Versions* section replaces the guess everywhere: `FOREVER X SAY MY NAME
-(No Predrop)` in the list, the player, `rekordbox.xml` and the title tag. It's your choice, not a cache, so
+(No Predrop)` in the list, the player, `rekordbox.xml` and the title tag (see below for a title already written). It's
+your choice, not a cache, so
 `library.json` keeps it per file, in the track's version table (`version_data`):
 - it stays with the file: *Principale* changes nothing (each file keeps its mix name), a file moved or renamed in your
   sounds folder keeps it after the sync, and a file linked to another track (or taken with *Prendre* on the
@@ -307,10 +308,22 @@ A mix name you type in the sheet's *Versions* section replaces the guess everywh
 - it goes only when the file is no longer a version of the track: *Ce n'est pas une version…*, a remix taken out, a
   file set aside on the *Doublons* screen, a file replaced or unlinked, a file the sync forgets (gone, its folder still
   there), a file deleted by the clean-up of unlinked files;
-- it's refused for a file that isn't one of the track's versions, and while a sync is running. No file is touched.
+- it's refused for a file that isn't one of the track's versions, and while a sync is running. Typing the same name
+  again (extra spaces, parentheses around it) changes nothing.
 
-A track with a single version keeps exactly its name. As with every tag, a title already in a file is kept: the
-version's name only goes into files (and AIFF-folder copies) that don't have a title yet.
+A track with a single version keeps exactly its name. As with every tag, a title you set yourself is never
+overwritten, and a file without a title gets the version's name. The one title Wavhunt rewrites is its own: when you
+type a mix name, or empty the field, a title that is exactly the version's previous name
+(`FOREVER X SAY MY NAME (without predrop)`, written by Wavhunt) becomes the new one. That happens in the file when
+*Faire pareil pour chaque nouveau fichier* (tag new files) is on, and in its AIFF-folder copy when the AIFF folder is
+kept up to date. Nothing else changes in the file: the album tag keeps the name it was written with. A file open
+elsewhere (rekordbox…) keeps its title; the Journal says so, and the mix name is saved anyway.
+
+Known limit: a version given a new file name on disk before Wavhunt has analysed it (or while the key analysis is
+turned off) can't be recognised by the sync: it has no fingerprint yet. It comes back as a new unlinked file and its
+typed mix name is lost, like every other reference to that file (AIFF copy link, ignored file…). A file moved to
+another folder under the same name is still followed, and renaming after the analysis (a few seconds per file, in the
+background) is safe.
 
 ### Keys
 

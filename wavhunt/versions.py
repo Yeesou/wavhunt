@@ -19,10 +19,13 @@ de téléchargement (« [FREE DL] », « [OUT NOW] »… : même règle que matc
 
 Nom du mix saisi (fiche, section « Versions » : api.api_version_mix → set_mix) : il remplace la devinette partout
 (liste, lecteur, rekordbox.xml, tag titre, copies AIFF) ; un nom vide la fait revenir. Refusé si le fichier n'est ni
-la principale ni une autre version du son (comparé avec norm_path : casse, chemin relatif) et pendant une synchro ;
-aucun fichier n'est touché. C'est un choix de l'utilisateur, pas un cache : library.json le garde dans la table des
-données de version du son, `version_data` = {norm_path(fichier): {"mix": …}} (un autre nom que la liste « versions »
-calculée par api.annotate_keys pour l'interface ; le ticket suivant y rangera aussi grille et tonalité par fichier).
+la principale ni une autre version du son (comparé avec norm_path : casse, chemin relatif) et pendant une synchro.
+Le tag titre déjà écrit dans le fichier et sa copie AIFF ne suit que s'il vaut l'ancien nom affiché (écrit par
+Wavhunt) : un titre mis par l'utilisateur reste (api._retitle_version → tags.retitle, selon les réglages « taguer
+les fichiers » et dossier AIFF tenu à jour). C'est un choix de l'utilisateur, pas un cache : library.json le garde
+dans la table des données de version du son, `version_data` = {norm_path(fichier): {"mix": …}} (typed_mix ; un autre
+nom que la liste « versions » calculée par api.annotate_keys pour l'interface ; le ticket suivant y rangera aussi
+grille et tonalité par fichier).
   - Gardé : l'entrée d'un fichier encore principal ou autre version du son, même introuvable (disque débranché, délai
     de grâce de la synchro). « Principale » ne change rien : chaque fichier garde son nom.
   - Suivi : fichier déplacé ou renommé (sync.remap_paths → follow_moves) ; fichier lié à un autre son, ou dont les
@@ -32,6 +35,10 @@ calculée par api.annotate_keys pour l'interface ; le ticket suivant y rangera a
     Doublons), remplacé ou délié, oublié par la synchro (disparu, dossier présent), supprimé par le nettoyage des
     fichiers non liés.
   - Reconstruit depuis SoundCloud (library.build_entry) : la table est reprise telle quelle.
+  - Limite connue : une version renommée sur le disque avant d'avoir été analysée (ou analyse coupée) n'a pas
+    d'empreinte dans keys.json, donc sync.find_moved ne la retrouve pas ; elle revient comme fichier non lié et son nom
+    de mix est perdu, comme ses autres références (correspondance AIFF, fichier ignoré…). Un fichier déplacé sous le
+    même nom est suivi.
 
 Remixes rangés comme versions (remix_credit, misfiled_remixes) : un remix est un autre son, jamais une version.
   - Sélectionnée : une autre version dont le nom de fichier porte un crédit de remix (un groupe entre parenthèses ou

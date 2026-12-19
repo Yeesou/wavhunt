@@ -24,7 +24,8 @@ from .soundcloud import SoundCloud, clean_sc_url
 from .links import classify, inspect_link
 from .library import derive
 from . import keys, versions
-from .tags import bpm_text, set_key_tag, tag_file, tag_track_files, cover_of, write_key_bpm
+from .tags import (bpm_for_tag, bpm_text, cover_of, key_for_tag, retitle, set_key_tag, tag_file, tag_track_files,
+                   write_key_bpm)
 from .rekordbox import aiff_folder, export_now, export_soon, mirror_library, mirror_taken, mirror_track
 from . import analysis, cleanup, rbimport
 
@@ -396,23 +397,66 @@ def api_track(body: dict) -> dict:
 
 def api_version_mix(body: dict) -> dict:
     """Nom du mix d'une version, saisi dans la fiche : {id, path, mix}. `path` doit être le fichier principal ou une
-    autre version de ce son (comparé avec norm_path : casse, chemin relatif), sinon refusé. Un nom vide remet la
-    devinette. Retenu dans library.json (version_data, par fichier : il suit le fichier déplacé ou renommé) ; la
-    liste, le lecteur, rekordbox.xml et le tag titre écrit dans les fichiers prennent ce nom. Aucun fichier n'est
-    touché. Refusé pendant une synchro."""
+    autre version de ce son (comparé avec norm_path : casse, chemin relatif), sinon refusé. Le serveur nettoie le nom
+    (versions.clean_mix) ; un nom vide remet la devinette ; le même nom une fois nettoyé ne change rien. Retenu dans
+    library.json (version_data, par fichier : il suit le fichier déplacé ou renommé) ; la liste, le lecteur et
+    rekordbox.xml prennent ce nom, et le tag titre déjà écrit le suit (_retitle_version : seulement s'il vaut l'ancien
+    nom affiché ; un titre à toi reste). Refusé pendant une synchro. Renvoie {ok, version}."""
+    cfg = load_config()
     with LOCK:
         require_idle()  # sous le verrou : une synchro ne peut pas démarrer entre ce contrôle et l'écriture
         lib = load_lib()
         t = find_track(lib, int(body["id"]))
-        path = body.get("path")
-        if not versions.set_mix(t, path, body.get("mix")):
+        before = versions.find(t, body.get("path"))
+        if before is None or not versions.set_mix(t, before["path"], body.get("mix")):
             raise ApiError("Ce fichier n'est pas une version de ce son")
+        v = versions.find(t, before["path"])
+        if v == before:  # le même nom une fois nettoyé (espaces, parenthèses autour) : rien à enregistrer
+            return {"ok": True, "version": v}
+        _retitle_version(lib, cfg, t, v["path"], before["name"], v["name"])
         save_lib(lib)
     export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
-    v = next(x for x in versions.of(t) or versions.others(t) if norm_path(x["path"]) == norm_path(path))  # sans principal : others
     log(f"Nom du mix de {Path(v['path']).name} : " + (f"« {v['mix']} »" if v["state"] == versions.NAMED else
         "devinette reprise" + (f" (« {v['mix']} »)" if v["mix"] else " (à nommer)")) + f", affiché « {v['name']} »")
     return {"ok": True, "version": v}
+
+
+def _retitle_version(lib: dict, cfg: dict, t: dict, path: str, old: str | None, new: str | None) -> None:
+    """Le nom affiché de la version `path` du son `t` passe de `old` à `new` (nom de mix saisi ou remis à la
+    devinette) : le titre déjà écrit suit (tags.retitle : seulement là où il vaut `old`, le nom que Wavhunt y a écrit ;
+    un titre à toi reste), comme les autres tags :
+      - dans le fichier, si le réglage « taguer les fichiers » est actif et qu'il est dans le dossier de sons ; un
+        titre vide y est complété (tag_file), si le son a un fichier principal (comme tag_track_files) ;
+      - dans sa copie du dossier AIFF, si le dossier AIFF est tenu à jour (copie de library.json, dans ce dossier) ;
+        mirror_track complète ensuite un titre vide. Un lien dur (FLAC, Opus…) n'est jamais écrit (retitle refuse).
+    Un fichier verrouillé (ouvert dans rekordbox…) est noté dans le Journal : le nom de mix est quand même gardé."""
+    if not old or not new or old == new:
+        return
+    p, n = Path(path), norm_path(path)
+    if cfg.get("write_tags") and p.is_file() and within(p, [cfg["tracks_dir"]]):
+        try:
+            if retitle(p, old, new) == "kept":
+                log(f"  {p.name} : titre gardé (pas celui que Wavhunt y avait écrit)")
+            if t.get("local_path"):
+                cover, mime = cover_of(t)
+                tag_file(p, t, new, cover, mime, key_for_tag(t, p, cfg), bpm_for_tag(p, cfg, t))
+            if n == norm_path(t.get("local_path") or ""):
+                t["file"] = probe_audio(p, t.get("duration"), cfg["lq_kbps"])
+        except Exception as e:
+            log(f"⚠ titre non écrit dans {p.name} : {e}")
+    if not cfg.get("aiff_enabled"):
+        return
+    copy = next((Path(c) for s, c in (t.get("mirror") or {}).items() if norm_path(s) == n), None)
+    if copy and copy.is_file() and within(copy, [aiff_folder(cfg)]):
+        try:
+            retitle(copy, old, new)
+        except Exception as e:
+            log(f"⚠ titre non écrit dans {copy.name} (dossier AIFF) : {e}")
+    if t.get("local_path"):
+        try:
+            mirror_track(t, cfg, mirror_taken(lib, t))
+        except Exception as e:
+            log(f"⚠ dossier AIFF non mis à jour : {e}")
 
 
 def _give_mirror(o: dict, keep: dict | None, p) -> None:

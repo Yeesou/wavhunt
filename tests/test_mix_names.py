@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import urllib.parse as up
@@ -32,7 +33,7 @@ from wavhunt import core  # noqa: E402
 if Path(core.DATA).resolve() != (TMP / "data").resolve():
     sys.exit(f"Arrêt : les données de l'app ne sont pas dans le dossier jetable ({core.DATA})")
 
-from wavhunt import api, keys, rekordbox, sync  # noqa: E402
+from wavhunt import api, keys, rekordbox, sync, tags  # noqa: E402
 
 RESULTS = {"PASS": 0, "FAIL": 0}
 SONS = TMP / "sons"
@@ -85,6 +86,16 @@ def xml_names() -> dict:
 def tag_title(path: str):
     f = mutagen.File(path)
     return str(f.tags["TIT2"]) if f is not None and f.tags is not None and "TIT2" in f.tags else None
+
+
+def info_title(path: str):
+    """Titre du bloc LIST/INFO d'un WAV (INAM : celui que lisent rekordbox et Windows)."""
+    b = Path(path).read_bytes()
+    i = b.find(b"INAM")
+    if i < 0:
+        return None
+    n = struct.unpack("<I", b[i + 4:i + 8])[0]
+    return b[i + 8:i + 8 + n].rstrip(b"\x00").decode("utf-8")
 
 
 def refused(fn, *a, **kw) -> str | None:
@@ -156,6 +167,10 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     check("FOREVER : le mix saisi part dans rekordbox.xml", xml_names().get(Path(predrop).name),
           "FOREVER X SAY MY NAME (No Predrop)")
     check("HOMICIDE n'est pas touché", shown(2), ["HOMICIDE", "HOMICIDE (Extended Mix)"])
+    before, journal = lib_bytes(), len(core.LOG)
+    r = set_mix(1, predrop, "  ( No  Predrop ) ")  # le serveur nettoie : c'est le même nom
+    check("le même nom une fois nettoyé par le serveur (espaces, parenthèses autour) : rien d'écrit, rien au Journal",
+          (r["version"]["name"], lib_bytes() == before, core.LOG[journal:]), ("FOREVER X SAY MY NAME (No Predrop)", True, []))
     set_mix(1, predrop, "")
     check("un nom vide remet la devinette", shown(1), ["FOREVER X SAY MY NAME", "FOREVER X SAY MY NAME (without predrop)"])
 
@@ -351,6 +366,34 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     copy = (by_id(1).get("mirror") or {}).get(renamed)
     check("dossier AIFF : la copie porte le même nom", (bool(copy), tag_title(copy) if copy else None),
           (True, "FOREVER X SAY MY NAME (No Predrop)"))
+
+    # ── tag titre déjà écrit : il suit le nom de mix saisi (fichier et copie AIFF) s'il vaut l'ancien nom affiché ; ──
+    #    un titre que tu as mis toi-même reste ──────────────────────────────────────────────────────────────────────
+    SN = "HARDSOK - SAY MY NAME"
+    say = son(9, "HARDSOK", "SAY MY NAME", wav(f"{SN}.wav", 34), wav(f"{SN} (without predrop).wav", 36),
+              wav(f"{SN} (Extended Mix).wav", 38), duration=34)
+    lib = core.load_lib()
+    lib["tracks"].append(say)
+    core.save_lib(lib)
+    nopre, ext9 = say["alt_paths"]
+    tags.tag_file(Path(nopre), say, "SAY MY NAME (without predrop)", None, "image/jpeg")  # le nom deviné, écrit avant
+    tags.tag_file(Path(ext9), say, "Mon edit du samedi", None, "image/jpeg")              # un titre à toi
+    core.write_json(core.CONFIG_PATH, {**cfg, "aiff_dir": str(TMP / "sons AIFF"), "write_tags": True, "aiff_enabled": True})
+    api.api_build_aiff()
+    copies = by_id(9).get("mirror") or {}
+    titles = lambda p: (tag_title(p), info_title(p), tag_title(copies.get(p)) if copies.get(p) else None)  # noqa: E731
+    set_mix(9, nopre, "No Predrop")
+    check("mix saisi : le titre déjà écrit (l'ancien nom deviné) suit, dans le fichier (ID3, bloc INFO) et sa copie AIFF",
+          titles(nopre), ("SAY MY NAME (No Predrop)",) * 3)
+    set_mix(9, ext9, "Extended")
+    check("mix saisi : un titre que tu as mis toi-même reste, dans le fichier et sa copie AIFF", titles(ext9),
+          ("Mon edit du samedi",) * 3)
+    set_mix(9, nopre, "")
+    check("mix remis à la devinette : le titre revient au nom deviné", titles(nopre), ("SAY MY NAME (without predrop)",) * 3)
+    core.write_json(core.CONFIG_PATH, {**cfg, "aiff_dir": str(TMP / "sons AIFF"), "write_tags": False, "aiff_enabled": True})
+    set_mix(9, nopre, "NP")
+    check("réglage « taguer les fichiers » coupé : le fichier n'est pas touché, sa copie AIFF suit", titles(nopre),
+          ("SAY MY NAME (without predrop)", "SAY MY NAME (without predrop)", "SAY MY NAME (NP)"))
 finally:
     rekordbox.flush_export()  # un export demandé par une action ou la synchro, avant d'effacer le dossier jetable
     shutil.rmtree(TMP, ignore_errors=True)
