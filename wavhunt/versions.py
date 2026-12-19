@@ -32,8 +32,8 @@ grille et tonalité par fichier).
     versions passent au son gardé (« Prendre » de l'écran Doublons) : l'entrée va avec lui (give).
   - Purgé (prune), seulement les entrées réellement mortes : fichier sorti des versions (« Ce n'est pas une
     version… », remix sorti : api._unfile_version, après un aperçu qui annonce le nom perdu), mis de côté (écran
-    Doublons), remplacé ou délié, oublié par la synchro (disparu, dossier présent), supprimé par le nettoyage des
-    fichiers non liés.
+    Doublons), remplacé ou délié, oublié par la synchro (disparu, dossier présent ; principal disparu remplacé par
+    un autre fichier pendant le délai de grâce), supprimé par le nettoyage des fichiers non liés.
   - Reconstruit depuis SoundCloud (library.build_entry) : la table est reprise telle quelle.
   - Limite connue : une version renommée sur le disque avant d'avoir été analysée (ou analyse coupée) n'a pas
     d'empreinte dans keys.json, donc sync.find_moved ne la retrouve pas ; elle revient comme fichier non lié et son nom

@@ -274,6 +274,18 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     t = by_id(3)
     check("principale disparue : l'Extended Mix devient principale et garde son nom de mix, l'ancienne principale perd le sien",
           (Path(t["local_path"]).name, mixes()), (Path(speed["alt_paths"][0]).name, ["Ext", "VIP Mix"]))
+    noise = son(10, "KUKO", "NOISE", wav("KUKO - NOISE.wav", 40), duration=40)
+    lib = core.load_lib()
+    lib["tracks"].append(noise)
+    core.save_lib(lib)
+    FakeSoundCloud.RAWS.append(raw(10, "KUKO - NOISE", 40))
+    set_mix(10, noise["local_path"], "Original")
+    Path(noise["local_path"]).unlink()        # la principale disparaît (délai de grâce) ; un autre fichier arrive
+    arrived = wav("KUKO - NOISE (master).wav", 40)
+    sync.sync(download=False, covers=False)
+    t = by_id(10)
+    check("délai de grâce : un autre fichier remplace la principale disparue ; l'entrée de l'ancienne est purgée tout de "
+          "suite", (Path(t["local_path"]).name, t.get("version_data")), (Path(arrived).name, {}))
 
     # ── écran Doublons : le fichier mis de côté perd son nom de mix, le fichier gardé garde le sien ─────────────────
     RA = "KUKO - RAVE ALARM"

@@ -307,7 +307,8 @@ your choice, not a cache, so
   the 3-sync grace for a missing main file);
 - it goes only when the file is no longer a version of the track: *Ce n'est pas une version…*, a remix taken out, a
   file set aside on the *Doublons* screen, a file replaced or unlinked, a file the sync forgets (gone, its folder still
-  there), a file deleted by the clean-up of unlinked files;
+  there, or a missing main file another file replaces during its 3-sync grace), a file deleted by the clean-up of
+  unlinked files;
 - it's refused for a file that isn't one of the track's versions, and while a sync is running. Typing the same name
   again (extra spaces, parentheses around it) changes nothing.
 

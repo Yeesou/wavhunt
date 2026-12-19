@@ -7,8 +7,9 @@ Fichiers liés (reconcile_local) :
     à la main, nom du mix saisi, fichiers ignorés, analyse et réglages repris de rekordbox) ; jamais un fichier déjà
     cité ailleurs ;
   - fichier principal introuvable : lien gardé tant que son dossier manque (disque débranché), sinon pendant
-    MISSING_SYNCS synchros (marqué « missing », pas en local ; un autre fichier qui lui correspond peut le remplacer),
-    puis retiré, et une autre version encore présente devient le principal ;
+    MISSING_SYNCS synchros (marqué « missing », pas en local ; un autre fichier qui lui correspond peut le remplacer :
+    le nom du mix saisi du principal disparu est alors oublié tout de suite), puis retiré, et une autre version encore
+    présente devient le principal ;
   - autre version ou fichier remplacé introuvable : oublié, sauf si son dossier manque ; le nom du mix saisi d'un
     fichier oublié l'est aussi (versions.prune), celui d'un fichier gardé reste.
 La synchro travaille sur une copie prise au début ; à la fin, merge_tracks garde ce qui a été enregistré entre-temps."""
@@ -253,6 +254,7 @@ def reconcile_local(entries: list[dict], cfg: dict, ignored=()) -> tuple[int, in
         idx[tid].pop("missing", None)
         idx[tid]["local_path"] = f["path"]
         idx[tid]["match"] = {"method": "auto", "score": s, "at": now_iso()}
+        versions.prune(idx[tid])  # son « grace » : le nom de mix du principal disparu qu'il remplace part maintenant
         states[tid] = "present"
         linked.add(norm_path(f["path"]))
         n += 1
