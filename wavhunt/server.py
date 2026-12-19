@@ -110,8 +110,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"peaks": waveform(p) if ok else None})
             if u.path == "/api/key-passages":
                 return self._json(api_key_passages(int(q["id"][0])))
-            if u.path == "/api/segment":  # extrait audio pour l'éditeur de grille (+ durée totale du fichier)
-                wav, total = api_segment(int(q["id"][0]), float(q.get("start", ["0"])[0]), float(q.get("dur", ["24"])[0]))
+            if u.path == "/api/segment":  # extrait audio (ou son entier) pour l'éditeur de grille (+ durée totale du fichier)
+                whole = q.get("whole", ["0"])[0] in ("1", "true", "oui")
+                wav, total = api_segment(int(q["id"][0]), float(q.get("start", ["0"])[0]),
+                                         float(q.get("dur", ["24"])[0]), whole=whole)
                 return self._send(200, wav, "audio/wav", {"X-Duration": f"{total:.3f}"})
             if u.path == "/api/candidates":
                 return self._json(api_candidates(int(q["id"][0])))
