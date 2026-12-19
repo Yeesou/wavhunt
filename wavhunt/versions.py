@@ -2,9 +2,11 @@
 
 Module pur : ni réseau ni écriture, il ne lit que des noms (titre et artiste du son, noms de ses fichiers).
 library.json reste la source de vérité sur les fichiers : local_path (version principale), puis alt_paths (autres
-versions), dans cet ordre. La liste des sons (une ligne par version : api.annotate_keys les renvoie avec leur fichier,
+versions), dans cet ordre. La liste des sons (une ligne par version : api.track_view les renvoie avec leur fichier,
 leur durée, leur tonalité et leur BPM), le lecteur, rekordbox.xml et le tag titre écrit dans les fichiers (et leurs
-copies AIFF) prennent leur nom ici, pour qu'une version porte le même nom partout.
+copies AIFF) prennent leur nom ici, pour qu'une version porte le même nom partout. Un son sans fichier principal
+(disparu, ou pris par un autre son) n'a aucune version pour rekordbox.xml et les tags (of) ; la liste montre quand
+même ses autres versions (others), jusqu'à ce que la synchro en promeuve une.
 
 Nom affiché :
   - la version principale porte le titre du son tel quel (un son à une seule version garde donc son nom) ;
@@ -69,21 +71,32 @@ def _strip_artist(stem: str, artist: str | None) -> str:
 
 def _version(t: dict, path: str, main: bool) -> dict:
     title = t.get("title") or ""
-    mix = guess_mix(path, title) or (ORIGINAL_MIX if main else None)
+    guessed = guess_mix(path, title)
+    mix = guessed or (ORIGINAL_MIX if main else None)
     if main:
         name = t.get("title")
     elif mix and title:
         name = f"{title} ({mix})"
     else:  # à nommer (ou son sans titre) : le nom du fichier
         name = _strip_artist(Path(path).stem, t.get("artist"))
-    return {"path": path, "main": main, "mix": mix, "state": GUESSED if mix else UNNAMED, "name": name}
+    return {"path": path, "main": main, "mix": mix, "state": GUESSED if mix else UNNAMED, "name": name,
+            "mix_default": main and not guessed}
 
 
 def of(t: dict) -> list[dict]:
-    """Les versions du son `t`, la principale d'abord : {"path", "main", "mix", "state", "name"}."""
+    """Les versions du son `t`, la principale d'abord : {"path", "main", "mix", "state", "name", "mix_default"}.
+    mix_default : le mix est l'« Original Mix » par défaut de la principale, absent du nom de son fichier (la liste
+    ne le cherche pas : il n'est affiché nulle part). Sans fichier principal : aucune (voir others)."""
     if not t.get("local_path"):
         return []
-    return [_version(t, t["local_path"], True)] + [_version(t, a, False) for a in t.get("alt_paths") or []]
+    return [_version(t, t["local_path"], True)] + others(t)
+
+
+def others(t: dict) -> list[dict]:
+    """Les autres versions du son `t` (alt_paths), nommées comme dans of(), même quand il n'a plus de fichier
+    principal (disparu, ou pris par un autre son) : la liste leur garde leur ligne jusqu'à ce que la synchro en
+    promeuve une. rekordbox.xml et les tags ne prennent que of()."""
+    return [_version(t, a, False) for a in t.get("alt_paths") or []]
 
 
 def name_of(t: dict, path) -> str | None:

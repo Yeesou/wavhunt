@@ -315,7 +315,7 @@ $("#keyNot").addEventListener("click", e => { const b = e.target.closest("[data-
 $("#onlyCheck").addEventListener("change", e => { S.onlyCheck = e.target.checked; persist(); renderTracksHead(); renderRows(); });
 $("#btnXml").addEventListener("click", () => api("/api/rekordbox", {}).then(r => toast("rekordbox.xml généré : " + r.path)).catch(e => toast(e.message, true)));
 $("#btnCopy").addEventListener("click", async () => {
-  const miss = sortRows(visibleRows(), S.sort).map(r => r.t).filter(t => t.status !== "local");  // sans fichier : une ligne par son
+  const miss = missingTracks();
   const txt = miss.map(t => `${t.artist} - ${t.title}\t${STATUS[t.status].label}\t${t.acquire_url || t.url}`).join("\n");
   try { await navigator.clipboard.writeText(txt); toast(`${miss.length} son(s) manquant(s) copiés`); } catch { toast("Copie impossible", true); }
 });

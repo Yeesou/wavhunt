@@ -3,8 +3,10 @@
     python tests/test_library_versions.py
 
 Monte une petite bibliothèque dans un dossier temporaire (données de l'app et dossier de sons, de vrais petits WAV),
-puis appelle la vraie route de la bibliothèque (api.api_library). WAVHUNT_DATA pointe vers ce dossier avant d'importer
-Wavhunt, et le script s'arrête s'il voit les vraies données. Sort avec un code non nul si un test échoue.
+puis appelle les vraies routes (api.api_library, et la tonalité, la grille et « Principale », qui renvoient ou changent
+un son). Les compteurs que la liste fait sur ces entrées sont vérifiés par node tests/test_list_rows.js. WAVHUNT_DATA
+pointe vers ce dossier avant d'importer Wavhunt, et le script s'arrête s'il voit les vraies données. Sort avec un code
+non nul si un test échoue.
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ from wavhunt import core  # noqa: E402
 if Path(core.DATA).resolve() != (TMP / "data").resolve():
     sys.exit(f"Arrêt : les données de l'app ne sont pas dans le dossier jetable ({core.DATA})")
 
-from wavhunt import api, keys  # noqa: E402
+from wavhunt import api, keys, rekordbox  # noqa: E402
 
 RESULTS = {"PASS": 0, "FAIL": 0}
 SONS = TMP / "sons"
@@ -129,13 +131,16 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     check("une version au mix introuvable : « à nommer », avec le nom de son fichier sans l'artiste",
           [(v["name"], v["state"]) for v in by[4]["versions"]],
           [("DJ GOT US FALLING IN LOVE AGAIN", "guessed"), ("DJ GOT US FALLING IN LOVE AGAIN (2)", "unnamed")])
-    check("un son sans fichier, ou dont le fichier principal a disparu : aucune version (une seule ligne)",
-          (by[5]["versions"], by[6]["versions"]), ([], []))
-    counts = {}
-    for x in lib["tracks"]:
-        counts[x["status"]] = counts.get(x["status"], 0) + 1
-    check("compteurs par statut : un par son, quel que soit son nombre de versions",
-          (len(lib["tracks"]), counts), (6, {"local": 4, "buy": 1, "none": 1}))
+    check("un son sans fichier : aucune version (une seule ligne, sans fichier)", by[5]["versions"], [])
+    check("fichier principal disparu : son autre version garde sa ligne et son nom, avec son fichier, jusqu'à la synchro",
+          [(Path(v["path"]).name, v["main"], v["name"], round(v.get("duration") or 0, 1), (v.get("file") or {}).get("ext"))
+           for v in by[6]["versions"]], [("KUKO - SPEED (Extended Mix).wav", False, "SPEED (Extended Mix)", 4.0, "wav")])
+    # les compteurs (barre latérale, puces de statut, total) sont faits par la liste sur ces entrées :
+    # test_list_rows.js vérifie qu'ils comptent les sons et pas les lignes ; ici, ce que l'API leur donne
+    check("une entrée par son (6), qui porte ses versions (8) : plus de lignes que de sons",
+          (len(lib["tracks"]), sum(len(x["versions"]) for x in lib["tracks"])), (6, 8))
+    check("statut de chaque son : celui de son fichier principal, jamais d'une autre version (SPEED : disparu)",
+          {x["id"]: x["status"] for x in lib["tracks"]}, {1: "local", 2: "local", 3: "local", 4: "local", 5: "buy", 6: "none"})
     check("la bibliothèque n'est pas réécrite par l'affichage", lib_bytes() == before, True)
 
     # ── fichier principal en FLAC : son format enregistré (sans durée, comme à la liaison), sa durée mesurée ─────────
@@ -149,7 +154,56 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     vs = next(x for x in api.api_library()["tracks"] if x["id"] == 7)["versions"]
     check("principal en FLAC : le format enregistré pour le son, la durée mesurée dans le fichier",
           [((v["file"] or {}).get("ext"), round(v.get("duration") or 0, 1)) for v in vs], [("flac", 4.0), ("wav", 3.0)])
+
+    # ── un son renvoyé par une route (tonalité, grille) : tel que la bibliothèque le montre ───────────────────────
+    # l'interface le recopie sur ses lignes : une version supprimée ne doit pas revenir avec un bouton de lecture
+    fate = son(8, "Sefa", "Fate", wav("Sefa - Fate.wav", 3), wav("Sefa - Fate (Extended Mix).wav", 4),
+               wav("Sefa - Fate (Radio Edit).wav", 2))
+    lost = son(9, "Sefa", "Ghost", wav("Sefa - Ghost.wav", 3), wav("Sefa - Ghost (Extended Mix).wav", 4))
+    lib = core.load_lib()
+    lib["tracks"] += [fate, lost]
+    core.save_lib(lib)
+    os.remove(fate["alt_paths"][0])  # supprimés hors de Wavhunt
+    os.remove(lost["local_path"])
+    shown = lambda x: (x["local_path"], x["alt_paths"], x["status"], [v["name"] for v in x.get("versions") or []])  # noqa: E731
+    want = (fate["local_path"], fate["alt_paths"][1:], "local", ["Fate", "Fate (Radio Edit)"])
+    check("bibliothèque : la version supprimée n'a plus de ligne",
+          shown(next(x for x in api.api_library()["tracks"] if x["id"] == 8)), want)
+    check("tonalité corrigée : le son renvoyé n'a pas la version supprimée", shown(api.api_track({"id": 8, "key": "6A"})["track"]), want)
+    check("grille calée : le son renvoyé n'a pas la version supprimée",
+          shown(api.api_grid({"id": 8, "bpm": 150, "inizio": 0.1, "battito": 1})["track"]), want)
+    check("library.json garde sa référence (la synchro l'oublie, pas l'affichage)",
+          next(x for x in core.load_lib()["tracks"] if x["id"] == 8)["alt_paths"], fate["alt_paths"])
+    r = api.api_track({"id": 9, "key": "6A"})["track"]
+    check("tonalité corrigée, fichier principal supprimé : le son renvoyé n'est plus en local, son autre version reste",
+          (r["local_path"], r.get("missing_file"), r["status"], [v["name"] for v in r["versions"]]),
+          (None, lost["local_path"], "none", ["Ghost (Extended Mix)"]))
+
+    # ── son sans fichier principal (pris par un autre son) qui garde une autre version : « Principale » la promeut ──
+    cfg["detect_keys"] = False  # pas d'analyse en tâche de fond lancée par la liaison
+    core.write_json(core.CONFIG_PATH, cfg)
+    orphan = son(10, "Sefa", "Rise", None, wav("Sefa - Rise (Extended Mix).wav", 4), wav("Sefa - Rise (VIP).wav", 3),
+                 wav("Sefa - Rise (Radio Edit).wav", 2))
+    lib = core.load_lib()
+    lib["tracks"].append(orphan)
+    core.save_lib(lib)
+    check("sans fichier principal : ses autres versions ont leur ligne",
+          [v["name"] for v in next(x for x in api.api_library()["tracks"] if x["id"] == 10)["versions"]],
+          ["Rise (Extended Mix)", "Rise (VIP)", "Rise (Radio Edit)"])
+    api.api_link({"id": 10, "alt_remove": orphan["alt_paths"][2]})
+    x = next(x for x in core.load_lib()["tracks"] if x["id"] == 10)
+    check("« Retirer » une de ces versions : les autres restent",
+          (x["local_path"], x["alt_paths"], x["alt_rejected"]), (None, orphan["alt_paths"][:2], orphan["alt_paths"][2:]))
+    api.api_link({"id": 10, "make_main": orphan["alt_paths"][1]})
+    x = next(x for x in core.load_lib()["tracks"] if x["id"] == 10)
+    check("« Principale » sur une autre : elle devient le fichier principal, comme à la synchro",
+          (x["local_path"], x["alt_paths"]), (orphan["alt_paths"][1], orphan["alt_paths"][:1]))
+    api.api_link({"id": 10, "path": None})
+    x = next(x for x in core.load_lib()["tracks"] if x["id"] == 10)
+    check("« Délier » : plus de fichier principal ni d'autre version, comme avant", (x["local_path"], x["alt_paths"]),
+          (None, []))
 finally:
+    rekordbox.flush_export()  # un export demandé par une route, avant d'effacer le dossier jetable
     shutil.rmtree(TMP, ignore_errors=True)
 
 print(f"\n{RESULTS['PASS']} PASS, {RESULTS['FAIL']} FAIL")

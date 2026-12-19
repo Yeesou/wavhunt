@@ -44,10 +44,11 @@ const run = code => vm.runInContext(code, ctx);
 /* ── bibliothèque renvoyée par l'API ──────────────────── */
 const S_ = "D:/Sons/";
 const wav = (bits, khz, size) => ({ext: "wav", lossless: true, bits, sample_rate: khz * 1000, size, lq: false});
-const ver = (p, main, mix, name, duration, file, key, bpm) => ({
-  path: S_ + p, main, mix, state: mix ? "guessed" : "unnamed", name, duration, file,
+const ver = (p, main, mix, name, duration, file, key, bpm, extra = {}) => ({
+  path: S_ + p, main, mix, state: mix ? "guessed" : "unnamed", name, mix_default: false, duration, file,
   key: key ? {camelot: key, src: main ? "manual" : "rekordbox"} : null,
-  grid: bpm ? {bpm, inizio: 0.1, battito: 1, sure: true, src: "rekordbox"} : null, grid_error: null});
+  grid: bpm ? {bpm, inizio: 0.1, battito: 1, sure: true, src: "rekordbox"} : null, grid_error: null, ...extra});
+const DEF = {mix_default: true};  // « Original Mix » par défaut de la principale : absent du nom de son fichier
 function son(id, artist, title, status, versions, extra = {}) {
   const main = versions[0];
   return {id, artist, title, name: `${artist} - ${title}`, status, playlists: ["p1"], genre: "Hardstyle",
@@ -59,10 +60,10 @@ const homicide = son(1, "beebo & Fyloh", "HOMICIDE", "local", [
   ver("beebo & Fyloh - HOMICIDE (DJ Cut Mix).wav", true, "DJ Cut Mix", "HOMICIDE", 180, wav(16, 44.1, 31e6), "5A", 140),
   ver("beebo & Fyloh - HOMICIDE (Extended Mix).wav", false, "Extended Mix", "HOMICIDE (Extended Mix)", 300, wav(24, 48, 86e6), "8A", 150)]);
 const alpha = son(2, "Nik Sitz", "Alpha", "local", [
-  ver("Nik Sitz - Alpha.wav", true, "Original Mix", "Alpha", 240, wav(16, 44.1, 42e6), "1A", 150),
+  ver("Nik Sitz - Alpha.wav", true, "Original Mix", "Alpha", 240, wav(16, 44.1, 42e6), "1A", 150, DEF),
   ver("Nik Sitz - Alpha (Zed Mix).wav", false, "Zed Mix", "Alpha (Zed Mix)", 260, wav(16, 44.1, 46e6), "2A", 152)]);
 const vip = son(3, "Nik Sitz", "Alpha (VIP)", "local", [
-  ver("Nik Sitz - Alpha (VIP).wav", true, "Original Mix", "Alpha (VIP)", 250, wav(16, 44.1, 44e6), "3A", 155)]);
+  ver("Nik Sitz - Alpha (VIP).wav", true, "Original Mix", "Alpha (VIP)", 250, wav(16, 44.1, 44e6), "3A", 155, DEF)]);
 const rave = son(4, "KUKO", "RAVE ALARM", "buy", [], {acquire_url: "https://kuko.bandcamp.com/track/rave-alarm"});
 const tunnel = son(5, "Restricted, Nik Sitz", "Tunnel Vision", "local", [
   ver("Restricted, Nik Sitz - Tunnel Vision (Extended Mix).wav", true, "Extended Mix", "Tunnel Vision", 277, wav(16, 44.1, 49e6), "9A", 160)]);
@@ -115,6 +116,20 @@ check("puces de statut : un par son", [chip("local"), chip("buy")], [4, 1]);
 run("renderSide();");
 check("barre latérale : un par son", ["#mLocal", "#mTotal", "#nAll"].map(s => String(el(s).textContent)), ["4", "5", "5"]);
 
+/* ── fichier principal disparu : ses autres versions gardent leur ligne, jusqu'à la synchro ── */
+rave.versions = [ver("KUKO - RAVE ALARM (Extended Mix).wav", false, "Extended Mix", "RAVE ALARM (Extended Mix)", 330, wav(16, 44.1, 58e6), "4A", 150),
+  ver("KUKO - RAVE ALARM (Radio Edit).wav", false, "Radio Edit", "RAVE ALARM (Radio Edit)", 170, wav(16, 44.1, 30e6))];
+Object.assign(rave, {alt_paths: rave.versions.map(v => v.path), missing_file: S_ + "KUKO - RAVE ALARM.wav"});
+show({q: "rave"});
+check("fichier principal disparu : la ligne du son, sans fichier, puis celles de ses autres versions, qui se jouent",
+  rows().map(r => [r.name, r.play.length > 0, r.dur, r.key, r.bpm]),
+  [["RAVE ALARM", false, "3:30", "", ""], ["RAVE ALARM (Extended Mix)", true, "5:30", "4A", "150"],
+   ["RAVE ALARM (Radio Edit)", true, "2:50", "…", "…"]]);  // Radio Edit : analyse en attente
+check("fichier principal disparu : compté pour un son", [el("#count").textContent, chip("buy")], ["1 son", 1]);
+check("« Copier les manquants » : une fois chaque son", run("missingTracks().map(t => t.title)"), ["RAVE ALARM"]);
+Object.assign(rave, {versions: [], alt_paths: []});
+delete rave.missing_file;
+
 /* ── recherche : nom affiché et artiste ───────────────── */
 show({q: "extended"});
 check("« extended » trouve les Extended Mix (autre version, ou version principale)", names(),
@@ -123,6 +138,11 @@ check("« extended » : compteurs sur les sons trouvés", [el("#count").textCont
 show({q: "homicide"});
 check("« homicide » montre toutes les versions de HOMICIDE, comptées pour un son",
   [names(), el("#count").textContent], [["HOMICIDE", "HOMICIDE (Extended Mix)"], "1 son"]);
+show({q: "original"});
+check("« original » : l'Original Mix par défaut, absent du nom du fichier, n'est pas cherché", names(), []);
+show({q: "mix"});
+check("« mix » : seulement les mix lus dans les noms de fichiers", names(),
+  ["Alpha (Zed Mix)", "HOMICIDE", "HOMICIDE (Extended Mix)", "Tunnel Vision"]);
 show({q: "fyloh extended"});
 check("nom affiché et artiste ensemble", names(), ["HOMICIDE (Extended Mix)"]);
 show({statuses: ["buy"]});
@@ -138,6 +158,11 @@ check("à égalité, tri inversé : toujours ensemble, la principale d'abord", n
 show({sort: {key: "duration", dir: 1}});
 check("le tri s'applique aux lignes : chaque version à sa durée", names(),
   ["HOMICIDE", "RAVE ALARM", "Alpha", "Alpha (VIP)", "Alpha (Zed Mix)", "Tunnel Vision", "HOMICIDE (Extended Mix)"]);
+alpha.versions.forEach(v => { v.was = v.duration; v.duration = null; });  // fichiers qui ne donnent pas leur durée
+show({sort: {key: "duration", dir: 1}, q: "alpha"});
+check("durée inconnue : celle de SoundCloud pour la principale seulement, « — » (et inconnue au tri) pour une autre version",
+  rows().map(r => [r.name, r.dur]), [["Alpha (Zed Mix)", "—"], ["Alpha", "3:30"], ["Alpha (VIP)", "4:10"]]);
+alpha.versions.forEach(v => { v.duration = v.was; delete v.was; });
 show({sort: {key: "bpm", dir: 1}, q: "alpha"});
 check("tri par BPM : celui de chaque version", names(), ["Alpha", "Alpha (Zed Mix)", "Alpha (VIP)"]);
 show({sort: {key: "title", dir: 1}});

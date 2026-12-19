@@ -29,17 +29,34 @@ from .rekordbox import aiff_folder, export_now, export_soon, mirror_library, mir
 from . import analysis, cleanup, rbimport
 
 
+def track_view(t: dict, cfg: dict) -> dict:
+    """Le son `t` tel que l'interface le montre, calculé à la volée et jamais enregistré (modifie `t`, une copie lue
+    pour l'affichage, après tout save_lib). Un fichier principal disparu est vidé (local_path, gardé dans
+    missing_file : le son n'est plus en local), une cover disparue oubliée, une autre version disparue écartée ;
+    puis le statut, et la tonalité, le BPM et les versions (annotate_keys). La bibliothèque et les routes qui
+    renvoient un son (tonalité, grille) passent toutes par ici : l'interface recopie ce son sur ses lignes. Lit les
+    fichiers (existence, durée, qualité) : à appeler hors de LOCK quand c'est possible."""
+    lp = t.get("local_path")
+    if lp and not Path(lp).exists():
+        t["missing_file"], t["local_path"], t["file"] = lp, None, None
+    if t.get("cover_path") and not Path(t["cover_path"]).is_file():
+        t["cover_path"] = None  # supprimée : l'interface utilise l'artwork SoundCloud, la synchro la retélécharge
+    t["alt_paths"] = [p for p in t.get("alt_paths") or [] if Path(p).exists()]
+    derive(t)
+    return annotate_keys(t, cfg)
+
+
 def annotate_keys(t: dict, cfg: dict) -> dict:
-    """Tonalité, BPM et fichier du son et de chacune de ses versions, pour l'interface (calculés à la volée, pas
-    enregistrés). t["versions"] : les versions du module versions (la principale d'abord, avec leur nom affiché),
-    chacune avec son fichier (format, qualité), sa durée, sa tonalité et sa grille : une ligne de la liste par
-    version. La principale reprend la tonalité et la grille du son (key, grid)."""
+    """Tonalité, BPM et fichier du son et de chacune de ses versions, pour l'interface (voir track_view).
+    t["versions"] : les versions du module versions (la principale d'abord, avec leur nom affiché), chacune avec son
+    fichier (format, qualité), sa durée, sa tonalité et sa grille : une ligne de la liste par version. La principale
+    reprend la tonalité et la grille du son (key, grid). Sans fichier principal (disparu, ou pris par un autre son) :
+    ses autres versions encore là (versions.others), jusqu'à ce que la synchro en promeuve une."""
     on = cfg.get("detect_keys", True)
     t["key"] = _key_view(t, t.get("local_path"), on)
-    t["alt_keys"] = {p: keys.file_key(t, p) for p in t.get("alt_paths") or []} if on else {}
-    main = _grid_view(t, t["local_path"], on) if t.get("local_path") else (None, None, None)
+    main =_grid_view(t, t["local_path"], on) if t.get("local_path") else (None, None, None)
     t["grid"], t["grid_auto"], t["grid_error"] = main
-    t["versions"] = versions.of(t)
+    t["versions"] = versions.of(t) if t.get("local_path") else versions.others(t)
     for v in t["versions"]:
         if v["main"]:
             v.update(key=t["key"], grid=t["grid"], grid_error=t["grid_error"])
@@ -89,18 +106,11 @@ def api_library() -> dict:
     remixes = _remixes_to_unfile(lib, cfg)
     linked = set()
     for t in lib["tracks"]:
-        lp = t.get("local_path")
-        if lp and not Path(lp).exists():
-            t["missing_file"], t["local_path"], t["file"] = lp, None, None
-        if t.get("cover_path") and not Path(t["cover_path"]).is_file():
-            t["cover_path"] = None  # supprimée : l'interface utilise l'artwork SoundCloud, la synchro la retélécharge
+        track_view(t, cfg)
         if t.get("local_path"):
             linked.add(norm_path(t["local_path"]))
-        t["alt_paths"] = [p for p in t.get("alt_paths") or [] if Path(p).exists()]
         linked |= {norm_path(p) for p in t["alt_paths"]}
         linked |= {norm_path(p) for p in (t.get("mirror") or {}).values()}  # copies AIFF : pas des « non liés »
-        derive(t)
-        annotate_keys(t, cfg)
     orphans = [f for f in scan_files(cfg["tracks_dir"], AUDIO_EXT) if norm_path(f["path"]) not in linked]
     replaced = {norm_path(p): t for t in lib["tracks"] for p in t.get("replaced_files") or []}
     try:  # doublons d'un fichier gardé : bouton « Supprimer » (la même sélection que la suppression, revérifiée alors)
@@ -148,8 +158,6 @@ def _after_change(lib, cfg, t):
     if cfg.get("write_tags") and t.get("local_path"):  # réglage « taguer les nouveaux fichiers » (avec la tonalité)
         tag_track_files(t, cfg, analyze=True)
     t["file"] = probe_audio(Path(t["local_path"]), t.get("duration"), cfg["lq_kbps"]) if t.get("local_path") else None
-    if not t.get("local_path"):
-        t["alt_paths"] = []
     if cfg.get("aiff_enabled") and t.get("local_path"):  # la copie AIFF suit le nouveau fichier
         try:
             mirror_track(t, cfg, mirror_taken(lib, t))
@@ -305,7 +313,7 @@ def api_grid(body: dict) -> dict:
         export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
     log(f"Grille de « {t.get('title')} » : " + ("celle de l'analyse" if body.get("reset") else
         f"calée à la main ({t['grid_manual']['bpm']:g} BPM, premier temps à {t['grid_manual']['inizio'] * 1000:.0f} ms)"))
-    return {"ok": True, "track": annotate_keys(t, cfg), "tag_error": tag_error}
+    return {"ok": True, "track": track_view(t, cfg), "tag_error": tag_error}  # enregistré : hors du verrou
 
 
 def _set_key(lib, cfg, t, camelot) -> None:
@@ -336,7 +344,10 @@ def _set_key(lib, cfg, t, camelot) -> None:
 
 
 def api_track(body: dict) -> dict:
+    """{id, forget: true} annule un ajout à la main ; {id, key} corrige la tonalité ; {id, notes | ignored | wanted}.
+    Renvoie le son tel que la bibliothèque le montre (track_view), calculé une fois enregistré, hors du verrou."""
     require_idle()
+    cfg = load_config()
     with LOCK:
         lib = load_lib()
         t = find_track(lib, int(body["id"]))
@@ -354,33 +365,32 @@ def api_track(body: dict) -> dict:
             log(f"Retiré de ta liste : {t.get('name')} (fichier conservé)")
             return {"ok": True, "forgotten": gone}
         if "key" in body:  # tonalité corrigée à la main ; null = revenir à l'analyse
-            cfg = load_config()
             _set_key(lib, cfg, t, body["key"] or None)
             derive(t)
             save_lib(lib)
             export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
             log(f"Tonalité de « {t.get('title')} » : " + (f"{keys.classic(t['key_manual'])} ({t['key_manual']}), "
                                                             f"corrigée à la main" if t["key_manual"] else "celle de l'analyse"))
-            return {"ok": True, "track": annotate_keys(t, cfg)}
-        if "notes" in body:
-            t["notes"] = str(body["notes"])[:4000]
-        if "ignored" in body:
-            t["ignored"] = bool(body["ignored"])
-        if "wanted" in body:
-            t["wanted"] = bool(body["wanted"])
-            if t["wanted"] and not t.get("local_path") and t.get("purchase_url"):
-                # on regarde tout de suite où mène son Buy it (les likes « à trier » ne sont pas analysés)
-                cache = read_json(LINKS_PATH, {})
-                s = requests.Session()
-                s.headers["User-Agent"] = UA
-                sc_dl = t.get("acquire") == "sc_download"
-                t.update(classify({"purchase_url": t["purchase_url"], "purchase_title": t.get("purchase_title"),
-                                   "downloadable": sc_dl, "has_downloads_left": sc_dl},
-                                  lambda u: inspect_link(u, cache, s)))
-                write_json(LINKS_PATH, cache)
-        derive(t)
-        save_lib(lib)
-    return {"ok": True, "track": t}
+        else:
+            if "notes" in body:
+                t["notes"] = str(body["notes"])[:4000]
+            if "ignored" in body:
+                t["ignored"] = bool(body["ignored"])
+            if "wanted" in body:
+                t["wanted"] = bool(body["wanted"])
+                if t["wanted"] and not t.get("local_path") and t.get("purchase_url"):
+                    # on regarde tout de suite où mène son Buy it (les likes « à trier » ne sont pas analysés)
+                    cache = read_json(LINKS_PATH, {})
+                    s = requests.Session()
+                    s.headers["User-Agent"] = UA
+                    sc_dl = t.get("acquire") == "sc_download"
+                    t.update(classify({"purchase_url": t["purchase_url"], "purchase_title": t.get("purchase_title"),
+                                       "downloadable": sc_dl, "has_downloads_left": sc_dl},
+                                      lambda u: inspect_link(u, cache, s)))
+                    write_json(LINKS_PATH, cache)
+            derive(t)
+            save_lib(lib)
+    return {"ok": True, "track": track_view(t, cfg)}  # enregistré : hors du verrou
 
 
 def _give_mirror(o: dict, keep: dict | None, p) -> None:
@@ -490,7 +500,9 @@ def _unmark_replaced(lib: dict, p) -> None:
 
 def api_link(body: dict) -> dict:
     """{id, path} lie un fichier ; {id, path, alt: true} l'ajoute comme autre version ;
-    {id, alt_remove: path} retire une autre version ; {id, path: null} délie ; {id, make_main: path} échange.
+    {id, alt_remove: path} retire une autre version (les autres restent, même sans fichier principal) ;
+    {id, path: null} délie (le fichier principal et les autres versions) ; {id, make_main: path} échange (sans
+    fichier principal, pris par un autre son : cette version le devient, comme à la synchro).
     {id, path, take_alts: true} (« Prendre » de l'écran Doublons, même morceau) : le son qui avait ce fichier lui
     donne aussi ses autres versions. Le fichier garde sa copie AIFF ; une grille calée à la main suit quand c'est
     sûr (même mix, même calage) ; sinon `grid: "perdue"` (elle reste enregistrée, pour l'ancien fichier)."""
@@ -509,10 +521,12 @@ def api_link(body: dict) -> dict:
             p = norm_path(body["make_main"])
             alts = t.get("alt_paths") or []
             new_main = next((a for a in alts if norm_path(a) == p), None)
-            if not new_main or not t.get("local_path"):
+            if not new_main:
                 raise ApiError("Ce fichier n'est pas une autre version de ce son")
-            grid = _grid_follow(t, t["local_path"], new_main)
-            t["alt_paths"] = [a for a in alts if a != new_main] + [t["local_path"]]
+            if t.get("local_path"):
+                grid = _grid_follow(t, t["local_path"], new_main)
+            # sans fichier principal (pris par un autre son) : cette version le devient, comme à la synchro
+            t["alt_paths"] = [a for a in alts if a != new_main] + ([t["local_path"]] if t.get("local_path") else [])
             t["local_path"] = new_main
             t["match"] = {"method": "manual", "at": now_iso()}
         elif path:
@@ -545,8 +559,8 @@ def api_link(body: dict) -> dict:
                         + (f", ancien fichier conservé : {Path(previous).name}" if previous and norm_path(previous) != norm_path(p) else "")
                         + {"suit": ", grille calée à la main reportée", "perdue": " · ⚠ la grille calée à la main ne suit pas"
                            " (calage différent ou pas encore analysé) : recale-la"}.get(grid, ""))
-        else:
-            t["local_path"] = None
+        else:  # délié : ses autres versions repartent avec lui dans Fichiers non liés
+            t["local_path"], t["alt_paths"] = None, []
             t["match"] = {"method": "unlinked", "at": now_iso()}
         _after_change(lib, cfg, t)
     if note:

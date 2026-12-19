@@ -70,8 +70,9 @@ const isNew = t => (LIB.last_sync?.added_ids || []).includes(t.id);
 const ext = u => `target="_blank" rel="noopener" href="${esc(u)}"`;
 const svcName = (t, url) => (t.stores || []).find(s => s.url === url)?.name || host(url);
 const stPill = t => `<span class="st ${STATUS[t.status].cls}"><i class="led"></i>${STATUS[t.status].label}</span>`;
-/* recherche dans un son ; avec une version (liste des sons) : son nom affiché et son mix à la place du titre, sa tonalité */
-const matchQ = (t, q, v = null) => !q || norm(q).split(/\s+/).every(w => norm([t.name, t.artist, v ? `${v.name} ${v.mix || ""}` : t.title, t.uploader, t.genre, t.label, t.notes, t.tags, keyWords(v || t)].join(" ")).includes(w));
+/* recherche dans un son ; avec une version (liste des sons) : son nom affiché et son mix à la place du titre (pas
+   l'« Original Mix » par défaut, absent du nom du fichier et affiché nulle part), sa tonalité */
+const matchQ = (t, q, v = null) => !q || norm(q).split(/\s+/).every(w => norm([t.name, t.artist, v ? `${v.name} ${v.mix_default ? "" : v.mix || ""}` : t.title, t.uploader, t.genre, t.label, t.notes, t.tags, keyWords(v || t)].join(" ")).includes(w));
 
 /* ── tonalité (Camelot 1A-12A mineures, 1B-12B majeures ; même ordre que wavhunt/keydetect.py) ── */
 const CAMELOT = [...Array(24)].map((_, i) => `${i % 12 + 1}${i < 12 ? "A" : "B"}`);
@@ -86,13 +87,13 @@ const keyUnsure = k => !!k && k.src === "auto" && k.conf != null && k.conf < KEY
 // à vérifier à l'oreille : tonalité incertaine, ou kick pas assez régulier (rekordbox garde sa grille)
 const needsCheck = t => !!t.local_path && !t.triage && !t.removed && (keyUnsure(t.key) || (!!t.grid && !t.grid.sure));
 const fmtBpm = b => b == null ? "" : Math.abs(b - Math.round(b)) < 0.001 ? String(Math.round(b)) : b.toFixed(2);
-/* BPM d'un son, ou d'une de ses versions `v` : un clic ouvre l'éditeur de grille, qui ne cale encore que le fichier
-   principal (le BPM d'une autre version est seulement affiché) */
-function bpmCell(t, v = null) {
-  const g = v ? v.grid : t.grid, err = v ? v.grid_error : t.grid_error, edit = !v || v.main;
+/* BPM de la version `v` du son `t` (une ligne de la liste, son fichier est là) : un clic ouvre l'éditeur de grille, qui
+   ne cale encore que le fichier principal (le BPM d'une autre version est seulement affiché) */
+function bpmCell(t, v) {
+  const g = v.grid, err = v.grid_error, edit = v.main;
   if (!g) {
-    const waiting = !err && t.local_path && LIB.keys?.enabled && !LIB.keys.unavailable;
-    if (err && t.local_path) return edit ? `<button class="bpm-btn faint" data-grid="${t.id}" title="${esc(err)} · clique pour caler la grille à la main">—</button>`
+    const waiting = !err && LIB.keys?.enabled && !LIB.keys.unavailable;
+    if (err) return edit ? `<button class="bpm-btn faint" data-grid="${t.id}" title="${esc(err)} · clique pour caler la grille à la main">—</button>`
       : `<span class="faint" title="${esc(err)}">—</span>`;
     return `<span class="faint" title="${esc(waiting ? "Analyse en attente" : "")}">${waiting ? "…" : "—"}</span>`;
   }
@@ -104,10 +105,10 @@ function bpmCell(t, v = null) {
   return edit ? `<button class="bpm-btn ${cls}" data-grid="${t.id}" title="${esc(tip)} · clique pour vérifier ou caler la grille">${fmtBpm(g.bpm)}${g.sure ? "" : "?"}</button>`
     : `<span class="bpm-val ${cls}" title="${esc(tip)}">${fmtBpm(g.bpm)}${g.sure ? "" : "?"}</span>`;
 }
-function keyBadge(t, big = false) {
-  const k = t.key;
+/* tonalité `k` d'un fichier qui est là (une version d'un son) ; sans tonalité : « … » si l'analyse est en attente */
+function keyBadge(k, big = false) {
   if (!k || !k.camelot) {
-    const waiting = !k && t.local_path && LIB.keys?.enabled && !LIB.keys.unavailable;
+    const waiting = !k && LIB.keys?.enabled && !LIB.keys.unavailable;
     return `<span class="faint" title="${esc(k?.error || (waiting ? "Analyse en attente" : ""))}">${waiting ? "…" : "—"}</span>`;
   }
   const unsure = keyUnsure(k);

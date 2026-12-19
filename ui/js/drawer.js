@@ -120,7 +120,7 @@ function keySection(t) {
   const tagNote = k?.tag && k.tag !== k.camelot ? `<p class="muted">Le fichier contenait déjà une tonalité : <b>${esc(fmtKey(k.tag))}</b> (${esc(keyClassic(k.tag))}), écrite par l'artiste, le label ou un autre logiciel. <button class="btn sm" data-key-use="${esc(k.tag)}" data-id="${t.id}">Utiliser celle-ci</button></p>` : "";
   const chosen = k?.src === "manual" || k?.src === "rekordbox";  // corrigée ici ou reprise de rekordbox
   const opt = c => `<option value="${c}" ${chosen && k.camelot === c ? "selected" : ""}>${esc(fmtKey(c))}${LIB.config.key_notation === "classic" ? ` · ${c}` : ` · ${keyClassic(c)}`}</option>`;
-  const alts = Object.entries(t.alt_keys || {}).filter(([, c]) => c);
+  const alts = (t.versions || []).filter(v => !v.main && v.key?.camelot);  // tonalité des autres versions
   const g = t.grid;
   const sent = LIB.config.export_grid ? " Envoyée à rekordbox par rekordbox.xml." : "";
   const first = g ? `premier temps à <span class="num">${(g.inizio * 1000).toFixed(0)} ms</span> (temps ${g.battito} de la mesure)` : "";
@@ -133,13 +133,13 @@ function keySection(t) {
         : `<span class="warn">kick pas assez régulier (écart moyen ${(g.res_ms ?? 0).toFixed(1)} ms) : la grille de rekordbox est gardée. Tu peux la caler toi-même à l'écoute.</span>`}</dd></dl>${gridBtn}`
     : t.grid_error ? `<p class="muted">Grille : ${esc(t.grid_error)}.</p>${gridBtn}` : "";
   return `<section class="d-sec"><h3>Tonalité et tempo</h3>
-    <div class="key-row">${keyBadge(t, true)}${k?.camelot ? `<span class="num">${esc(keyAll(k.camelot))}</span>` : ""}</div>
+    <div class="key-row">${keyBadge(t.key, true)}${k?.camelot ? `<span class="num">${esc(keyAll(k.camelot))}</span>` : ""}</div>
     ${info}${tagNote}
     <label class="key-fix">Corriger <select id="keySel" aria-label="Corriger la tonalité">
       <option value="" ${!chosen ? "selected" : ""}>${k?.auto || (k?.src === "auto" && k.camelot) ? `Analyse (${esc(fmtKey(k.auto || k.camelot))})` : "Analyse automatique"}</option>
       <optgroup label="Mineures (A)">${CAMELOT.slice(0, 12).map(opt).join("")}</optgroup>
       <optgroup label="Majeures (B)">${CAMELOT.slice(12).map(opt).join("")}</optgroup></select></label>
-    ${alts.length ? `<div class="set-note">Autres versions : ${alts.map(([p, c]) => `${esc(p.split(/[\\/]/).pop())} → <b>${esc(fmtKey(c))}</b>`).join(" · ")}</div>` : ""}
+    ${alts.length ? `<div class="set-note">Autres versions : ${alts.map(v => `${esc(v.path.split(/[\\/]/).pop())} → <b>${esc(fmtKey(v.key.camelot))}</b>`).join(" · ")}</div>` : ""}
     ${tempo}
     ${t.key && LIB.keys?.enabled && !LIB.keys.unavailable ? passageBlock(t) : ""}
   </section>`;

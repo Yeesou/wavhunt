@@ -450,11 +450,6 @@ def can_analyze(p) -> bool:
 
 
 # ── tonalité d'un son ───────────────────────────────────────────────────────────────────────────────────────────
-def track_key(t: dict) -> dict | None:
-    """Tonalité du son : celle de son fichier principal (key_of)."""
-    return key_of(t, t.get("local_path"))
-
-
 def key_of(t: dict, path) -> dict | None:
     """Tonalité d'un des fichiers du son `t` (None : le principal, même s'il n'y en a pas encore) :
     {'camelot', 'src': 'manual'|'rekordbox'|'auto', 'conf', 'second', 'auto', 'tag'} ; {'error'} ; None = pas encore
