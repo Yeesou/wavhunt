@@ -32,7 +32,7 @@ async function openHorsSc(f, mode) {
     <form id="hscForm" class="hsc-form">
       <p class="muted hsc-from">${pre.from === "tags" ? "Pré-rempli depuis les tags du fichier." : "Le fichier n'a pas de tags : pré-rempli depuis son nom."} Corrige ce qu'il faut avant de créer le son.</p>
       <div class="hsc-grid">
-        ${fld("hscArtist", "Artiste", pre.artist)}
+        ${fld("hscArtist", "Artiste", pre.artist, "required")}
         ${fld("hscTitle", "Titre", pre.title, "required")}
         ${fld("hscGenre", "Genre", pre.genre)}
         ${fld("hscLabel", "Label", pre.label)}

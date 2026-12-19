@@ -11,6 +11,7 @@ si un test échoue.
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -134,6 +135,11 @@ def lib_bytes() -> bytes:
     return core.LIB_PATH.read_bytes()
 
 
+def lib_content() -> dict:
+    """library.json sans l'heure d'écriture : un retour arrière réécrit le fichier (et son updated_at) à l'identique."""
+    return {k: v for k, v in json.loads(lib_bytes()).items() if k != "updated_at"}
+
+
 def by_id(tid: int) -> dict:
     return next(t for t in core.load_lib()["tracks"] if t["id"] == tid)
 
@@ -249,10 +255,15 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     lien_dur = SONS / "lien dur.wav"
     os.link(SONS / "Kami - Luz del Alba.wav", lien_dur)
     ignore = audio(SONS / "ignore.wav", 3)
+    point = audio(SONS / ".zzz point.wav", 3)  # nom en « . » (fichier ._ de macOS…) : caché partout ailleurs
+    cache = audio(SONS / "zzz caché.wav", 3)
+    if os.name == "nt":  # attribut « caché » de Windows
+        ctypes.windll.kernel32.SetFileAttributesW(str(cache), 0x2)
     lib = core.load_lib()
     lib["ignored_files"].append(f"{ignore}|")
     core.save_lib(lib)
     base = {"artist": "X", "title": "Y", "cover": "none"}
+    HIDDEN = "Ce fichier est caché (nom en « . » ou attribut caché) : Wavhunt ne s'en sert pas"
     cases = [
         ("lier un fichier hors du dossier de sons (dans l'Inbox)", {**base, "path": str(dl), "mode": "link"},
          "Fichier invalide (il doit être dans ton dossier de sons)"),
@@ -266,7 +277,7 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
          {**base, "path": str(SONS / ".." / "SONS" / "YQUE.WAV"), "mode": "link"},
          "Ce fichier est déjà lié à « Abelardo - Y Que Fue » : rafraîchis la liste"),
         ("un lien dur vers un fichier lié", {**base, "path": str(lien_dur), "mode": "link"},
-         "Ce fichier est le même qu'un fichier déjà lié à un son (lien dur)"),
+         "Ce fichier est le même qu'un fichier déjà lié à « Kami - Luz del Alba » (lien dur)"),
         ("un fichier ignoré", {**base, "path": str(ignore), "mode": "link"},
          "Ce fichier est dans « Fichiers ignorés » : remets-le dans la liste d'abord"),
         ("un membre de zip déjà importé (aperçu vieilli)", {**base, "path": str(INBOX / "pack.zip"),
@@ -274,7 +285,13 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
          "Ce fichier a déjà été importé dans ton dossier de sons : rafraîchis la liste"),
         ("un fichier disparu entre l'aperçu et l'action", {**base, "path": str(SONS / "parti.wav"), "mode": "link"},
          "Fichier introuvable"),
-        ("sans titre", {**base, "title": "  ", "path": str(libre), "mode": "link"}, "Il faut au moins le titre du son"),
+        ("un fichier caché (nom en « . »)", {**base, "path": str(point), "mode": "link"}, HIDDEN),
+        *([("un fichier caché (attribut Windows)", {**base, "path": str(cache), "mode": "link"}, HIDDEN)]
+          if os.name == "nt" else []),
+        ("sans titre", {**base, "title": "  ", "path": str(libre), "mode": "link"},
+         "Il faut l'artiste et le titre du son"),
+        ("sans artiste (le fichier importé et sa cover s'appelleraient « - Titre »)",
+         {**base, "artist": "", "path": str(libre), "mode": "link"}, "Il faut l'artiste et le titre du son"),
         ("année qui n'est pas AAAA", {**base, "year": "21", "path": str(libre), "mode": "link"},
          "Année : 4 chiffres, par exemple 2021"),
         ("lien d'origine qui n'est pas une page web", {**base, "source_url": "javascript:alert(1)", "path": str(libre),
@@ -288,9 +305,12 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
         ("sans fichier (pas encore possible)", {**base, "mode": "link"},
          "Choisis le fichier de ce son (un son hors SoundCloud sans fichier n'est pas encore possible)"),
     ]
-    before, covers_before = lib_bytes(), sorted(x.name for x in COVERS.iterdir())
+    before, content, covers_before = lib_bytes(), lib_content(), sorted(x.name for x in COVERS.iterdir())
     for name, body, msg in cases:
         check(f"refus : {name}", refused(hors_sc.api_create, body), msg)
+    for name, body, msg in cases:  # le pré-remplissage dit déjà ce qui empêchera la création (fichier pris, caché…)
+        if body.get("path") and any(w in name for w in ("déjà", "même fichier", "lien dur", "ignoré", "caché")):
+            check(f"pré-remplissage refusé d'emblée : {name}", refused(hors_sc.api_prefill, body), msg)
     check("après les refus : library.json et le dossier des covers n'ont pas bougé",
           (lib_bytes() == before, sorted(x.name for x in COVERS.iterdir()), libre.is_file(), dl.is_file()),
           (True, covers_before, True, True))
@@ -299,14 +319,40 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     msg = refused(hors_sc.api_create, {**base, "cover": "image", "image": str(image), "path": str(INBOX / "pack.zip"),
                                        "member": "pack/absent.wav", "mode": "import"})
     check("l'import échoue (membre absent du zip) : refus, le son créé est retiré et sa cover effacée",
-          (msg, lib_bytes() == before, sorted(x.name for x in COVERS.iterdir())),
+          (msg, lib_content() == content, sorted(x.name for x in COVERS.iterdir())),
           ("Fichier introuvable dans le zip", True, covers_before))
     core.write_json(core.CONFIG_PATH, {**cfg, "tracks_dir": str(TMP / "débranché")})
     msg = refused(hors_sc.api_create, {**base, "path": str(dl), "mode": "import"})
     core.write_json(core.CONFIG_PATH, cfg)
     check("dossier de sons introuvable : import refusé, rien créé, le fichier reste dans l'Inbox",
-          (msg, lib_bytes() == before, dl.is_file()), (f"Dossier de sons introuvable : {TMP / 'débranché'}", True, True))
+          (msg, lib_content() == content, dl.is_file()),
+          (f"Dossier de sons introuvable : {TMP / 'débranché'}", True, True))
 
+    if os.name == "nt":  # un autre programme garde le fichier ouvert : Windows refuse de le déplacer
+        verrou = audio(INBOX / "Verrou - Ouvert.wav", 3)
+        with open(verrou, "rb"):
+            msg = refused(hors_sc.api_create, {"artist": "Verrou", "title": "Ouvert", "cover": "image",
+                                               "image": str(image), "path": str(verrou), "mode": "import"})
+        check("fichier ouvert ailleurs : import refusé clairement, rien de créé ni copié à moitié, le fichier reste",
+              ((msg or "").startswith("Déplacement impossible de Verrou - Ouvert.wav"), lib_content() == content,
+               sorted(x.name for x in COVERS.iterdir()), verrou.is_file(), (SONS / "Verrou - Ouvert.wav").exists()),
+              (True, True, covers_before, True, False))
+    else:
+        print("(fichier verrouillé : seulement sous Windows)")
+    not_dir = TMP / "covers-fichier"
+    not_dir.write_bytes(b"pas un dossier")
+    for covers, want in ((not_dir, "Copie de la cover impossible dans le dossier des covers"),
+                         (TMP / "débranché" / "covers",
+                          f"Dossier des covers introuvable : {TMP / 'débranché' / 'covers'}")):
+        core.write_json(core.CONFIG_PATH, {**cfg, "covers_dir": str(covers)})
+        msg = refused(hors_sc.api_create, {**base, "cover": "image", "image": str(image), "path": str(dl),
+                                           "mode": "import"})
+        core.write_json(core.CONFIG_PATH, cfg)
+        check(f"dossier des covers {'impossible à écrire' if covers == not_dir else 'introuvable'} : refus, rien créé, "
+              "le fichier reste dans l'Inbox", ((msg or "").startswith(want), lib_content() == content, dl.is_file()),
+              (True, True, True))
+
+    before = lib_bytes()
     core.SYNC_STATE["running"] = True
     try:
         check("refus pendant une synchro", refused(hors_sc.api_create, {**base, "path": str(libre), "mode": "link"}),
@@ -337,6 +383,8 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     check("la synchro ne donne pas d'image du dossier des covers à un son hors SoundCloud sans cover",
           by_id(-2)["cover_path"], None)
     view = {x["id"]: x for x in api.api_library()["tracks"]}
+    check("l'API donne la page de chaque son : lien d'origine, rien, ou la page SoundCloud",
+          [view[i].get("page_url") for i in (-1, -2, 500)], [BANDCAMP, None, "https://soundcloud.com/x/500"])
     check("tous les sons hors SoundCloud restent « En local » et dans ta liste ; le son SoundCloud est ajouté",
           sorted((i, view[i]["status"], view[i]["triage"]) for i in (-4, -3, -2, -1, 500)),
           [(-4, "local", False), (-3, "local", False), (-2, "local", False), (-1, "local", False),
@@ -421,6 +469,17 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+    # ── Doublons « même morceau, deux sons » : un son SoundCloud et un son hors SoundCloud ─────────────────────────
+    lib = core.load_lib()
+    next(t for t in lib["tracks"] if t["id"] == 500)["match"]["method"] = "auto"  # associé par la synchro
+    core.save_lib(lib)
+    zeta = audio(SONS / "zeta bandcamp.wav", 5)  # même durée que le fichier du son SoundCloud
+    zid = hors_sc.api_create({"artist": "Zeta", "title": "Horizon", "cover": "none", "path": str(zeta),
+                              "mode": "link"})["id"]
+    tw = api.api_dedupe_versions({})["twins"]
+    check("Doublons : la paire dit lequel des deux sons est hors SoundCloud",
+          [sorted((x[k]["track_id"], x[k]["hors_sc"]) for k in ("a", "b")) for x in tw], [[(zid, True), (500, False)]])
 finally:
     rekordbox.flush_export()  # un export demandé par une action ou la synchro, avant d'effacer le dossier jetable
     shutil.rmtree(TMP, ignore_errors=True)

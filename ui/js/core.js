@@ -68,11 +68,10 @@ const norm = s => (s || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCas
 const plTitle = slug => (LIB.playlists.find(p => p.slug === slug) || {}).title || slug;
 const isNew = t => (LIB.last_sync?.added_ids || []).includes(t.id);
 const ext = u => `target="_blank" rel="noopener" href="${esc(u)}"`;
-/* page du son sur le web : SoundCloud, ou le lien d'origine d'un son hors SoundCloud (Bandcamp, YouTube…), sinon rien */
-const pageUrl = t => t.hors_sc ? t.source_url || null : t.url;
-/* bouton ↗ d'une ligne : « Ouvrir sur SoundCloud » (ou `sc`), « Ouvrir la page d'origine » ; rien sans lien */
+/* bouton ↗ d'une ligne : « Ouvrir sur SoundCloud » (ou `sc`), « Ouvrir la page d'origine » ; rien sans lien.
+   t.page_url : la page du son, donnée par l'API (SoundCloud, ou lien d'origine d'un son hors SoundCloud) */
 const pageLink = (t, sc = "Ouvrir sur SoundCloud") => {
-  const u = pageUrl(t), label = t.hors_sc ? `Ouvrir la page d'origine (${host(u)})` : sc;
+  const u = t.page_url, label = t.hors_sc ? `Ouvrir la page d'origine (${host(u)})` : sc;
   return u ? `<a class="btn-icon" ${ext(u)} aria-label="${esc(label)}" title="${esc(label)}">${ic("ext")}</a>` : "";
 };
 const svcName = (t, url) => (t.stores || []).find(s => s.url === url)?.name || host(url);

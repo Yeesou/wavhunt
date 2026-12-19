@@ -318,7 +318,7 @@ $("#onlyCheck").addEventListener("change", e => { S.onlyCheck = e.target.checked
 $("#btnXml").addEventListener("click", () => api("/api/rekordbox", {}).then(r => toast("rekordbox.xml généré : " + r.path)).catch(e => toast(e.message, true)));
 $("#btnCopy").addEventListener("click", async () => {
   const miss = sortRows(visibleRows(), S.sort).map(r => r.t).filter(t => t.status !== "local");  // sans fichier : une ligne par son
-  const txt = miss.map(t => `${t.artist} - ${t.title}\t${STATUS[t.status].label}\t${t.acquire_url || pageUrl(t) || ""}`).join("\n");
+  const txt = miss.map(t => `${t.artist} - ${t.title}\t${STATUS[t.status].label}\t${t.acquire_url || t.page_url || ""}`).join("\n");
   try { await navigator.clipboard.writeText(txt); toast(`${miss.length} son(s) manquant(s) copiés`); } catch { toast("Copie impossible", true); }
 });
 setInterval(checkNew, 4000);

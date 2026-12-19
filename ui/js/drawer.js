@@ -12,7 +12,7 @@ function ctaFor(t, cur = null) {  // cur : la version sélectionnée (écouter, 
   return `<a class="btn" ${ext("https://www.beatport.com/search?q=" + q)}>${ic("search")}Beatport</a><a class="btn" ${ext("https://bandcamp.com/search?q=" + q)}>${ic("search")}Bandcamp</a>${findBtn(t)}`;
 }
 /* son hors SoundCloud : sa page d'origine (Bandcamp, YouTube…) à la place de SoundCloud, ou rien */
-const originLink = t => pageUrl(t) ? `<a ${ext(pageUrl(t))}>${esc(host(pageUrl(t)) || "Lien d'origine")} ${ic("ext", "sm")}</a>` : "";
+const originLink = t => t.page_url ? `<a ${ext(t.page_url)}>${esc(host(t.page_url) || "Lien d'origine")} ${ic("ext", "sm")}</a>` : "";
 function acquireText(t) {
   const m = t.match || {};
   const note = t.acquire_note ? `<p class="${t.link_alive === false ? "bad" : "muted"}">${esc(t.acquire_note)}</p>` : "";
@@ -81,7 +81,7 @@ function renderDrawer(id, path) {
     <section class="d-sec"><h3>Infos</h3>
       <dl class="meta">
         ${t.hors_sc ? `<dt>Ajouté</dt><dd><span class="plt hsc">hors SoundCloud</span> le ${fmtDate(t.first_seen)}</dd>
-        <dt>Lien d'origine</dt><dd>${pageUrl(t) ? `<a ${ext(pageUrl(t))}>${esc(pageUrl(t))}</a>` : "—"}</dd>` : `
+        <dt>Lien d'origine</dt><dd>${t.page_url ? `<a ${ext(t.page_url)}>${esc(t.page_url)}</a>` : "—"}</dd>` : `
         <dt>Titre SC</dt><dd>${esc(t.name)}</dd>
         <dt>Playlists</dt><dd>${t.playlists.map(p => esc(plTitle(p))).join(", ") || (t.manual ? '<span class="plt off">hors playlists</span>' : "—")}</dd>`}
         ${t.manual ? `<dt>Ajouté</dt><dd>à la main, le ${fmtDate(t.manual_at)}${offPl(t) ? `<div class="btns" style="margin-top:8px"><button class="btn sm" data-forget="${t.id}" title="Retire ce son de ta liste ; le fichier reste dans ton dossier de sons">${ic("x", "sm")}Retirer de ma liste</button></div>` : ""}</dd>` : ""}
@@ -91,7 +91,7 @@ function renderDrawer(id, path) {
         ${t.hors_sc ? `<dt>Année</dt><dd>${esc(t.release_date || "—")}</dd>` : `<dt>Upload</dt><dd>${fmtDate(t.created_at)}</dd>
         <dt>Écoutes</dt><dd>${fmtNum(t.plays)} · ${fmtNum(t.likes)} likes</dd>`}
         ${t.tags ? `<dt>Tags</dt><dd>${esc(t.tags)}</dd>` : ""}
-        <dt>Cover</dt><dd>${t.cover_path ? `<a href="#" data-reveal="${esc(t.cover_path)}">${esc(t.cover_path.split(/[\\/]/).pop())}</a>` : '<span class="faint">${t.hors_sc ? "aucune" : "pas téléchargée"}</span>'}</dd>
+        <dt>Cover</dt><dd>${t.cover_path ? `<a href="#" data-reveal="${esc(t.cover_path)}">${esc(t.cover_path.split(/[\\/]/).pop())}</a>` : `<span class="faint">${t.hors_sc ? "aucune" : "pas téléchargée"}</span>`}</dd>
       </dl>
     </section>
 

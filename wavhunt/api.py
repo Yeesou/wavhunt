@@ -22,7 +22,7 @@ from .matching import Matcher
 from .audio import UNKNOWN_FRAMES, duration_of, ffmpeg_exe, probe_audio, sf_stream
 from .soundcloud import SoundCloud, clean_sc_url
 from .links import classify, inspect_link
-from .library import derive
+from .library import derive, page_url
 from . import keys, versions
 from .tags import bpm_text, set_key_tag, tag_file, tag_track_files, cover_of, write_key_bpm
 from .rekordbox import aiff_folder, export_now, export_soon, mirror_library, mirror_taken, mirror_track
@@ -99,6 +99,7 @@ def api_library() -> dict:
         t["alt_paths"] = [p for p in t.get("alt_paths") or [] if Path(p).exists()]
         linked |= {norm_path(p) for p in t["alt_paths"]}
         linked |= {norm_path(p) for p in (t.get("mirror") or {}).values()}  # copies AIFF : pas des « non liés »
+        t["page_url"] = page_url(t)  # lien ↗ de l'interface : SoundCloud, ou lien d'origine d'un son hors SoundCloud
         derive(t)
         annotate_keys(t, cfg)
     orphans = [f for f in scan_files(cfg["tracks_dir"], AUDIO_EXT) if norm_path(f["path"]) not in linked]
@@ -624,6 +625,7 @@ def dup_versions(lib: dict, cfg: dict | None = None) -> dict:
     m = Matcher(local)
     seen = set()
     side = lambda t: {"track_id": t["id"], "title": label(t), "uploader": t.get("uploader"), "url": t.get("url"),  # noqa: E731
+                      "hors_sc": bool(t.get("hors_sc")),
                       "playlists": t.get("playlists") or [], "match": (t.get("match") or {}).get("method"),
                       **_file_info(t["local_path"], cache, cfg)}
     for t in local:
@@ -907,7 +909,8 @@ def api_import(body: dict) -> dict:
     """{id, path, member?} : range un fichier d'un dossier surveillé dans le dossier de sons, renommé, et le lie.
     Déplacé s'il est sur le même disque que le dossier de sons (Téléchargements, JDownloader) ; COPIÉ s'il est sur un
     autre disque (clé USB d'un ami, disque externe) : l'original n'est pas touché. Un fichier d'un zip est extrait (le
-    zip reste). Copie et zip sont retenus (match.source : chemin, membre, taille) : l'Inbox ne les propose plus."""
+    zip reste). Copie et zip sont retenus (match.source : chemin, membre, taille) : l'Inbox ne les propose plus.
+    Un fichier qu'un autre programme garde ouvert n'est pas déplacé : refus clair, sans copie laissée à moitié."""
     require_idle()
     cfg = load_config()
     src = Path(body["path"])
@@ -957,7 +960,18 @@ def api_import(body: dict) -> dict:
             # taille de la copie (vérifiée égale à l'original) : relire la clé ici échouerait si elle vient d'être retirée
             source = {"path": str(src), "member": None, "size": dest.stat().st_size}
         else:
-            shutil.move(str(src), str(dest))
+            try:
+                shutil.move(str(src), str(dest))
+            except OSError as e:
+                # fichier ouvert ailleurs (Windows refuse de le déplacer) : shutil.move a pu le copier sans pouvoir
+                # effacer l'original ; la copie est retirée, l'original reste où il était
+                if src.exists():
+                    try:
+                        dest.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise ApiError(f"Déplacement impossible de {src.name} : il est peut-être ouvert dans un autre "
+                               f"programme ({e.strerror or e})")
             original = src.name
         previous = t.get("local_path")
         try:

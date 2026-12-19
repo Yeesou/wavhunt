@@ -386,6 +386,7 @@ def sync(download: bool = True, covers: bool = True) -> dict:
 
     # sons ajoutés à la main : relus à chaque synchro, sauf ceux déjà vus dans une playlist ou un like
     seen = {r["id"] for _u, _p, raws in fetched for r in raws} | {r["id"] for _d, r in liked}
+    # not hors_sc : défense en profondeur (un son hors SoundCloud n'est jamais « manual », son id négatif n'existe pas)
     manual_ids = [tid for tid, o in old.items() if o.get("manual") and not o.get("hors_sc") and tid not in seen]
     manual_raws = []
     for i in range(0, len(manual_ids), 50):

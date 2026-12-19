@@ -1,9 +1,10 @@
-/* Liste des sons : une ligne par version, recherche, tri et compteurs, sur une bibliothèque en mémoire.
+/* Liste des sons : une ligne par version, recherche, tri et compteurs, sur une bibliothèque en mémoire ; et ce que la
+fiche (drawer.js) et l'écran Doublons (dups.js) montrent des sons hors SoundCloud.
 
     node tests/test_list_rows.js
 
-Charge les vrais ui/js/core.js et ui/js/tracks.js dans un contexte isolé (node:vm), avec une page factice : chaque
-élément demandé par l'interface ($("#rows")…) garde ce qu'on y écrit. La bibliothèque est celle que renvoie l'API
+Charge les vrais ui/js/core.js, tracks.js, drawer.js et dups.js dans un contexte isolé (node:vm), avec une page
+factice : chaque élément demandé par l'interface ($("#rows")…) garde ce qu'on y écrit. La bibliothèque est celle que renvoie l'API
 (/api/library, une entrée par son avec ses versions). Aucun fichier n'est lu ni écrit, aucun appel réseau. Lit le
 HTML des lignes et les compteurs affichés, et sort avec un code non nul si un test échoue. */
 "use strict";
@@ -32,10 +33,10 @@ function el(sel) {
 const ctx = vm.createContext({
   console, URL, document: {querySelector: el, querySelectorAll: () => [], addEventListener() {}, body: el("body")},
   localStorage: {getItem: () => null, setItem() {}}, addEventListener() {}, HTMLImageElement: class {},
-  audio: {paused: true}, PLAYING: null,                 // player.js
+  audio: {paused: true}, PLAYING: null, SEL: null,      // player.js
   updateOrphBadge() {}, renderRb() {},                  // files.js, app.js : hors de ce banc
 });
-for (const f of ["core.js", "tracks.js"]) {
+for (const f of ["core.js", "tracks.js", "drawer.js", "dups.js"]) {
   const file = path.join(__dirname, "..", "ui", "js", f);
   vm.runInContext(fs.readFileSync(file, "utf8"), ctx, {filename: file});
 }
@@ -51,6 +52,7 @@ const ver = (p, main, mix, name, duration, file, key, bpm) => ({
 function son(id, artist, title, status, versions, extra = {}) {
   const main = versions[0];
   return {id, artist, title, name: `${artist} - ${title}`, status, playlists: ["p1"], genre: "Hardstyle", url: `https://soundcloud.com/x/${id}`,
+    page_url: `https://soundcloud.com/x/${id}`,  // la page du son, donnée par l'API (library.page_url)
     created_at: "2026-11-0" + id + "T10:00:00Z", duration: 210, triage: false, ignored: false, removed: false,
     local_path: main ? main.path : null, alt_paths: versions.slice(1).map(v => v.path), file: main ? main.file : null,
     key: main ? main.key : null, grid: main ? main.grid : null, versions, ...extra};
@@ -116,7 +118,7 @@ check("puces de statut : un par son", [chip("local"), chip("buy")], [4, 1]);
 run("renderSide();");
 check("barre latérale : un par son", ["#mLocal", "#mTotal", "#nAll"].map(s => String(el(s).textContent)), ["4", "5", "5"]);
 check("sans son hors SoundCloud : pas d'entrée « Hors SoundCloud » dans la barre latérale", el("[data-nav='__hsc']").hidden, true);
-check("un son SoundCloud : « Ouvrir sur SoundCloud » mène à sa page", rows().find(r => r.id === 3).link, [vip.url, "Ouvrir sur SoundCloud"]);
+check("un son SoundCloud : « Ouvrir sur SoundCloud » mène à sa page", rows().find(r => r.id === 3).link, [vip.page_url, "Ouvrir sur SoundCloud"]);
 
 /* ── recherche : nom affiché et artiste ───────────────── */
 show({q: "extended"});
@@ -159,10 +161,10 @@ check("Extended Mix en lecture : seule sa ligne est marquée",
 const BANDCAMP = "https://abelardo.bandcamp.com/track/y-que-fue";
 const yque = son(-1, "Abelardo", "Y Que Fue", "local", [
   ver("Abelardo - Y Que Fue.wav", true, null, "Y Que Fue", 200, wav(16, 44.1, 35e6), "4A", 150)],
-  {hors_sc: true, playlists: [], url: null, source_url: BANDCAMP, created_at: null, duration: null});
+  {hors_sc: true, playlists: [], url: null, page_url: BANDCAMP, created_at: null, duration: null, release_date: "2021"});
 const nuit = son(-2, "Rêverie", "Nuit Blanche", "local", [
   ver("Rêverie - Nuit Blanche.wav", true, null, "Nuit Blanche", 190, wav(16, 44.1, 33e6), "6A", 148)],
-  {hors_sc: true, playlists: [], url: null, source_url: null, created_at: null, duration: null});
+  {hors_sc: true, playlists: [], url: null, page_url: null, created_at: null, duration: null});
 run(`OPEN = null; OPEN_V = null; PLAYING = null; LIB.tracks.push(...${JSON.stringify([yque, nuit])}); BYID = new Map(LIB.tracks.map(t => [t.id, t]));`);
 show({});
 const hs = id => rows().find(r => r.id === id);
@@ -181,6 +183,36 @@ show({playlist: "__manual"});
 check("« Hors playlists » ne les montre pas (ils n'ont pas été ajoutés depuis SoundCloud)", names(), []);
 show({q: "abelardo", playlist: null});
 check("recherche : trouvés comme les autres", names(), ["Y Que Fue"]);
+
+run(`S.todoPl = HORS_SC`);  // ancien réglage : le filtre « Hors SoundCloud » d'À acheter / Introuvables n'existe plus
+check("À acheter / Introuvables : pas de filtre « Hors SoundCloud » (les sons sans fichier, c'est pour plus tard)",
+  run("LIB.tracks.filter(t => t.hors_sc).filter(inTodoPl).length"), 0);
+run(`S.todoPl = ""`);
+
+/* ── fiche (drawer.js) ────────────────────────────────── */
+const fiche = id => { run(`renderDrawer(${id})`); return el("#drawer").innerHTML; };
+const dd = (h, dt) => txt((h.match(new RegExp(`<dt>${dt}</dt><dd>([\\s\\S]*?)</dd>`)) || [])[1]);
+const dlinks = h => txt((h.match(/<div class="d-links">([\s\S]*?)<\/div>/) || [])[1]);
+check("fiche sans cover : « pas téléchargée » (SoundCloud) ou « aucune » (hors SoundCloud), jamais de ${…} brut",
+  [dd(fiche(3), "Cover"), dd(fiche(-1), "Cover")], ["pas téléchargée", "aucune"]);
+const fy = fiche(-1);
+check("fiche hors SoundCloud : son lien d'origine à la place de SoundCloud, son année, ni « Titre SC » ni écoutes",
+  [dlinks(fy), dd(fy, "Lien d'origine"), dd(fy, "Année"), /Titre SC|Écoutes|Upload/.test(fy)],
+  ["abelardo.bandcamp.com", BANDCAMP, "2021", false]);
+check("fiche hors SoundCloud sans lien d'origine : ni lien, ni « SoundCloud »", [dlinks(fiche(-2)), dd(fiche(-2), "Lien d'origine")], ["", "—"]);
+
+/* ── Doublons (dups.js) : même morceau, deux sons ─────── */
+const side = (id, title, hors) => ({track_id: id, title, uploader: hors ? null : "Zeta", playlists: hors ? [] : ["p1"], hors_sc: hors,
+  path: S_ + title + ".wav", name: title + ".wav", file: wav(16, 44.1, 1e6), size: 1e6});
+run(`DUPS = ${JSON.stringify({twins: [{a: side(500, "Zeta - Horizon", false), b: side(-9, "Zeta - Horizon", true)}]})};`);
+const tw = run("dupTwinsHtml()");
+check("Doublons : une paire avec un son hors SoundCloud n'est pas annoncée comme « deux sons SoundCloud »",
+  [/deux sons SoundCloud/.test(tw), txt((tw.match(/<div class="orph-h">([\s\S]*?)<b>/) || [])[1])], [false, "Même morceau, deux sons"]);
+check("Doublons : le son hors SoundCloud porte son tag, sans « posté par ? »",
+  (tw.match(/<div class="dup-tw-h">[\s\S]*?<\/div>/g) || []).map(h => txt(h)), ["Zeta - Horizon · Zeta · Hardstyle", "Zeta - Horizon hors SoundCloud"]);
+run(`DUPS = ${JSON.stringify({twins: [{a: side(500, "Zeta - Horizon", false), b: side(501, "Zeta - Horizon", false)}]})};`);
+check("Doublons : deux sons SoundCloud gardent leur titre", txt((run("dupTwinsHtml()").match(/<div class="orph-h">([\s\S]*?)<b>/) || [])[1]),
+  "Même morceau, deux sons SoundCloud");
 run(`LIB.tracks = LIB.tracks.filter(t => !t.hors_sc); BYID = new Map(LIB.tracks.map(t => [t.id, t])); S.playlist = "__hsc"; renderSide();`);
 check("plus aucun son hors SoundCloud : l'entrée disparaît et la vue revient à tous les sons",
   [el("[data-nav='__hsc']").hidden, run("S.playlist")], [true, null]);

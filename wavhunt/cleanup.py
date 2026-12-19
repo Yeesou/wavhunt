@@ -33,6 +33,7 @@ le doublon reste.
 from __future__ import annotations
 
 import os
+import zipfile
 from pathlib import Path
 
 from .core import AUDIO_EXT, norm_path, scan_files, within
@@ -40,30 +41,35 @@ from .matching import Matcher
 from .audio import duration_of, probe_audio
 from . import keys
 from .rekordbox import aiff_folder
+from .inbox import imported_sources
 
 DUP_SCORE = 0.85  # nom du fichier assez proche du son pour parler de doublon (comme les sons jumeaux de Doublons)
 SAME_MIX_S = 2.0  # même durée à 2 s près : le même mix dans un autre fichier (voir sync.same_mix)
 
 
-def _ignored_paths(lib: dict) -> set[str]:
-    """Chemins des fichiers ignorés (« chemin|membre » dans library.json)."""
+def _ignored(lib: dict) -> set[tuple[str, str | None]]:
+    """Fichiers ignorés : (chemin, membre du zip ou None), d'après les clés « chemin|membre » de library.json."""
     out = set()
     for key in lib.get("ignored_files") or []:
-        p = str(key).split("|")[0]
+        p, _, m = str(key).partition("|")
         if p:
-            out.add(norm_path(p))
+            out.add((norm_path(p), m or None))
     return out
+
+
+def _ignored_paths(lib: dict) -> set[str]:
+    """Chemins des fichiers ignorés (« chemin|membre » dans library.json)."""
+    return {p for p, _m in _ignored(lib)}
+
+
+def _files_of(t: dict) -> list[str]:
+    """Fichiers référencés par un son : fichier principal, autres versions, copies AIFF."""
+    return [p for p in (t.get("local_path"), *(t.get("alt_paths") or []), *((t.get("mirror") or {}).values())) if p]
 
 
 def _linked_paths(lib: dict) -> set[str]:
     """Fichiers référencés par un son : fichier principal, autres versions, copies AIFF."""
-    out = set()
-    for t in lib["tracks"]:
-        if t.get("local_path"):
-            out.add(norm_path(t["local_path"]))
-        out.update(norm_path(p) for p in t.get("alt_paths") or [])
-        out.update(norm_path(p) for p in (t.get("mirror") or {}).values())
-    return out
+    return {norm_path(p) for t in lib["tracks"] for p in _files_of(t)}
 
 
 def _replaced_paths(lib: dict) -> set[str]:
@@ -79,22 +85,61 @@ def protected_paths(lib: dict) -> set[str]:
 def _file_ids(lib: dict) -> set[tuple[int, int]]:
     """Identités (volume, inode) des fichiers protégés : attrape un même fichier écrit autrement (casse, lien dur,
     chemin UNC…). Vide sur les systèmes qui ne donnent pas d'inode."""
+    return {i for t in lib["tracks"] for i in _ids_of(t)}
+
+
+def _ids_of(t: dict) -> set[tuple[int, int]]:
     ids = set()
-    for t in lib["tracks"]:
-        paths = [t.get("local_path"), *(t.get("alt_paths") or []), *((t.get("mirror") or {}).values())]
-        for p in paths:
-            if not p:
-                continue
-            try:
-                st = Path(p).stat()
-            except OSError:
-                continue
-            if st.st_ino:
-                ids.add((st.st_dev, st.st_ino))
+    for p in _files_of(t):
+        try:
+            st = Path(p).stat()
+        except OSError:
+            continue
+        if st.st_ino:
+            ids.add((st.st_dev, st.st_ino))
     return ids
 
 
-def _hidden(p: Path) -> bool:
+def taken(lib: dict, path, member: str | None = None) -> tuple[str, dict | None] | None:
+    """Pourquoi ce fichier (ou ce membre d'un zip) n'est pas libre, avec le son concerné s'il y en a un ; None s'il
+    est libre. Les mêmes règles que les écrans (Fichiers non liés, nettoyage, Inbox) :
+      - "linked" : fichier principal, autre version ou copie AIFF d'un son, même écrit autrement (casse, chemin
+        relatif) ;
+      - "hardlink" : le même fichier qu'un de ceux-là sous un autre nom (lien dur : même volume et inode) ;
+      - "ignored" : rangé dans « Fichiers ignorés » (×) ;
+      - "imported" : copié d'un autre disque ou extrait d'un zip, déjà importé pour un son (l'Inbox ne le propose plus).
+    Ne modifie rien."""
+    n = norm_path(path)
+    if not member:
+        for t in lib["tracks"]:
+            if n in {norm_path(p) for p in _files_of(t)}:
+                return "linked", t
+        try:
+            st = Path(path).stat()
+        except OSError:
+            st = None
+        if st and st.st_ino:
+            owner = next((t for t in lib["tracks"] if (st.st_dev, st.st_ino) in _ids_of(t)), None)
+            if owner:
+                return "hardlink", owner
+    if (n, member or None) in _ignored(lib):
+        return "ignored", None
+    try:
+        if member:
+            with zipfile.ZipFile(path) as z:
+                size = z.getinfo(member).file_size
+        else:
+            size = Path(path).stat().st_size
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return None  # membre absent, zip illisible : l'action qui suit le dira
+    if (n, member or None, size) in imported_sources(lib):
+        return "imported", None
+    return None
+
+
+def is_hidden(p: Path) -> bool:
+    """Fichier caché : nom en « . » (fichiers ._ de macOS…) ou attribut caché de Windows. Le nettoyage n'y touche
+    pas ; un son hors SoundCloud ne se crée pas depuis l'un d'eux."""
     if p.name.startswith("."):
         return True
     if os.name == "nt":
@@ -139,7 +184,7 @@ def find_orphans(cfg: dict, lib: dict) -> dict:
     for f in scan_files(root, AUDIO_EXT):
         p = Path(f["path"])
         n = norm_path(p)
-        if _hidden(p):
+        if is_hidden(p):
             n_hidden += 1
             continue
         if n in ignored:

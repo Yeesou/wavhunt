@@ -129,9 +129,11 @@ at the bottom of the page (nothing is deleted), where *Ne plus ignorer* brings t
 **Tracks that aren't on SoundCloud.** For a track that has no SoundCloud page (bought on Bandcamp, ripped from your own
 vinyl, sent by a friend, like *Y que fue*), click **Sans SoundCloud…** on its file, in *Fichiers non liés* or in the
 *Inbox*. The sheet is filled in from the file's tags (artist, title, genre, label, year, embedded cover), or from its
-name (`Artist - Title`) when it has none; nothing is written while it's read. Correct what you need, add the link to
-its page (Bandcamp, YouTube…) if you want, and pick the cover: the file's own, an image from your disk, or none. The
-cover is copied into your covers folder (the image you picked stays where it is). Then **Créer le son**:
+name (`Artist - Title`) when it has none; nothing is written while it's read. Correct what you need (artist and
+title are required: they name the imported file and the cover), add the link to its page (Bandcamp, YouTube…) if you
+want, and pick the cover: the file's own, an image from anywhere on your disk (only read, and only if it really is a
+JPEG, PNG or WebP), or none. The cover is copied into your covers folder (the image you picked stays where it is).
+Then **Créer le son**:
 - a file from your sounds folder (*Fichiers non liés*) is linked where it is; a file from the *Inbox* (or a file in
   one of its zips) is imported like any other: moved, copied or extracted, and renamed `Artist - Title`;
 - the track joins your list with the *hors SoundCloud* tag and has an entry of its own in the sidebar, next to
@@ -142,9 +144,13 @@ cover is copied into your covers folder (the image you picked stays where it is)
   cover for it; it follows its files when you move or rename them, and attaches its other versions as usual;
 - its files are protected like those of any track: *Fichiers non liés*, *Doublons* and the clean-up never offer them;
 - it's refused while a sync is running, when the file is outside your sounds folder (to link) or your watched folders
-  (to import), when it's already linked to a track (even written differently, or through a hard link), or when you
-  ignored it. If the import fails half-way, the track and its copied cover are removed again. The creation is written
-  to the *Journal*.
+  (to import), when it's hidden (name starting with `.`, like macOS `._` files, or Windows hidden attribute), already
+  linked to a track (even written differently, or through a hard link), already imported, or ignored by you. Those
+  are said as soon as you click **Sans SoundCloud…**, before you fill in the sheet. It's also refused when the covers
+  folder can't be found (unplugged drive) or written to;
+- a file another program keeps open can't be moved: the import says so and leaves it where it was, without a
+  half-made copy in your sounds folder (this goes for every import). If the import fails, the track and its copied
+  cover are removed again. The creation is written to the *Journal*.
 
 **Versions in the list.** Each version of a track (its main file and its *other versions*) has its own row in
 *Sons*, under the name it gets everywhere (see *How a track's versions are named* below): `HOMICIDE` and
@@ -234,7 +240,8 @@ of things to sort out) gathers three cases, and does nothing without your confir
   FLAC** (take the FLAC…) gives one upload the other's file, with its other versions and its AIFF-folder copy: its
   current file is set aside (*Fichiers non liés*) and the other upload keeps no file (it stays in its playlists as a
   track to find, or, if it's a like, goes back to *Likes à trier*: the confirmation says which). **Pas un doublon** if
-  they're two different songs.
+  they're two different songs. When one of the two is a track that isn't on SoundCloud (see *Tracks that aren't on
+  SoundCloud* above), the section reads *Même morceau, deux sons* and that track carries its *hors SoundCloud* tag.
 - *Anciens fichiers remplacés, encore sur le disque*: old files replaced by a better one (import, link, duplicate set
   aside), still in your sounds folder. **Supprimer ces N fichier(s)…** deletes them for good, after a confirmation
   listing them, with the same safe clean-up as below. Files you ignored (×), files linked to another track and files
@@ -523,7 +530,7 @@ tools/keymodel/   export_onnx.py (PyTorch → ONNX) and parity.py (checks Wavhun
 tests/            scripts run on throwaway data (python tests/test_waveform.py, test_versions.py,
                   test_export_versions.py, test_remixes.py, test_library_versions.py, test_hors_sc.py;
                   node tests/test_list_rows.js
-                  for the list's rows), PASS/FAIL count, non-zero exit on failure
+                  for the list's rows, the track sheet and Doublons), PASS/FAIL count, non-zero exit on failure
 ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)
