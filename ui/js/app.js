@@ -227,7 +227,7 @@ document.addEventListener("click", async e => {
   } else if ("link" in d) { act(() => api("/api/link", {id: +d.id, path: d.link}), "Fichier lié");
   } else if ("altLink" in d) { act(() => api("/api/link", {id: +d.id, path: d.altLink, alt: true}), "Rattaché comme autre version");
   } else if ("altMain" in d) { act(() => api("/api/link", {id: +d.id, make_main: d.altMain}), "Version principale changée");
-  } else if ("altRemove" in d) { act(() => api("/api/link", {id: +d.id, alt_remove: d.altRemove}), "Version retirée (fichier conservé)");
+  } else if ("altRemove" in d) { notVersion(+d.id, d.altRemove);  // « Ce n'est pas une version… » (fiche, section Versions)
   } else if ("want" in d) { setWanted(+d.want, true);
   } else if ("ignore" in d) {
     const t = BYID.get(+d.ignore);

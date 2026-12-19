@@ -158,6 +158,7 @@ def _after_change(lib, cfg, t):
     if cfg.get("write_tags") and t.get("local_path"):  # réglage « taguer les nouveaux fichiers » (avec la tonalité)
         tag_track_files(t, cfg, analyze=True)
     t["file"] = probe_audio(Path(t["local_path"]), t.get("duration"), cfg["lq_kbps"]) if t.get("local_path") else None
+    versions.prune(t)  # noms de mix des fichiers qui ne sont plus des versions de ce son (remplacé, délié, retiré)
     if cfg.get("aiff_enabled") and t.get("local_path"):  # la copie AIFF suit le nouveau fichier
         try:
             mirror_track(t, cfg, mirror_taken(lib, t))
@@ -393,6 +394,27 @@ def api_track(body: dict) -> dict:
     return {"ok": True, "track": track_view(t, cfg)}  # enregistré : hors du verrou
 
 
+def api_version_mix(body: dict) -> dict:
+    """Nom du mix d'une version, saisi dans la fiche : {id, path, mix}. `path` doit être le fichier principal ou une
+    autre version de ce son (comparé avec norm_path : casse, chemin relatif), sinon refusé. Un nom vide remet la
+    devinette. Retenu dans library.json (version_data, par fichier : il suit le fichier déplacé ou renommé) ; la
+    liste, le lecteur, rekordbox.xml et le tag titre écrit dans les fichiers prennent ce nom. Aucun fichier n'est
+    touché. Refusé pendant une synchro."""
+    with LOCK:
+        require_idle()  # sous le verrou : une synchro ne peut pas démarrer entre ce contrôle et l'écriture
+        lib = load_lib()
+        t = find_track(lib, int(body["id"]))
+        path = body.get("path")
+        if not versions.set_mix(t, path, body.get("mix")):
+            raise ApiError("Ce fichier n'est pas une version de ce son")
+        save_lib(lib)
+    export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
+    v = next(x for x in versions.of(t) or versions.others(t) if norm_path(x["path"]) == norm_path(path))  # sans principal : others
+    log(f"Nom du mix de {Path(v['path']).name} : " + (f"« {v['mix']} »" if v["state"] == versions.NAMED else
+        "devinette reprise" + (f" (« {v['mix']} »)" if v["mix"] else " (à nommer)")) + f", affiché « {v['name']} »")
+    return {"ok": True, "version": v}
+
+
 def _give_mirror(o: dict, keep: dict | None, p) -> None:
     """La copie AIFF du fichier `p` suit le fichier quand il passe de `o` à `keep` : sinon elle reste « prise » par
     `o` et le dossier AIFF en reçoit une deuxième (« (2) »)."""
@@ -417,6 +439,7 @@ def _unlink_path_everywhere(lib, p: Path, keep=None, adopt_alts: bool = False) -
             lost.append(o)
         o["alt_paths"] = [a for a in o.get("alt_paths") or [] if norm_path(a) != norm_path(p)]
         _give_mirror(o, keep, p)
+        versions.give(o, keep, p)  # son nom de mix le suit aussi
         if o in lost and adopt_alts and keep is not None:
             mine = {norm_path(x) for x in [keep.get("local_path"), str(p), *(keep.get("alt_paths") or [])] if x}
             for a in o["alt_paths"]:
@@ -424,6 +447,7 @@ def _unlink_path_everywhere(lib, p: Path, keep=None, adopt_alts: bool = False) -
                     keep["alt_paths"] = [*(keep.get("alt_paths") or []), a]
                     mine.add(norm_path(a))
                 _give_mirror(o, keep, a)
+                versions.give(o, keep, a)
             o["alt_paths"] = []
         if o in lost:
             derive(o)
@@ -500,11 +524,15 @@ def _unmark_replaced(lib: dict, p) -> None:
 
 def api_link(body: dict) -> dict:
     """{id, path} lie un fichier ; {id, path, alt: true} l'ajoute comme autre version ;
-    {id, alt_remove: path} retire une autre version (les autres restent, même sans fichier principal) ;
+    {id, alt_remove: path} : « Ce n'est pas une version… » (fiche, section Versions) ; seule une autre version de ce
+    son est acceptée (refus sinon : principal, fichier d'un autre son). Elle entre dans alt_rejected (la synchro ne la
+    rattache plus à ce son) et retourne dans Fichiers non liés ; son nom de mix et sa correspondance AIFF sont
+    oubliés, le fichier n'est pas touché ; les autres versions restent, même sans fichier principal ;
     {id, path: null} délie (le fichier principal et les autres versions) ; {id, make_main: path} échange (sans
     fichier principal, pris par un autre son : cette version le devient, comme à la synchro).
     {id, path, take_alts: true} (« Prendre » de l'écran Doublons, même morceau) : le son qui avait ce fichier lui
-    donne aussi ses autres versions. Le fichier garde sa copie AIFF ; une grille calée à la main suit quand c'est
+    donne aussi ses autres versions. Le fichier garde sa copie AIFF et son nom de mix saisi (un fichier remplacé ou
+    délié perd le sien : versions.prune) ; une grille calée à la main suit quand c'est
     sûr (même mix, même calage) ; sinon `grid: "perdue"` (elle reste enregistrée, pour l'ancien fichier)."""
     require_idle()
     cfg = load_config()
@@ -513,10 +541,16 @@ def api_link(body: dict) -> dict:
         lib = load_lib()
         t = find_track(lib, int(body["id"]))
         path = body.get("path")
-        if body.get("alt_remove"):
+        if body.get("alt_remove"):  # « Ce n'est pas une version… » (un remix, un edit d'un autre DJ)
             p = norm_path(body["alt_remove"])
-            t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) != p]
-            t["alt_rejected"] = list({*(t.get("alt_rejected") or []), body["alt_remove"]})
+            gone = next((a for a in t.get("alt_paths") or [] if norm_path(a) == p), None)
+            if gone is None:
+                raise ApiError("Ce fichier n'est pas une autre version de ce son")
+            t["alt_paths"] = [a for a in t["alt_paths"] if norm_path(a) != p]
+            t["alt_rejected"] = [*(x for x in t.get("alt_rejected") or [] if norm_path(x) != p), gone]
+            _give_mirror(t, None, gone)  # la copie AIFF reste sur le disque ; seule la correspondance morte part
+            note = (f"{Path(gone).name} n'est pas une version de « {t.get('title')} » : sorti de ses versions, "
+                    f"dans Fichiers non liés (fichier conservé, la synchro ne le rattache plus à ce son)")
         elif body.get("make_main"):  # échange version principale <-> autre version
             p = norm_path(body["make_main"])
             alts = t.get("alt_paths") or []
@@ -729,6 +763,7 @@ def api_dedupe_versions(body: dict) -> dict:
             t["alt_rejected"] = list({*(t.get("alt_rejected") or []), *ds})
             for p in ds:
                 _mark_replaced(t, p, t["local_path"])
+            versions.prune(t)  # nom de mix d'un fichier mis de côté : il n'est plus une version de ce son
             applied.append(g)
             derive(t)
             if swap and cfg.get("write_tags"):
@@ -837,6 +872,7 @@ def api_unfile_remixes(body: dict) -> dict:
             t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) != n]
             t["alt_rejected"] = [*(x for x in t.get("alt_rejected") or [] if norm_path(x) != n), r["path"]]
             _give_mirror(t, None, r["path"])  # la copie AIFF n'est plus celle d'une version de ce son : la copie reste
+            versions.prune(t)  # son nom de mix, s'il en avait un
         if todo:
             save_lib(lib)
     if todo:

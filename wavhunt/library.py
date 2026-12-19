@@ -1,4 +1,5 @@
-"""Fiche d'un son dans la bibliothèque : construite depuis SoundCloud, avec son statut."""
+"""Fiche d'un son dans la bibliothèque : construite depuis SoundCloud, avec son statut. Les choix de l'utilisateur
+(fichiers liés, versions, notes, noms de mix saisis : version_data, voir le module versions) sont repris tels quels."""
 from __future__ import annotations
 
 from .core import now_iso
@@ -19,6 +20,7 @@ def build_entry(raw: dict, old: dict | None, cfg: dict, link_info=None) -> dict:
                    "manual": old.get("manual", False), "manual_at": old.get("manual_at"),
                    "key_manual": old.get("key_manual"), "grid_manual": old.get("grid_manual"),
                    "replaced_files": old.get("replaced_files") or [],
+                   "version_data": old.get("version_data") or {},  # tes noms de mix, par fichier (module versions)
                    "not_dup": old.get("not_dup") or [], "twin_ok": old.get("twin_ok") or []}  # « Pas un doublon »
     if "title" not in raw:  # son privé / supprimé : on garde ce qu'on savait
         e = dict(old) if old else {"id": raw["id"], "url": None, "name": f"(indisponible) #{raw['id']}",

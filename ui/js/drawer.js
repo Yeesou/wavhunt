@@ -61,19 +61,14 @@ function renderDrawer(id, path) {
         <p class="muted">Version sélectionnée : <b>${esc(alt.name)}</b></p>
         <div class="path">${esc(alt.path)}</div>
         <div class="btns" style="align-items:center">${fileBadge(alt.file)}<span class="num">${fmtSize(alt.file?.size)}</span>${alt.duration ? `<span class="num">${fmtDur(alt.duration)}</span>` : ""}</div>
-        <div class="btns"><button class="btn sm" data-alt-main="${esc(alt.path)}" data-id="${t.id}" title="En faire la version principale">Principale</button><button class="btn sm" data-alt-remove="${esc(alt.path)}" data-id="${t.id}" title="Ne plus la rattacher à ce son">Retirer</button></div>
         <h3 style="margin-top:18px">Fichier principal</h3>` : ""}
       ${t.local_path ? `
         <div class="path">${esc(t.local_path)}</div>
         <div class="btns" style="align-items:center">${fileBadge(t.file)}<span class="num">${fmtSize(t.file?.size)}</span>${t.file?.duration ? `<span class="num">${fmtDur(t.file.duration)}</span>` : ""}</div>
-        <div class="btns"><button class="btn sm" data-find="${t.id}">${ic("link", "sm")}Changer…</button><button class="btn sm" data-unlink="${t.id}">${ic("unlink", "sm")}Délier</button></div>
-        ${t.alt_paths?.some(p => p !== alt?.path) ? `<h3 style="margin-top:18px">Autres versions en local</h3>${t.alt_paths.filter(p => p !== alt?.path).map(p => `
-          <div class="list-row"><div class="grow">${esc(p.split(/[\\/]/).pop())}</div><div class="end">
-            <button class="btn-icon" data-prev="${esc(p)}" aria-label="Écouter">${ic("play", "sm")}</button>
-            <button class="btn sm" data-alt-main="${esc(p)}" data-id="${t.id}" title="En faire la version principale">Principale</button>
-            <button class="btn sm" data-alt-remove="${esc(p)}" data-id="${t.id}" title="Ne plus la rattacher à ce son">Retirer</button></div></div>`).join("")}` : ""}`
+        <div class="btns"><button class="btn sm" data-find="${t.id}">${ic("link", "sm")}Changer…</button><button class="btn sm" data-unlink="${t.id}">${ic("unlink", "sm")}Délier</button></div>`
       : `${t.missing_file ? `<p class="bad">Fichier introuvable : <span class="path">${esc(t.missing_file)}</span></p>` : '<p class="muted">Pas encore de fichier.</p>'}`}
     </section>
+    ${versionsSection(t)}
     ${t.local_path ? keySection(t) : ""}
 
     <section class="d-sec"><h3>Infos</h3>
@@ -98,6 +93,7 @@ function renderDrawer(id, path) {
     </section>`;
   d.hidden = false;
   $("#notes").addEventListener("change", e => update(t.id, {notes: e.target.value}, "Note enregistrée"));
+  $$("#drawer .mix-in").forEach(wireMix);
   $("#keySel")?.addEventListener("change", e => setKey(t.id, e.target.value || null));
   wirePassage(t);
   $("#ign").addEventListener("change", e => update(t.id, {ignored: e.target.checked}));
@@ -106,6 +102,53 @@ function renderDrawer(id, path) {
   $$(`tr[data-id="${id}"]`).forEach(r => { if (r.dataset.path === undefined || r.dataset.path === openPath(t)) r.classList.add("sel"); });
 }
 function closeDrawer() { OPEN = OPEN_V = null; $("#drawer").hidden = true; $$("tr.sel").forEach(r => r.classList.remove("sel")); }
+
+/* ── versions d'un son : une ligne par fichier (t.versions, la principale d'abord) ──────────────────────────────
+   Nom du mix modifiable (vide : la devinette reprend), à nommer, durée, Écouter, Principale, « Ce n'est pas une
+   version… ». Montrée dès qu'il y a un choix à faire : plusieurs versions, ou des versions sans fichier principal. */
+function versionsSection(t) {
+  const vs = t.versions || [];
+  if (!(vs.length > 1 || (vs.length && !vs[0].main))) return "";
+  const cur = openPath(t);
+  return `<section class="d-sec ver-sec"><h3>Versions <span class="faint num">${vs.length}</span></h3>${vs.map(v => {
+    const file = v.path.split(/[\\/]/).pop(), dur = rowDur({t, v});
+    return `<div class="ver-row${v.path === cur ? " sel" : ""}" title="${esc(file)}">
+      <div class="grow">
+        <div class="mix-line"><input class="mix-in" type="text" maxlength="80" spellcheck="false" value="${esc(v.mix || "")}" placeholder="${esc(v.guess || "Nom du mix")}" data-mix-id="${t.id}" data-mix-path="${esc(v.path)}" aria-label="Nom du mix de ${esc(file)}" title="Nom du mix (vide : celui deviné d'après le nom du fichier). Entrée pour valider, Échap pour annuler.">${v.state === "unnamed" ? '<span class="tag unnamed" title="Mix introuvable dans le nom du fichier : donne-lui un nom">à nommer</span>' : ""}</div>
+        <div class="sub">${esc(v.name)} · ${dur ? fmtDur(dur) : "—"} · ${fileBadge(v.file)}</div>
+      </div>
+      <div class="end">
+        <button class="btn-icon" data-play="${t.id}" data-path="${esc(v.path)}" aria-label="Écouter ${esc(v.name)}" title="Écouter">${ic("play", "sm")}</button>
+        ${v.main ? '<span class="tag">principale</span>' : `<button class="btn sm" data-alt-main="${esc(v.path)}" data-id="${t.id}" title="En faire la version principale : elle prend le titre nu du son">Principale</button><button class="btn sm" data-alt-remove="${esc(v.path)}" data-id="${t.id}" title="Un remix, l'edit d'un autre DJ : le fichier retourne dans Fichiers non liés">Ce n'est pas une version…</button>`}
+      </div></div>`; }).join("")}
+    <p class="set-note">« Ce n'est pas une version… » : pour un remix ou l'edit d'un autre DJ, qui est un autre son. Le fichier retourne dans Fichiers non liés, sans être déplacé ni supprimé, et la synchro ne le rattache plus à ce son.</p>
+  </section>`;
+}
+function wireMix(inp) {
+  inp.addEventListener("change", () => saveMix(+inp.dataset.mixId, inp.dataset.mixPath, inp.value));
+  inp.addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); inp.blur(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); inp.value = inp.defaultValue; inp.blur(); }  // la fiche reste ouverte
+  });
+}
+/* nom du mix de la version `path` du son `id` : le serveur le nettoie et vérifie que le fichier est bien une version */
+async function saveMix(id, path, mix) {
+  const v = (BYID.get(id)?.versions || []).find(x => x.path === path);
+  if (!v || mix.trim().replace(/\s+/g, " ") === (v.mix || "")) return;
+  await act(() => api("/api/version-mix", {id, path, mix}),
+    r => r.version?.state === "named" ? `Mix nommé : ${r.version.name}` : `Nom du mix effacé${r.version ? ` : ${r.version.name}` : ""}`);
+  const nv = (BYID.get(id)?.versions || []).find(x => x.path === path);
+  if (nv && PLAYING?.id === id && PLAYING.path === path) $("#plTitle").textContent = nv.name;  // le lecteur suit
+}
+/* « Ce n'est pas une version… » : l'action de retrait (alt_remove), après une confirmation qui dit où va le fichier */
+async function notVersion(id, path) {
+  const t = BYID.get(id), v = (t?.versions || []).find(x => x.path === path);
+  if (!t || !v) return;
+  if (!confirm(`« ${v.name} » n'est pas une version de « ${t.title} » ?\n\nUn remix, ou l'edit d'un autre DJ, est un autre son. `
+    + `Ce fichier sort des versions de ce son et retourne dans Fichiers non liés, d'où tu peux l'importer comme un son à part.\n\n`
+    + `Le fichier n'est ni déplacé ni supprimé, et la synchro ne le rattachera plus à ce son.`)) return;
+  await act(() => api("/api/link", {id, alt_remove: path}), "Sorti des versions : le fichier est dans Fichiers non liés");
+}
 
 /* ── tonalité : affichage, origine, correction à la main ── */
 function keySection(t) {

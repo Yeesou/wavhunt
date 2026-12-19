@@ -4,11 +4,13 @@ Fichiers liés (reconcile_local) :
   - dossier des sons introuvable alors que des sons y sont liés : synchro refusée, rien n'est touché ;
   - fichier déplacé ou renommé dans le dossier des sons (même nom, ou même son d'après keys.json) : toutes ses
     références suivent (principal, autres versions, remplacés, « Pas un doublon », refusés, copie AIFF, grille calée
-    à la main, fichiers ignorés, analyse et réglages repris de rekordbox) ; jamais un fichier déjà cité ailleurs ;
+    à la main, nom du mix saisi, fichiers ignorés, analyse et réglages repris de rekordbox) ; jamais un fichier déjà
+    cité ailleurs ;
   - fichier principal introuvable : lien gardé tant que son dossier manque (disque débranché), sinon pendant
     MISSING_SYNCS synchros (marqué « missing », pas en local ; un autre fichier qui lui correspond peut le remplacer),
     puis retiré, et une autre version encore présente devient le principal ;
-  - autre version ou fichier remplacé introuvable : oublié, sauf si son dossier manque.
+  - autre version ou fichier remplacé introuvable : oublié, sauf si son dossier manque ; le nom du mix saisi d'un
+    fichier oublié l'est aussi (versions.prune), celui d'un fichier gardé reste.
 La synchro travaille sur une copie prise au début ; à la fin, merge_tracks garde ce qui a été enregistré entre-temps."""
 from __future__ import annotations
 
@@ -154,6 +156,7 @@ def remap_paths(entries: list[dict], moved: dict) -> None:
         g = t.get("grid_manual")
         if g and g.get("file") in moved:  # grille calée à la main : retenue sur le chemin normalisé du fichier
             t["grid_manual"] = {**g, "file": norm_path(moved[g["file"]])}
+        versions.follow_moves(t, moved)  # noms de mix saisis : retenus par fichier, eux aussi
 
 
 def remap_ignored(ignored: list, moved: dict) -> list:
@@ -201,6 +204,7 @@ def _check_links(t: dict) -> str | None:
         t["match"] = {"method": "promoted", "at": now_iso()}
         log(f"  {Path(alts[0]).name} devient le fichier principal de « {t.get('title')} » (l'ancien a disparu)")
         state = "present"
+    versions.prune(t)  # noms de mix des fichiers oubliés ci-dessus ; ceux d'un disque débranché restent
     return state
 
 
