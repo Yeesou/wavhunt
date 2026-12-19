@@ -5,7 +5,11 @@
    temps de référence), historique des états pour Ctrl+Z. Chaque opération qui modifie la grille pousse l'état
    précédent dans l'historique et renvoie le message court à afficher ("" pour effacer le message courant, null quand
    rien n'a changé et que le message doit rester tel quel, comme avant). Les limites BPM sont celles validées par
-   /api/grid : 40 à 300, premier temps dans la première mesure, battito de 1 à 4 (forSave). */
+   /api/grid : 40 à 300, premier temps dans la première mesure, battito de 1 à 4 (forSave).
+
+   GridModel.GridMetronome : la suite des clics du métronome (positions dans le son, accent du temps 1, boucle).
+   GridModel.GridOverview : la correspondance, dans la vue d'ensemble, entre une abscisse et un instant du son (clic
+   ou glisser vers la tête de lecture, place de la tête, zone affichée par l'onde zoomée). */
 (function (root, factory) {
   "use strict";
   const GridModel = factory();
@@ -14,7 +18,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   const BPM_MIN = 40, BPM_MAX = 300;
-  const ZONE_MIN = 3;  // largeur minimale (px) du repère de zone de la vue d'ensemble
+  const ZONE_MIN = 3;  // largeur minimale (px) du cadre de la zone affichée dans la vue d'ensemble
   const mod4 = n => ((n % 4) + 4) % 4;
   const round = (x, digits) => Math.round(x * 10 ** digits) / 10 ** digits;
   const fmtMs = s => `${s >= 0 ? "+" : "−"}${Math.abs(s * 1000).toFixed(0)} ms`;
@@ -158,7 +162,7 @@
       if (!this.duration || !this.width) return 0;
       return Math.max(0, Math.min(1, x / this.width)) * this.duration;
     }
-    xAt(t) {  // instant du son → abscisse (repère de la tête de lecture)
+    xAt(t) {  // instant du son → abscisse (place de la tête de lecture)
       if (!this.duration) return 0;
       return Math.max(0, Math.min(1, t / this.duration)) * this.width;
     }
