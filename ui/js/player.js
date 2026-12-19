@@ -20,14 +20,40 @@ function play(path, title, sub, cover, id = null, autoplay = true, coverFallback
   audio.src = media(path);
   if (autoplay) audio.play().catch(() => {});
   else audio.load();
-  fetch("/api/peaks?path=" + encodeURIComponent(path)).then(r => r.json()).then(j => {
-    if (PLAYING?.path !== path || !j.peaks) return;
-    const mx = Math.max(...j.peaks.map(p => p[0]), 0.01);
-    PEAKS = j.peaks.map(([p, r]) => [p / mx, r / mx]);
+  fetchPeaks(path).then(peaks => {
+    if (PLAYING?.path !== path || !peaks) return;
+    PEAKS = peaks;
     drawWave();
-  }).catch(() => {});
+  });
   syncRowPlay();
   drawWave();
+}
+/* forme d'onde servie au lecteur (tous formats) et son rendu, partagés avec la vue d'ensemble de l'éditeur de grille */
+function fetchPeaks(path) {  // crêtes/RMS normalisées, ou null si l'onde n'est pas disponible
+  return fetch("/api/peaks?path=" + encodeURIComponent(path)).then(r => r.json()).then(j => {
+    if (!j.peaks) return null;
+    const mx = Math.max(...j.peaks.map(p => p[0]), 0.01);
+    return j.peaks.map(([p, r]) => [p / mx, r / mx]);
+  }).catch(() => null);
+}
+function drawPeaks(ctx, peaks, w, h, px) {  // px : jusqu'où la partie jouée est en couleur ; sans onde, un trait
+  const mid = h / 2, P = getComputedStyle(document.documentElement).getPropertyValue("--p-rgb").trim() || "198,255,61";
+  if (peaks) {
+    const n = peaks.length, cols = Math.max(1, Math.floor(w / 2));
+    for (let c = 0; c < cols; c++) {
+      const a = Math.floor(c * n / cols), b = Math.max(a + 1, Math.floor((c + 1) * n / cols));
+      let pk = 0, rms = 0;
+      for (let i = a; i < b; i++) { pk = Math.max(pk, peaks[i][0]); rms = Math.max(rms, peaks[i][1]); }
+      const x = c * w / cols, played = x < px;
+      ctx.fillStyle = played ? `rgba(${P},.38)` : "#2f2f38";
+      ctx.fillRect(x, mid - pk * (mid - 3), 1.4, pk * (h - 6));
+      ctx.fillStyle = played ? `rgb(${P})` : "#5f5f6c";
+      ctx.fillRect(x, mid - rms * (mid - 3), 1.4, rms * (h - 6));
+    }
+  } else {
+    ctx.fillStyle = "#2a2a33"; ctx.fillRect(0, mid - 1, w, 2);
+    ctx.fillStyle = `rgb(${P})`; ctx.fillRect(0, mid - 1, px, 2);
+  }
 }
 /* un son, ou une de ses versions `v` (t.versions) : le lecteur affiche le nom de la version */
 function playTrack(t, autoplay = true, v = null) {
@@ -55,24 +81,9 @@ function drawWave() {
   const ctx = cv.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  const prog = audio.duration ? audio.currentTime / audio.duration : 0, px = w * prog, mid = h / 2;
+  const prog = audio.duration ? audio.currentTime / audio.duration : 0, px = w * prog;
   const P = getComputedStyle(document.documentElement).getPropertyValue("--p-rgb").trim() || "198,255,61";
-  if (PEAKS) {
-    const n = PEAKS.length, cols = Math.max(1, Math.floor(w / 2));
-    for (let c = 0; c < cols; c++) {
-      const a = Math.floor(c * n / cols), b = Math.max(a + 1, Math.floor((c + 1) * n / cols));
-      let pk = 0, rms = 0;
-      for (let i = a; i < b; i++) { pk = Math.max(pk, PEAKS[i][0]); rms = Math.max(rms, PEAKS[i][1]); }
-      const x = c * w / cols, played = x < px;
-      ctx.fillStyle = played ? `rgba(${P},.38)` : "#2f2f38";
-      ctx.fillRect(x, mid - pk * (mid - 3), 1.4, pk * (h - 6));
-      ctx.fillStyle = played ? `rgb(${P})` : "#5f5f6c";
-      ctx.fillRect(x, mid - rms * (mid - 3), 1.4, rms * (h - 6));
-    }
-  } else {
-    ctx.fillStyle = "#2a2a33"; ctx.fillRect(0, mid - 1, w, 2);
-    ctx.fillStyle = `rgb(${P})`; ctx.fillRect(0, mid - 1, px, 2);
-  }
+  drawPeaks(ctx, PEAKS, w, h, px);
   if (SEL && PLAYING && SEL.id === PLAYING.id && SEL.path === PLAYING.path && audio.duration) {  // passage sélectionné
     const x0 = w * SEL.start / audio.duration, x1 = w * SEL.end / audio.duration;
     ctx.fillStyle = `rgba(${P},.16)`; ctx.fillRect(x0, 0, x1 - x0, h);

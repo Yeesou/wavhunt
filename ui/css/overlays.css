@@ -64,9 +64,10 @@
 .ge-help{margin:0;padding:0 20px 12px;font-size:12.5px;line-height:1.55;color:var(--muted)}
 .ge-help b{color:var(--fg);font-weight:600}
 .ge-help kbd{padding:0 5px;border:1px solid var(--border-2);border-radius:4px;font:11px var(--mono);color:var(--fg);background:var(--card)}
-.ge-nav,.ge-zoom{display:flex;align-items:center;gap:10px;padding:0 20px 10px}
-.ge-nav input[type=range]{flex:1;min-width:80px;padding:0;accent-color:var(--primary)}
-.ge-nav .num{font-size:12px;color:var(--faint);min-width:96px;text-align:right}
+.ge-zoom{display:flex;align-items:center;gap:10px;padding:0 20px 10px}
+.ge-zoom .num{font-size:12px;color:var(--faint)}
+.ge-ov{position:relative;height:50px;margin:0 20px 8px;border-radius:5px;background:#0f0f13;border:1px solid #1b1b21;cursor:pointer;overflow:hidden;touch-action:none;user-select:none}
+.ge-ov canvas{display:block;width:100%;height:100%}
 .ge-wave{position:relative;height:230px;margin:0 20px 10px;border-radius:var(--r);background:#0f0f13;border:1px solid #1b1b21;cursor:crosshair;touch-action:none;user-select:none}
 .ge-wave canvas{display:block;width:100%;height:100%}
 .ge-load{position:absolute;inset:0;display:grid;place-items:center;font-size:13px;color:var(--muted);background:#0f0f13}
