@@ -12,6 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const GridModel = require("../ui/js/grid-model.js");
+const GridMetronome = GridModel.GridMetronome;
 
 const near = (got, want, tol = 1e-9, label = "") =>
   assert.ok(Math.abs(got - want) <= tol, `${label || "écart"} : ${got} au lieu de ${want} (tolérance ${tol})`);
@@ -34,6 +35,7 @@ test("chargement dans la page (variable globale GridModel) et dans node", () => 
   vm.runInContext(fs.readFileSync(file, "utf8"), ctx, {filename: file});
   const BrowserGrid = vm.runInContext("GridModel", ctx);
   assert.equal(typeof BrowserGrid, "function");
+  assert.equal(typeof BrowserGrid.GridMetronome, "function");
   const g = new BrowserGrid({bpm: 140, inizio: 0.1, battito: 2});
   near(g.beatTime(1), 0.1 + 60 / 140);
   const index = fs.readFileSync(path.join(__dirname, "..", "ui", "index.html"), "utf8");
@@ -265,6 +267,60 @@ test("conversion pour l'enregistrement : normalisation et cas de l'arrondi sur l
   ]) {
     assert.deepEqual(new GridModel({bpm, inizio, battito}).forSave(), oldSave(bpm, inizio, battito), `${bpm} BPM, ${inizio} s`);
   }
+});
+
+test("métronome : clics des temps à partir d'une position, accents du temps 1, et boucle de 16 temps", () => {
+  const take = (seq, n) => Array.from({length: n}, () => seq.next());
+  const nearBeats = (got, want, label) => got.forEach((c, i) => near(c.pos, want[i], 1e-9, `${label} clic ${i}`));
+
+  // 120 BPM, temps 1 sur le temps 0 : un clic toutes les 0,5 s, plus aigu sur les temps 1 (toutes les 4)
+  const m = new GridModel({bpm: 120, inizio: 0, battito: 1});
+  const plain = new GridMetronome(m, {from: 0});
+  const clicks = take(plain, 8);
+  nearBeats(clicks, [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5], "sans boucle");
+  assert.deepEqual(clicks.map(c => c.accent), [true, false, false, false, true, false, false, false]);
+
+  // part d'une position quelconque : premier clic sur le premier temps à partir de là
+  nearBeats(take(new GridMetronome(m, {from: 0.6}), 3), [1, 1.5, 2], "depuis 0,6 s");
+
+  // boucle de 16 temps (8 s à 120 BPM) à partir de 0,2 s : 16 clics dans le tour, puis retour au premier
+  const loop = new GridMetronome(m, {from: 0.2, loopLength: 8});
+  const first = take(loop, 16);
+  nearBeats(first, Array.from({length: 16}, (_, i) => 0.5 + i * 0.5), "boucle 16 temps");
+  assert.deepEqual(first.filter(c => c.accent).map(c => c.pos), [2, 4, 6, 8]);
+  const after = take(loop, 2);
+  nearBeats(after, [0.5, 1], "tour suivant");
+  assert.deepEqual(after.map(c => c.accent), [false, false]);
+
+  // boucle dont le départ tombe pile sur un temps 1 : ce temps est cliqué à chaque tour
+  const l2 = new GridMetronome(new GridModel({bpm: 120, inizio: 0.1, battito: 1}), {from: 0.1, loopLength: 8});
+  const cycle = take(l2, 17);
+  nearBeats(cycle.slice(0, 16), Array.from({length: 16}, (_, i) => 0.1 + i * 0.5), "boucle depuis un temps");
+  near(cycle[16].pos, 0.1, 1e-9, "retour au temps 1 du début de boucle");
+  assert.equal(cycle[0].accent, true);
+  assert.equal(cycle[16].accent, true);
+  assert.equal(cycle[16].pos, cycle[0].pos);
+
+  // reprise en cours de boucle : repart du premier temps après la position sans changer le tour
+  const l3 = new GridMetronome(m, {from: 0.2, loopLength: 8, at: 7.8});
+  nearBeats(take(l3, 2), [8, 0.5], "reprise vers la fin du tour");
+  assert.equal(take(new GridMetronome(m, {from: 0.2, loopLength: 8, at: 7.8}), 1)[0].accent, true);
+
+  // lecture longue : sur 6 minutes, l'intervalle entre deux clics ne dérive pas et les accents restent sur les temps 1
+  const long = new GridMetronome(new GridModel({bpm: 147, inizio: 0.1234, battito: 3}), {from: 0});
+  const period = 60 / 147;
+  let prev = long.next(), count = 0, maxDrift = 0, accents = 0;
+  for (let i = 0; i < 900; i++) {
+    const c = long.next();
+    maxDrift = Math.max(maxDrift, Math.abs((c.pos - prev.pos) - period));
+    if (c.accent) { accents++; assert.equal((i + 1) % 4, 2, `accent au clic ${i + 1}`); }
+    prev = c;
+    count++;
+  }
+  same(count, 900);
+  assert.ok(maxDrift < 1e-9, `dérive max ${maxDrift}`);
+  same(accents, 225);
+  near(prev.pos, 0.1234 + 900 * period, 1e-9, "position après 900 clics");
 });
 
 test("aller-retour de l'enregistrement : mêmes positions à 0,1 ms près et mêmes numéros", () => {

@@ -127,5 +127,25 @@
     }
   }
 
+  /* Suite des clics du métronome, en secondes dans le son (sans Web Audio) : chaque appel à next() donne le
+     prochain {pos, accent}. Avec loopLength > 0, la suite tourne dans [from, from + loopLength) : le premier
+     clic d'un tour est le premier temps à partir de `from` ; `at` démarre la suite à la position courante. */
+  class GridMetronome {
+    constructor(model, {from = 0, loopLength = 0, at = from} = {}) {
+      this.model = model;
+      this.from = from;
+      this.loopLength = loopLength > 0 ? loopLength : 0;
+      this.k = model.beatAtOrAfter(at);
+    }
+    get loopEnd() { return this.from + this.loopLength; }
+    next() {
+      const m = this.model;
+      if (this.loopLength > 0 && m.beatTime(this.k) >= this.loopEnd - 1e-9) this.k = m.beatAtOrAfter(this.from);
+      const k = this.k++;
+      return {pos: m.beatTime(k), accent: m.beatNum(k) === 1};
+    }
+  }
+
+  GridModel.GridMetronome = GridMetronome;
   return GridModel;
 });

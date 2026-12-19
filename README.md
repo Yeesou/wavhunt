@@ -392,18 +392,24 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
 - The BPM shows up in the *BPM* column and in the track sheet; a **?** means the kick isn't regular enough (tempo
   changes, long parts without a kick): rekordbox keeps its own grid for that track.
 - **Fix a grid by ear:** click the BPM (or **Vérifier la grille à l'écoute** in the track sheet; the button is
-  highlighted, **Caler la grille à l'écoute**, when the analysis isn't sure). The editor loads the whole sound once
-  and plays the zone around the playhead with a metronome on the same audio clock: on a correct grid every click
-  lands right on the kick, otherwise you hear a "flam". The playhead is the fixed line in the middle of the zoomed
-  waveform (near the first third of the sound when the editor opens): **drag the waveform** to move through the whole
-  sound (drag left to go forward, right to go back; a plain click never changes the grid), use the mouse wheel to
-  zoom around the playhead, **Vue large** for about 16 bars and **Loupe** for 2 beats. The position slider and the
-  16-bar buttons move the playhead. Then fine-tune: first beat ±1/±10 ms (arrow keys), half a beat, BPM ±0.01,
-  round, ÷2/×2 (the beat nearest the playhead stays put), which beat is the first of the bar (Alt+click a beat),
-  Ctrl+Z to undo, Space to listen. **Enregistrer** writes the grid to `rekordbox.xml` and the BPM to the file (when
-  tags are written; a file locked by rekordbox keeps its old tag and you get a message). The manual grid belongs to
-  the track's main file: relinking the track to another file, or **Revenir à l'analyse**, drops it; other versions
-  (`alt_paths`) keep their own analysed grid. Saving is refused while a sync runs.
+  highlighted, **Caler la grille à l'écoute**, when the analysis isn't sure). The editor loads the whole sound once.
+  The playhead is the fixed line in the middle of the zoomed waveform (near the first third of the sound when the
+  editor opens): **drag the waveform** to move through the whole sound (drag left to go forward, right to go back;
+  a plain click never changes the grid), use the mouse wheel to zoom around the playhead, **Vue large** for about
+  16 bars and **Loupe** for 2 beats. The position slider and the 16-bar buttons move the playhead. **Écouter** (or
+  Space) plays from the playhead while the waveform scrolls under it; the metronome clicks are scheduled on the
+  same Web Audio clock in sliding windows of about one second, so they stay on the beat for the whole sound (even
+  several minutes). With **en boucle** ticked, playback loops over 16 beats (4 bars) from where it started;
+  unticked, it runs to the end of the sound or stops on **Arrêter**/Space. Dragging during playback cuts the sound
+  while dragging and resumes from the new position when you let go; stopping leaves the playhead where playback
+  reached. On a correct grid every click lands right on the kick, otherwise you hear a "flam". Changes made during
+  playback (shift, BPM, first beat, Ctrl+Z, Revenir à l'analyse) reschedule the upcoming clicks at once. Fine-tune:
+  first beat ±1/±10 ms (arrow keys), half a beat, BPM ±0.01, round, ÷2/×2 (the beat nearest the playhead stays
+  put), which beat is the first of the bar (Alt+click a beat), Ctrl+Z to undo. **Enregistrer** writes the grid to
+  `rekordbox.xml` and the BPM to the file (when tags are written; a file locked by rekordbox keeps its old tag and
+  you get a message). The manual grid belongs to the track's main file: relinking the track to another file, or
+  **Revenir à l'analyse**, drops it; other versions (`alt_paths`) keep their own analysed grid. Saving is refused
+  while a sync runs.
 - The grid goes into `rekordbox.xml` (`TEMPO`) and the BPM into the file's `TBPM` tag. For MP3s with a gapless
   header (LAME, FFmpeg), the grid is shifted by the encoder delay (about 25 ms), which rekordbox doesn't trim.
 - A beatgrid can't travel inside an audio file, only in `rekordbox.xml`: a folder brought in with *Import Folder*
