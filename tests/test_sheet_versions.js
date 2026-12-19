@@ -28,12 +28,15 @@ function el(sel) {
     style: {setProperty() {}}, classList: {add() {}, remove() {}, toggle() {}, contains: () => false},
     setAttribute() {}, getAttribute: () => null, removeAttribute() {}, addEventListener() {}, scrollIntoView() {},
     querySelector: s => el(`${sel} ${s}`), querySelectorAll: () => [],
+    appendChild: d => { if (sel === "#toast") CALLS.toast.push(d.textContent); },  // toast() de core.js
   });
   return ELS.get(sel);
 }
-const CALLS = {api: [], confirm: [], act: 0};
+const CALLS = {api: [], confirm: [], act: 0, toast: []};
 const ctx = vm.createContext({
-  console, document: {querySelector: el, querySelectorAll: () => [], addEventListener() {}, body: el("body")},
+  console, setTimeout: () => 0,
+  document: {querySelector: el, querySelectorAll: () => [], addEventListener() {}, body: el("body"),
+             createElement: () => ({textContent: "", className: "", remove() {}})},
   localStorage: {getItem: () => null, setItem() {}}, addEventListener() {}, HTMLImageElement: class {},
   audio: {paused: true}, PLAYING: null, SEL: null,       // player.js
   updateOrphBadge() {}, renderRb() {},                  // files.js, app.js : hors de ce banc
@@ -47,7 +50,8 @@ for (const f of ["core.js", "tracks.js", "drawer.js"]) {
   vm.runInContext(fs.readFileSync(file, "utf8"), ctx, {filename: file});
 }
 const run = code => vm.runInContext(code, ctx);
-run(`api = async (p, body) => { CALLS.api.push([p, body]); return {ok: true}; };`);
+ctx.REPLY = () => null;  // réponse préparée d'une route (sinon {ok: true}) ; elle lève une erreur : la route refuse
+run(`api = async (p, body) => { CALLS.api.push([p, body]); return REPLY(p, body) || {ok: true}; };`);
 
 /* ── bibliothèque renvoyée par l'API ──────────────────── */
 const S_ = "D:/Sons/";
@@ -144,17 +148,36 @@ check("l'« Original Mix » par défaut de la principale (absent du nom de son f
   check("nom inchangé : rien n'est envoyé", CALLS.api.length, n);
   await run(`saveMix(4, ${JSON.stringify(fugue.versions[0].path)}, "")`);
   check("champ de l'« Original Mix » par défaut laissé vide : rien n'est envoyé", CALLS.api.length, n);
+  const p2 = forever.versions[2].path, copy = "D:/Sons AIFF/HARDSOK - FOREVER X SAY MY NAME (2).aiff";
+  const preview = {preview: true, path: p2, name: "FOREVER X SAY MY NAME (Copie)", title: "FOREVER X SAY MY NAME", mix: "Copie", copy};
+  ctx.REPLY = (p, body) => p === "/api/not-version" && body.preview !== false ? preview : null;
   ctx.CONFIRM = false;
-  await run(`notVersion(1, ${JSON.stringify(forever.versions[2].path)})`);
-  check("« Ce n'est pas une version… » annulé : rien n'est envoyé", CALLS.api.length, n);
-  const msg = CALLS.confirm.at(-1) || "";
+  await run(`notVersion(1, ${JSON.stringify(p2)})`);
+  check("« Ce n'est pas une version… » : l'aperçu du serveur d'abord (par défaut, il ne touche à rien)",
+    CALLS.api.slice(n), [["/api/not-version", {id: 1, path: p2}]]);
+  check("« Ce n'est pas une version… » annulé : rien d'autre n'est envoyé", CALLS.api.length, n + 1);
+  let msg = CALLS.confirm.at(-1) || "";
   check("la confirmation dit ce qui se passe : Fichiers non liés, fichier conservé, plus rattaché par la synchro",
-    ["Fichiers non liés", "ni déplacé ni supprimé", "ne le rattachera plus", "FOREVER X SAY MY NAME (2)"].map(w => msg.includes(w)),
+    ["Fichiers non liés", "ni déplacé ni supprimé", "ne le rattachera plus", "« FOREVER X SAY MY NAME (Copie) »"].map(w => msg.includes(w)),
     [true, true, true, true]);
+  check("la confirmation dit ce qui est perdu : le nom de mix saisi, le lien avec la copie AIFF (la copie reste)",
+    ["« Copie »", "HARDSOK - FOREVER X SAY MY NAME (2).aiff", "la copie reste"].map(w => msg.includes(w)), [true, true, true]);
+  check("la confirmation dit que c'est définitif : il faudra lier le fichier de nouveau",
+    ["définitif", "lier ce fichier de nouveau"].map(w => msg.includes(w)), [true, true]);
   ctx.CONFIRM = true;
-  await run(`notVersion(1, ${JSON.stringify(forever.versions[2].path)})`);
-  check("« Ce n'est pas une version… » confirmé : l'action actuelle de retrait (alt_remove)", CALLS.api.at(-1),
-    ["/api/link", {id: 1, alt_remove: forever.versions[2].path}]);
+  await run(`notVersion(1, ${JSON.stringify(p2)})`);
+  check("« Ce n'est pas une version… » confirmé : l'action, que le serveur recalcule", CALLS.api.at(-1),
+    ["/api/not-version", {id: 1, path: p2, preview: false}]);
+  preview.mix = preview.copy = null;
+  await run(`notVersion(1, ${JSON.stringify(p2)})`);
+  msg = CALLS.confirm.at(-1) || "";
+  check("rien de saisi ni de copié : la confirmation n'annonce pas de perte", [/nom de mix saisi/.test(msg), /AIFF/.test(msg)],
+    [false, false]);
+  ctx.REPLY = () => { throw new Error("Ce fichier n'est pas une autre version de ce son"); };
+  const c = CALLS.confirm.length, m = CALLS.api.length;
+  await run(`notVersion(1, ${JSON.stringify(p2)})`);
+  check("aperçu refusé par le serveur : son message, pas de confirmation, pas d'action",
+    [CALLS.toast.at(-1), CALLS.confirm.length - c, CALLS.api.length - m], ["Ce fichier n'est pas une autre version de ce son", 0, 1]);
   console.log(`\n${RESULTS.PASS} PASS, ${RESULTS.FAIL} FAIL`);
   process.exit(RESULTS.FAIL ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

@@ -425,6 +425,71 @@ def _give_mirror(o: dict, keep: dict | None, p) -> None:
             keep["mirror"] = {**(keep.get("mirror") or {}), str(p): v}
 
 
+def _other_version(t: dict, path) -> str | None:
+    """`path` tel que le son `t` le cite dans ses autres versions (alt_paths, comparé avec norm_path : casse, chemin
+    relatif). None : ce n'est pas une autre version de ce son (la principale, le fichier d'un autre son)."""
+    n = norm_path(path) if path else None
+    return next((a for a in t.get("alt_paths") or [] if norm_path(a) == n), None) if n else None
+
+
+def _unfile_losses(t: dict, alt: str) -> dict:
+    """Ce que l'autre version `alt` du son `t` perd en sortant de ses versions, sans rien modifier (l'aperçu et l'action
+    le calculent de la même façon) : `mix`, son nom de mix saisi ; `copy`, sa copie du dossier AIFF, dont seule la
+    correspondance part (la copie reste sur le disque). None : rien de ce côté-là."""
+    n = norm_path(alt)
+    return {"mix": versions.typed_mix(t, alt),
+            "copy": next((c for s, c in (t.get("mirror") or {}).items() if norm_path(s) == n), None)}
+
+
+def _unfile_version(t: dict, alt: str) -> dict:
+    """Sort l'autre version `alt` (chemin tel que cité dans alt_paths) des versions du son `t` : elle quitte
+    alt_paths et entre dans alt_rejected (la synchro ne la rattache plus à ce son), sa correspondance AIFF, devenue
+    morte, est retirée (la copie reste sur le disque), et son nom de mix saisi est purgé (versions.prune). Aucun
+    fichier n'est touché. Une seule logique pour « Ce n'est pas une version… » (api_not_version) et la sortie des
+    remixes (api_unfile_remixes). Renvoie ce qui a été perdu (_unfile_losses)."""
+    lost = _unfile_losses(t, alt)
+    n = norm_path(alt)
+    t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) != n]
+    t["alt_rejected"] = [*(x for x in t.get("alt_rejected") or [] if norm_path(x) != n), alt]
+    _give_mirror(t, None, alt)
+    versions.prune(t)
+    return lost
+
+
+def api_not_version(body: dict) -> dict:
+    """« Ce n'est pas une version… » (fiche, section Versions) : {id, path} d'une autre version de ce son, un remix ou
+    l'edit d'un autre DJ rangé là par erreur. Refusé pour un fichier qui n'est pas une autre version de ce son (la
+    principale, le fichier d'un autre son ; comparé avec norm_path).
+    {preview: true} (défaut) : ne touche à rien, même pendant une synchro. {preview, path, name, title, mix, copy} :
+    ce qui sera perdu, son nom de mix saisi (`mix`) et la correspondance avec sa copie AIFF (`copy`, la copie reste),
+    None quand il n'y en a pas.
+    {preview: false} : recalculé sous le verrou (un aperçu peut avoir vieilli), refusé pendant une synchro. Le fichier
+    sort des versions (_unfile_version) : alt_rejected, correspondance AIFF et nom de mix oubliés, aucun fichier
+    touché. Il repasse dans Fichiers non liés et sort de rekordbox.xml ; c'est définitif : pour le retrouver, il faut le
+    lier de nouveau (et renommer son mix). Renvoie {ok, path, mix, copy} : ce qui a vraiment été perdu."""
+    preview = body.get("preview", True) is not False
+    with LOCK:
+        if not preview:
+            require_idle()  # sous le verrou : une synchro ne peut pas démarrer entre ce contrôle et l'écriture
+        lib = load_lib()
+        t = find_track(lib, int(body["id"]))
+        alt = _other_version(t, body.get("path"))
+        if alt is None:
+            raise ApiError("Ce fichier n'est pas une autre version de ce son")
+        if preview:
+            return {"preview": True, "path": alt, "name": versions.name_of(t, alt), "title": t.get("title"),
+                    **_unfile_losses(t, alt)}
+        lost = _unfile_version(t, alt)
+        derive(t)
+        save_lib(lib)
+    export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
+    log(f"{Path(alt).name} n'est pas une version de « {t.get('title')} » : sorti de ses versions, dans Fichiers non "
+        f"liés (fichier conservé, la synchro ne le rattache plus à ce son)"
+        + (f" · nom de mix « {lost['mix']} » oublié" if lost["mix"] else "")
+        + (f" · sa copie AIFF reste : {Path(lost['copy']).name}" if lost["copy"] else ""))
+    return {"ok": True, "path": alt, **lost}
+
+
 def _unlink_path_everywhere(lib, p: Path, keep=None, adopt_alts: bool = False) -> list[dict]:
     """Retire `p` des autres sons (il va à `keep`). Un son qui perd ainsi son fichier principal garde ses autres
     versions (protégées du nettoyage, elles reviennent avec un nouveau fichier), sauf `adopt_alts` (même morceau :
@@ -524,16 +589,16 @@ def _unmark_replaced(lib: dict, p) -> None:
 
 def api_link(body: dict) -> dict:
     """{id, path} lie un fichier ; {id, path, alt: true} l'ajoute comme autre version ;
-    {id, alt_remove: path} : « Ce n'est pas une version… » (fiche, section Versions) ; seule une autre version de ce
-    son est acceptée (refus sinon : principal, fichier d'un autre son). Elle entre dans alt_rejected (la synchro ne la
-    rattache plus à ce son) et retourne dans Fichiers non liés ; son nom de mix et sa correspondance AIFF sont
-    oubliés, le fichier n'est pas touché ; les autres versions restent, même sans fichier principal ;
+    {id, alt_remove: path} (ancien appel direct de « Ce n'est pas une version… ») : refusé, rien n'est touché ; cette
+    action passe par un aperçu (api_not_version) ;
     {id, path: null} délie (le fichier principal et les autres versions) ; {id, make_main: path} échange (sans
     fichier principal, pris par un autre son : cette version le devient, comme à la synchro).
     {id, path, take_alts: true} (« Prendre » de l'écran Doublons, même morceau) : le son qui avait ce fichier lui
     donne aussi ses autres versions. Le fichier garde sa copie AIFF et son nom de mix saisi (un fichier remplacé ou
     délié perd le sien : versions.prune) ; une grille calée à la main suit quand c'est
     sûr (même mix, même calage) ; sinon `grid: "perdue"` (elle reste enregistrée, pour l'ancien fichier)."""
+    if "alt_remove" in body:  # une page pas rechargée : sans ce refus, le corps passerait pour un « Délier »
+        raise ApiError("Recharge la page : « Ce n'est pas une version… » montre maintenant un aperçu avant d'agir")
     require_idle()
     cfg = load_config()
     note, grid = None, None
@@ -541,17 +606,7 @@ def api_link(body: dict) -> dict:
         lib = load_lib()
         t = find_track(lib, int(body["id"]))
         path = body.get("path")
-        if body.get("alt_remove"):  # « Ce n'est pas une version… » (un remix, un edit d'un autre DJ)
-            p = norm_path(body["alt_remove"])
-            gone = next((a for a in t.get("alt_paths") or [] if norm_path(a) == p), None)
-            if gone is None:
-                raise ApiError("Ce fichier n'est pas une autre version de ce son")
-            t["alt_paths"] = [a for a in t["alt_paths"] if norm_path(a) != p]
-            t["alt_rejected"] = [*(x for x in t.get("alt_rejected") or [] if norm_path(x) != p), gone]
-            _give_mirror(t, None, gone)  # la copie AIFF reste sur le disque ; seule la correspondance morte part
-            note = (f"{Path(gone).name} n'est pas une version de « {t.get('title')} » : sorti de ses versions, "
-                    f"dans Fichiers non liés (fichier conservé, la synchro ne le rattache plus à ce son)")
-        elif body.get("make_main"):  # échange version principale <-> autre version
+        if body.get("make_main"):  # échange version principale <-> autre version
             p = norm_path(body["make_main"])
             alts = t.get("alt_paths") or []
             new_main = next((a for a in alts if norm_path(a) == p), None)
@@ -835,9 +890,10 @@ def api_unfile_remixes(body: dict) -> dict:
     """Remixes rangés comme versions (versions.misfiled_remixes : crédit de remix absent du son).
     {preview: true} (défaut) : {remixes: [{id, title, artist, path, credit}]}. Ne touche à rien.
     {preview: false, files: [{id, path}] de l'aperçu confirmé} : liste recalculée sous le verrou (un aperçu peut avoir
-    vieilli) ; seuls les fichiers confirmés ET encore dans la liste sortent des versions : ils quittent alt_paths et
-    entrent dans alt_rejected (la synchro ne les rattache plus à ce son), et leur correspondance AIFF (mirror), devenue
-    morte, est retirée (la copie reste sur le disque). Aucun fichier n'est touché : ils repassent dans « Fichiers non
+    vieilli) ; seuls les fichiers confirmés ET encore dans la liste sortent des versions (_unfile_version, comme « Ce
+    n'est pas une version… ») : ils quittent alt_paths et entrent dans alt_rejected (la synchro ne les rattache plus à
+    ce son), leur correspondance AIFF (mirror), devenue morte, est retirée (la copie reste sur le disque) et leur nom
+    de mix saisi est oublié. Aucun fichier n'est touché : ils repassent dans « Fichiers non
     liés » et sortent de rekordbox.xml jusqu'à ce que tu les lies ; leurs analyses restent dans keys.json (par
     fichier). Pas touchés : un fichier confirmé disparu du disque (`missing`, ses noms), un fichier confirmé qui n'est
     plus dans la liste (`changed` : lié ailleurs, déjà sorti), un remix rangé depuis l'aperçu (`not_shown`).
@@ -867,12 +923,8 @@ def api_unfile_remixes(body: dict) -> dict:
         changed = len(shown) - len(todo) - len(missing)
         not_shown = sum(1 for r in found if key(r) not in shown)
         by_id = {t["id"]: t for t in lib["tracks"]}
-        for r in todo:
-            t, n = by_id[r["id"]], norm_path(r["path"])
-            t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) != n]
-            t["alt_rejected"] = [*(x for x in t.get("alt_rejected") or [] if norm_path(x) != n), r["path"]]
-            _give_mirror(t, None, r["path"])  # la copie AIFF n'est plus celle d'une version de ce son : la copie reste
-            versions.prune(t)  # son nom de mix, s'il en avait un
+        for r in todo:  # r["path"] : tel que cité dans alt_paths (versions.misfiled_remixes)
+            _unfile_version(by_id[r["id"]], r["path"])
         if todo:
             save_lib(lib)
     if todo:

@@ -149,9 +149,13 @@ versions left without a main file), its sheet has a *Versions* section, one row 
   go back to the name guessed from the file. A version whose mix can't be guessed is tagged **à nommer** (to name).
   Under it, the name the version gets everywhere, its duration and its file;
 - **Écouter** plays that version; **Principale** makes it the main file (the main row is tagged *principale*);
-- **Ce n'est pas une version…** is for a remix or another DJ's edit filed here by mistake: after a confirmation, the
-  file leaves the track's versions and goes back to *Fichiers non liés*, where you can import it as a track of its
-  own. It isn't moved or deleted, and the sync never attaches it to this track again.
+- **Ce n'est pas une version…** is for a remix or another DJ's edit filed here by mistake. Nothing happens before
+  you confirm: the confirmation says what goes with it, the mix name you typed for it and the link to its AIFF-folder
+  copy (the copy itself stays in the AIFF folder). Once confirmed (the list is checked again at that moment; refused
+  while a sync is running), the file leaves the track's versions and goes back to *Fichiers non liés*, where you can
+  import it as a track of its own. It isn't moved or deleted, and the sync never attaches it to this track again.
+  It's final: to make it a version of the track again, link the file again (*Lier comme version*) and retype its mix
+  name. The main row has no such button: use *Délier*, or make another version the main one first.
 
 **Replaced files and other versions.** When a better file replaces a track's file (import, link), the old one stays
 in your sounds folder, in *Fichiers non liés*: Wavhunt remembers it was replaced, and the sync never links it again

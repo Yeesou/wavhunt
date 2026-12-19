@@ -141,14 +141,20 @@ async function saveMix(id, path, mix) {
   const nv = (BYID.get(id)?.versions || []).find(x => x.path === path);
   if (nv && PLAYING?.id === id && PLAYING.path === path) $("#plTitle").textContent = nv.name;  // le lecteur suit
 }
-/* « Ce n'est pas une version… » : l'action de retrait (alt_remove), après une confirmation qui dit où va le fichier */
+/* « Ce n'est pas une version… » : l'aperçu du serveur (il ne touche à rien et dit ce qui sera perdu : nom de mix saisi,
+   lien avec la copie AIFF), une confirmation qui le montre, puis l'action, que le serveur recalcule */
 async function notVersion(id, path) {
-  const t = BYID.get(id), v = (t?.versions || []).find(x => x.path === path);
-  if (!t || !v) return;
-  if (!confirm(`« ${v.name} » n'est pas une version de « ${t.title} » ?\n\nUn remix, ou l'edit d'un autre DJ, est un autre son. `
-    + `Ce fichier sort des versions de ce son et retourne dans Fichiers non liés, d'où tu peux l'importer comme un son à part.\n\n`
-    + `Le fichier n'est ni déplacé ni supprimé, et la synchro ne le rattachera plus à ce son.`)) return;
-  await act(() => api("/api/link", {id, alt_remove: path}), "Sorti des versions : le fichier est dans Fichiers non liés");
+  let p;
+  try { p = await api("/api/not-version", {id, path}); } catch (e) { return toast(e.message, true); }
+  const lost = [p.mix && `• le nom de mix saisi « ${p.mix} » ;`,
+                p.copy && `• le lien avec sa copie du dossier AIFF (${p.copy.split(/[\\/]/).pop()}) : la copie reste dans le dossier AIFF.`].filter(Boolean);
+  if (!confirm(`« ${p.name} » n'est pas une version de « ${p.title} » ?\n\nUn remix, ou l'edit d'un autre DJ, est un autre son. `
+    + `Ce fichier sort des versions de ce son et retourne dans Fichiers non liés, d'où tu peux l'importer comme un son à part. `
+    + `Le fichier n'est ni déplacé ni supprimé, et la synchro ne le rattachera plus à ce son.\n\n`
+    + (lost.length ? `Perdu :\n${lost.join("\n")}\n\n` : "")
+    + `C'est définitif : pour en refaire une version de ce son, il faudra lier ce fichier de nouveau`
+    + (p.mix ? " et retaper son nom de mix." : "."))) return;
+  await act(() => api("/api/not-version", {id, path, preview: false}), "Sorti des versions : le fichier est dans Fichiers non liés");
 }
 
 /* ── tonalité : affichage, origine, correction à la main ── */

@@ -28,8 +28,9 @@ calculée par api.annotate_keys pour l'interface ; le ticket suivant y rangera a
   - Suivi : fichier déplacé ou renommé (sync.remap_paths → follow_moves) ; fichier lié à un autre son, ou dont les
     versions passent au son gardé (« Prendre » de l'écran Doublons) : l'entrée va avec lui (give).
   - Purgé (prune), seulement les entrées réellement mortes : fichier sorti des versions (« Ce n'est pas une
-    version… », remix sorti), mis de côté (écran Doublons), remplacé ou délié, oublié par la synchro (disparu, dossier
-    présent), supprimé par le nettoyage des fichiers non liés.
+    version… », remix sorti : api._unfile_version, après un aperçu qui annonce le nom perdu), mis de côté (écran
+    Doublons), remplacé ou délié, oublié par la synchro (disparu, dossier présent), supprimé par le nettoyage des
+    fichiers non liés.
   - Reconstruit depuis SoundCloud (library.build_entry) : la table est reprise telle quelle.
 
 Remixes rangés comme versions (remix_credit, misfiled_remixes) : un remix est un autre son, jamais une version.
@@ -86,11 +87,17 @@ def _strip_artist(stem: str, artist: str | None) -> str:
     return re.sub(rf"^{re.escape(artist)}\s*-\s*", "", stem, flags=re.I) if artist else stem
 
 
+def typed_mix(t: dict, path) -> str | None:
+    """Nom du mix saisi pour le fichier `path` du son `t` (table version_data, même écrit autrement : casse, chemin
+    relatif). None : pas de nom saisi."""
+    return ((t.get("version_data") or {}).get(norm_path(path)) or {}).get("mix")
+
+
 def _version(t: dict, path: str, main: bool) -> dict:
     title = t.get("title") or ""
     guessed = guess_mix(path, title)
     guess = guessed or (ORIGINAL_MIX if main else None)
-    named = ((t.get("version_data") or {}).get(norm_path(path)) or {}).get("mix")
+    named = typed_mix(t, path)
     mix = named or guess
     if main:
         name = t.get("title")
@@ -188,11 +195,20 @@ def follow_moves(t: dict, moved: dict) -> None:
     t["version_data"] = out
 
 
-def name_of(t: dict, path) -> str | None:
-    """Nom affiché de la version du son `t` dont le fichier est `path` (même écrit autrement : casse, chemin
-    relatif). None : ce fichier n'est pas une version de ce son."""
+def find(t: dict, path) -> dict | None:
+    """La version du son `t` dont le fichier est `path` (même écrit autrement : casse, chemin relatif), telle que of()
+    la donne ; sans fichier principal, parmi others(). None : ce fichier n'est pas une version de ce son."""
+    if not path:
+        return None
     k = norm_path(path)
-    return next((v["name"] for v in of(t) if norm_path(v["path"]) == k), None)
+    return next((v for v in of(t) or others(t) if norm_path(v["path"]) == k), None)
+
+
+def name_of(t: dict, path) -> str | None:
+    """Nom affiché de la version du son `t` dont le fichier est `path` (voir find). None : ce fichier n'est pas une
+    version de ce son."""
+    v = find(t, path)
+    return v["name"] if v else None
 
 
 def remix_credit(t: dict, path) -> str | None:

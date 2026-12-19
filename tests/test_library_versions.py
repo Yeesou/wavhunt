@@ -190,9 +190,9 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     check("sans fichier principal : ses autres versions ont leur ligne",
           [v["name"] for v in next(x for x in api.api_library()["tracks"] if x["id"] == 10)["versions"]],
           ["Rise (Extended Mix)", "Rise (VIP)", "Rise (Radio Edit)"])
-    api.api_link({"id": 10, "alt_remove": orphan["alt_paths"][2]})
+    api.api_not_version({"id": 10, "path": orphan["alt_paths"][2], "preview": False})
     x = next(x for x in core.load_lib()["tracks"] if x["id"] == 10)
-    check("« Retirer » une de ces versions : les autres restent",
+    check("« Ce n'est pas une version… » sur une de ces versions : les autres restent",
           (x["local_path"], x["alt_paths"], x["alt_rejected"]), (None, orphan["alt_paths"][:2], orphan["alt_paths"][2:]))
     api.api_link({"id": 10, "make_main": orphan["alt_paths"][1]})
     x = next(x for x in core.load_lib()["tracks"] if x["id"] == 10)

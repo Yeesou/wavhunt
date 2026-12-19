@@ -87,9 +87,9 @@ def tag_title(path: str):
     return str(f.tags["TIT2"]) if f is not None and f.tags is not None and "TIT2" in f.tags else None
 
 
-def refused(fn, *a) -> str | None:
+def refused(fn, *a, **kw) -> str | None:
     try:
-        fn(*a)
+        fn(*a, **kw)
     except core.ApiError as e:
         return str(e)
     return None
@@ -185,15 +185,47 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     check("Principale, retour : chaque fichier retrouve son nom", shown(1),
           ["FOREVER X SAY MY NAME", "FOREVER X SAY MY NAME (No Predrop)"])
 
-    # ── « Ce n'est pas une version… » : le fichier repart dans Fichiers non liés, son nom de mix avec lui ─────────────
+    # ── « Ce n'est pas une version… » : aperçu par défaut, puis l'action recalculée ; le fichier repart dans Fichiers
+    #    non liés, son nom de mix et sa correspondance AIFF avec lui (la copie reste) ─────────────────────────────────
     extended = homicide["alt_paths"][0]
     set_mix(2, homicide["local_path"], "DJ Cut")
     set_mix(2, extended, "JALO KICK EDIT")
+    ext_copy = TMP / "sons AIFF" / "beebo & Fyloh - HOMICIDE (Extended Mix).aiff"  # sa copie du dossier AIFF
+    ext_copy.parent.mkdir(parents=True, exist_ok=True)
+    ext_copy.write_bytes(b"FORM")
+    lib = core.load_lib()
+    next(x for x in lib["tracks"] if x["id"] == 2)["mirror"] = {extended: str(ext_copy)}
+    core.save_lib(lib)
+    not_version = lambda path, **kw: api.api_not_version({"id": 2, "path": path, **kw})  # noqa: E731
     before = lib_bytes()
     check("« Ce n'est pas une version… » sur un fichier qui n'est pas une autre version de ce son : refusé, rien d'écrit",
-          ([refused(api.api_link, {"id": 2, "alt_remove": p}) for p in (homicide["local_path"], renamed)],
-           lib_bytes() == before), (["Ce fichier n'est pas une autre version de ce son"] * 2, True))
-    api.api_link({"id": 2, "alt_remove": extended.lower()})  # écrit autrement : le même fichier
+          ([refused(not_version, p, **kw) for p in (homicide["local_path"], renamed) for kw in ({}, {"preview": False})],
+           lib_bytes() == before), (["Ce fichier n'est pas une autre version de ce son"] * 4, True))
+    pv = not_version(extended)
+    check("« Ce n'est pas une version… » : aperçu par défaut, rien d'écrit ; il dit ce qui sera perdu",
+          ({k: pv.get(k) for k in ("preview", "name", "title", "mix", "copy")}, lib_bytes() == before),
+          ({"preview": True, "name": "HOMICIDE (JALO KICK EDIT)", "title": "HOMICIDE", "mix": "JALO KICK EDIT",
+            "copy": str(ext_copy)}, True))
+    check("« Ce n'est pas une version… » : rien à perdre pour une version ni nommée ni copiée",
+          {k: api.api_not_version({"id": 1, "path": renamed}).get(k) for k in ("mix", "copy")},
+          {"mix": "No Predrop", "copy": None})
+    check("ancien appel direct (/api/link, alt_remove) : refusé, rien d'écrit (une page pas rechargée ne sort rien sans "
+          "aperçu)", (bool(refused(api.api_link, {"id": 2, "alt_remove": extended})), lib_bytes() == before), (True, True))
+    core.SYNC_STATE["running"] = True
+    try:
+        during = refused(not_version, extended, preview=False)
+    finally:
+        core.SYNC_STATE["running"] = False
+    check("« Ce n'est pas une version… » pendant une synchro : refusé, rien d'écrit",
+          (during, lib_bytes() == before), ("Synchro en cours, réessaie dans un instant", True))
+    set_mix(2, extended, "")  # l'aperçu a vieilli : le nom de mix a été effacé depuis
+    done = not_version(extended.lower(), preview=False)  # écrit autrement : le même fichier
+    check("« Ce n'est pas une version… » confirmé : recalculé au moment d'agir (ce qui est vraiment perdu)",
+          {k: done.get(k) for k in ("ok", "mix", "copy")}, {"ok": True, "mix": None, "copy": str(ext_copy)})
+    check("« Ce n'est pas une version… » : la correspondance AIFF part, la copie reste sur le disque",
+          (by_id(2).get("mirror"), ext_copy.is_file()), ({}, True))
+    check("« Ce n'est pas une version… » une deuxième fois : le fichier n'est plus une version, refusé",
+          refused(not_version, extended, preview=False), "Ce fichier n'est pas une autre version de ce son")
     lib = api.api_library()
     check("« Ce n'est pas une version… » : le fichier est dans Fichiers non liés, plus dans les versions",
           (Path(extended).name in [f["name"] for f in lib["orphans"]], shown(2)), (True, ["HOMICIDE"]))
