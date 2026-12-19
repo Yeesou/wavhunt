@@ -96,7 +96,7 @@ def scan_inbox(cfg: dict, since: float | None = None) -> list[dict]:
     return items
 
 
-def _imported(lib: dict) -> set:
+def imported_sources(lib: dict) -> set:
     """Fichiers déjà importés sans être déplacés (copiés d'un autre disque, extraits d'un zip) : (chemin, membre,
     taille) retenus dans match.source par api_import. Un fichier modifié depuis (autre taille) revient, et aussi
     quand sa copie n'existe plus (supprimée, disque débranché) : le son en a de nouveau besoin."""
@@ -109,7 +109,7 @@ def _imported(lib: dict) -> set:
 
 
 def _not_imported(files: list[dict], lib: dict) -> list[dict]:
-    done = _imported(lib)
+    done = imported_sources(lib)
     return [f for f in files if (norm_path(f["path"]), f.get("member") or None, f["size"]) not in done] if done else files
 
 

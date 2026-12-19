@@ -12,6 +12,9 @@ Fichiers liés (reconcile_local) :
     présente devient le principal ;
   - autre version ou fichier remplacé introuvable : oublié, sauf si son dossier manque ; le nom du mix saisi d'un
     fichier oublié l'est aussi (versions.prune), celui d'un fichier gardé reste.
+Sons hors SoundCloud (hors_sc, id négatif) : jamais demandés à SoundCloud, jamais reconstruits ni marqués « retirés »,
+gardés tels quels (fiche, cover choisie ou aucune : la synchro ne leur en devine pas) ; leurs fichiers suivent les
+règles ci-dessus (déplacés suivis, autres versions rattachées même sans durée SoundCloud).
 La synchro travaille sur une copie prise au début ; à la fin, merge_tracks garde ce qui a été enregistré entre-temps."""
 from __future__ import annotations
 
@@ -315,7 +318,9 @@ def sync_covers(entries: list[dict], cfg: dict) -> int:
         else:
             t["cover_path"] = None
     want_all = cfg.get("download_covers") == "all"
-    need = [t for t in entries if not t.get("cover_path") and (want_all or t.get("local_path"))]
+    # un son hors SoundCloud garde la cover choisie à sa création (ou aucune) : jamais une image devinée
+    need = [t for t in entries
+            if not t.get("cover_path") and not t.get("hors_sc") and (want_all or t.get("local_path"))]
     imgs = [f for f in scan_files(covers_dir, IMG_EXT) if norm_path(f["path"]) not in used]
     idx = {t["id"]: t for t in entries}
     for tid, f, _s in best_pairs(need, imgs, cfg["match_threshold"]):
@@ -387,7 +392,8 @@ def sync(download: bool = True, covers: bool = True) -> dict:
 
     # sons ajoutés à la main : relus à chaque synchro, sauf ceux déjà vus dans une playlist ou un like
     seen = {r["id"] for _u, _p, raws in fetched for r in raws} | {r["id"] for _d, r in liked}
-    manual_ids = [tid for tid, o in old.items() if o.get("manual") and tid not in seen]
+    # not hors_sc : défense en profondeur (un son hors SoundCloud n'est jamais « manual », son id négatif n'existe pas)
+    manual_ids = [tid for tid, o in old.items() if o.get("manual") and not o.get("hors_sc") and tid not in seen]
     manual_raws = []
     for i in range(0, len(manual_ids), 50):
         rr = sc.get("/tracks", ids=",".join(map(str, manual_ids[i:i + 50])))
@@ -447,6 +453,9 @@ def sync(download: bool = True, covers: bool = True) -> dict:
     removed = []
     for tid, t in old.items():
         if tid in new:
+            continue
+        if t.get("hors_sc"):  # son hors SoundCloud : rien à relire, jamais reconstruit ni « retiré » ; gardé tel quel
+            new[tid] = t
             continue
         if not likes_ok and t.get("liked_at") and not t.get("playlists"):
             new[tid] = t  # likes pas relus cette fois : on ne touche à rien

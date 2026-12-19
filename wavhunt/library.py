@@ -1,5 +1,6 @@
-"""Fiche d'un son dans la bibliothèque : construite depuis SoundCloud, avec son statut. Les choix de l'utilisateur
-(fichiers liés, versions, notes, noms de mix saisis : version_data, voir le module versions) sont repris tels quels."""
+"""Fiche d'un son dans la bibliothèque : construite depuis SoundCloud (ou saisie à la main pour un son hors
+SoundCloud, module hors_sc), avec son statut. Les choix de l'utilisateur (fichiers liés, versions, notes, noms de mix
+saisis : version_data, voir le module versions) sont repris tels quels."""
 from __future__ import annotations
 
 from .core import now_iso
@@ -70,9 +71,16 @@ def status_of(t: dict) -> str:
 
 def in_scope(t: dict) -> bool:
     """Ce qui fait partie de ta liste : sons des playlists, sons déjà en local, likes marqués « je le veux »,
-    sons ajoutés à la main (et les anciens sons retirés). Les autres likes restent « à trier » : pas de cover,
-    pas dans rekordbox."""
-    return bool(t.get("playlists") or t.get("local_path") or t.get("wanted") or t.get("manual") or t.get("removed"))
+    sons ajoutés à la main, sons hors SoundCloud (et les anciens sons retirés). Les autres likes restent « à trier » :
+    pas de cover, pas dans rekordbox."""
+    return bool(t.get("playlists") or t.get("local_path") or t.get("wanted") or t.get("manual") or t.get("removed")
+                or t.get("hors_sc"))
+
+
+def page_url(t: dict) -> str | None:
+    """La page du son sur le web : sa page SoundCloud, ou le lien d'origine d'un son hors SoundCloud (Bandcamp,
+    YouTube…). None s'il n'en a pas. C'est ce lien que portent rekordbox.xml (commentaire) et les tags des fichiers."""
+    return t.get("source_url") if t.get("hors_sc") else t.get("url")
 
 
 def derive(t: dict) -> dict:

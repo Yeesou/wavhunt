@@ -9,6 +9,8 @@ Dossier AIFF (mirror_track) :
     l'enregistrement de library.json ; un original déplacé garde sa copie ;
   - tout se fait sous FILE_LOCK, un son à la fois ; mirror_library fait tout le dossier hors de LOCK.
 rekordbox.xml : export_soon (un instant plus tard, une fois pour plusieurs changements) ou export_now, hors de LOCK.
+Commentaire de chaque son : sa page SoundCloud, ou le lien d'origine d'un son hors SoundCloud (library.page_url) ;
+playlists « hors playlists » (ajoutés à la main) et « hors SoundCloud » en plus de tes playlists.
 Les grilles et repères (cues) repris de rekordbox (rbimport, keys.rb_*) y sont renvoyés tels quels, avec tous leurs
 marqueurs : un Import To Collection ne les efface pas."""
 from __future__ import annotations
@@ -25,6 +27,7 @@ from xml.sax.saxutils import quoteattr
 from .core import (FILE_LOCK, LOCK, load_config, load_lib, log, norm_path, now_iso, save_lib, within,
                    write_bytes_atomic, xml_path)
 from .audio import can_aiff, probe_audio, wav_to_aiff
+from .library import page_url
 from .tags import TAGGABLE, bpm_for_tag, cover_of, key_for_tag, tag_file
 from . import keys, versions
 
@@ -75,7 +78,7 @@ def _tag_copy(dest: Path, t: dict, title, src: Path, cfg: dict, cover: list) -> 
     """Complète les tags d'une copie. Déjà fait avec les mêmes valeurs sur ce même fichier (taille, date) : rien
     à relire. `cover` : [octets, type] lu une fois par son, seulement si une copie en a besoin."""
     key, bpm = key_for_tag(t, src, cfg), bpm_for_tag(src, cfg, t)
-    want = (title, t.get("artist"), t.get("genre"), t.get("label"), t.get("url"), key, bpm, _cover_sig(t))
+    want = (title, t.get("artist"), t.get("genre"), t.get("label"), page_url(t), key, bpm, _cover_sig(t))
     k = norm_path(dest)
     try:
         st = dest.stat()
@@ -316,7 +319,7 @@ def export_rekordbox(lib: dict, cfg: dict) -> Path:
                 "DiscNumber": 0, "TrackNumber": 0, "Year": int(y.group()) if (y := re.match(r"\d{4}", t.get("release_date") or "")) else 0,
                 "AverageBpm": f"{grid['bpm']:.2f}" if grid else "0.00", "DateAdded": (t.get("first_seen") or now_iso())[:10],
                 "BitRate": f.get("kbps") or 0, "SampleRate": f.get("sample_rate") or 0,
-                "Comments": t.get("url") or "", "PlayCount": 0, "Rating": 0, "Location": file_url(path),
+                "Comments": page_url(t) or "", "PlayCount": 0, "Rating": 0, "Location": file_url(path),
                 "Remixer": "", "Tonality": tonality or "", "Label": t.get("label") or "", "Mix": "",
                 "_grid": grid, "_cues": cues,
             })
@@ -344,6 +347,9 @@ def export_rekordbox(lib: dict, cfg: dict) -> Path:
     manual = [t["id"] for t in lib["tracks"] if t.get("manual") and not t.get("playlists")]
     if manual:  # sons ajoutés à la main qui ne sont (plus) dans aucune playlist
         pls.append({"title": "hors playlists", "track_ids": manual})
+    hors_sc = [t["id"] for t in lib["tracks"] if t.get("hors_sc")]
+    if hors_sc:  # sons qui n'ont pas de page SoundCloud (l'entrée « Hors SoundCloud » de la barre latérale)
+        pls.append({"title": "hors SoundCloud", "track_ids": hors_sc})
     out += ["  <PLAYLISTS>", '    <NODE Type="0" Name="ROOT" Count="1">',
             f'      <NODE Type="0" Name={q(cfg["rekordbox_folder"])} Count="{len(pls)}">']
     for pl in pls:

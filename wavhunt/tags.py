@@ -1,18 +1,23 @@
-"""Tags dans les fichiers (titre, artiste, album, tonalité, cover…), pour rekordbox, Serato ou Traktor.
+"""Tags dans les fichiers (titre, artiste, album, tonalité, cover…), pour rekordbox, Serato ou Traktor. Le commentaire
+porte la page du son (SoundCloud, ou lien d'origine d'un son hors SoundCloud). read_tags lit, sans rien écrire, ce que
+les tags d'un fichier disent du son (fiche d'un son hors SoundCloud pré-remplie).
 
 Un tag n'est écrit que là où il manque (tag_file : un titre, un artiste… déjà là restent). Seuls remplacent une
 valeur : la tonalité et le BPM corrigés à la main (set_key_tag, set_bpm_tag), et le titre quand le nom d'une version
 change (nom de mix saisi ou remis à la devinette : retitle), seulement s'il vaut l'ancien nom écrit par Wavhunt."""
 from __future__ import annotations
 
+import base64
 import os
+import re
 import shutil
 import functools
 import struct
 from pathlib import Path
 
 from .core import FILE_LOCK, log, norm_path, within
-from .audio import wav_info
+from .audio import open_audio, wav_info
+from .library import page_url
 from . import keys, versions
 
 
@@ -120,43 +125,47 @@ def write_file_tag(path: Path, tag: bytes) -> str:
 INFO_FIELDS = ((b"INAM", "title"), (b"IART", "artist"), (b"IPRD", "album"), (b"IGNR", "genre"), (b"ICMT", "url"))
 
 
+def _riff_walk(f, total: int):
+    """Chunks d'un WAV ouvert (`f`, fichier ou membre de zip, de `total` octets) : ([(id, position, taille, type de
+    LIST)], fin calculée, taille déclarée), ou None si ce n'est pas un WAV."""
+    f.seek(0)
+    head = f.read(12)
+    if head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+        return None
+    declared = struct.unpack("<I", head[4:8])[0] + 8
+    chunks, pos = [], 12
+    while pos + 8 <= min(declared, total):
+        f.seek(pos)
+        h = f.read(8)
+        n = struct.unpack("<I", h[4:])[0]
+        chunks.append((h[:4], pos, n, f.read(4) if h[:4] == b"LIST" else b""))
+        pos += 8 + n + (n & 1)
+    return chunks, pos, declared
+
+
 def _riff_layout(p: Path):
     """Chunks d'un WAV : [(id, position, taille, type de LIST)], fin calculée, taille déclarée, taille réelle."""
     total = p.stat().st_size
     with open(p, "rb") as f:
-        head = f.read(12)
-        if head[:4] != b"RIFF" or head[8:12] != b"WAVE":
-            return None
-        declared = struct.unpack("<I", head[4:8])[0] + 8
-        chunks, pos = [], 12
-        while pos + 8 <= min(declared, total):
-            f.seek(pos)
-            h = f.read(8)
-            n = struct.unpack("<I", h[4:])[0]
-            chunks.append((h[:4], pos, n, f.read(4) if h[:4] == b"LIST" else b""))
-            pos += 8 + n + (n & 1)
-    return chunks, pos, declared, total
+        lay = _riff_walk(f, total)
+    return (*lay, total) if lay else None
 
 
-def _info_chunk(entries: list) -> bytes:
-    body = b"INFO" + b"".join(k + struct.pack("<I", len(v)) + v + (b"\x00" if len(v) & 1 else b"") for k, v in entries)
-    return b"LIST" + struct.pack("<I", len(body)) + body + (b"\x00" if len(body) & 1 else b"")
-
-
-def _info_entries(p: Path, chunk) -> list:
-    """[(id, valeur brute)] du bloc LIST/INFO `chunk` d'un WAV (voir _riff_layout) ; [] s'il n'y en a pas."""
-    if chunk is None:
-        return []
+def _info_entries(f, chunk) -> list[tuple[bytes, bytes]]:
+    """Entrées (clé, valeur brute) du bloc LIST/INFO `chunk` (un élément de _riff_walk) d'un WAV ouvert."""
     _, off, n, _ = chunk
-    with open(p, "rb") as f:
-        f.seek(off + 12)
-        body, q = f.read(n - 4), 0
-    out = []
+    f.seek(off + 12)
+    body, q, out = f.read(n - 4), 0, []
     while q + 8 <= len(body):
         k, m = body[q:q + 4], struct.unpack("<I", body[q + 4:q + 8])[0]
         out.append((k, body[q + 8:q + 8 + m]))
         q += 8 + m + (m & 1)
     return out
+
+
+def _info_chunk(entries: list) -> bytes:
+    body = b"INFO" + b"".join(k + struct.pack("<I", len(v)) + v + (b"\x00" if len(v) & 1 else b"") for k, v in entries)
+    return b"LIST" + struct.pack("<I", len(body)) + body + (b"\x00" if len(body) & 1 else b"")
 
 
 def _info_text(v: bytes) -> str:
@@ -182,7 +191,10 @@ def write_wav_info(p: Path, want: dict, replace=()) -> str:
     info_i = next((i for i, c in enumerate(chunks) if c[0] == b"LIST" and c[3] == b"INFO"), None)
     if data_i is None:
         return "odd"
-    existing = _info_entries(p, chunks[info_i] if info_i is not None else None)
+    existing = []
+    if info_i is not None:
+        with open(p, "rb") as f:
+            existing = _info_entries(f, chunks[info_i])
     have = {k for k, v in existing if v.strip(b"\x00 \r\n\t") and k not in replace}
     adds = [(k, str(want[key]).encode("utf-8") + b"\x00") for k, key in INFO_FIELDS if want.get(key) and k not in have]
     if not adds:
@@ -392,7 +404,7 @@ def tag_file(p: Path, t: dict, title, cover, mime, key: str | None = None, bpm: 
     # album = titre (usage des singles) : sinon les lecteurs rangent tout dans un même « album inconnu »
     # et n'affichent qu'une seule pochette pour tous les sons
     want = {"title": title or p.stem, "artist": artist, "album": title or p.stem, "genre": t.get("genre"),
-            "label": t.get("label"), "url": t.get("url"), "key": key, "bpm": bpm}
+            "label": t.get("label"), "url": page_url(t), "key": key, "bpm": bpm}
     if ext in (".m4a", ".mp4"):
         return complete_mp4(p, want, cover, mime)
     # WAV : bloc INFO d'abord (c'est lui que lisent rekordbox et Windows), puis le tag ID3 (Serato, Traktor…)
@@ -467,7 +479,8 @@ def retitle(p: Path, old: str | None, new: str | None) -> str:
         if ext == ".wav":
             lay = _riff_layout(p)
             info = next((c for c in lay[0] if c[0] == b"LIST" and c[3] == b"INFO"), None) if lay else None
-            cur = next((_info_text(v) for k, v in _info_entries(p, info) if k == b"INAM"), "")
+            with open(p, "rb") as f:
+                cur = next((_info_text(v) for k, v in _info_entries(f, info) if k == b"INAM"), "") if info else ""
             found.append(cur)
             if cur == old:
                 replaced = write_wav_info(p, {"title": new}, replace={b"INAM"}) == "ok"
@@ -600,6 +613,90 @@ def write_key_bpm(p: Path, t: dict, key: str | None = None, bpm: str | None = No
         set_key_tag(p, key)
     if bpm:
         set_bpm_tag(p, bpm)
+
+
+# ── lecture seule : ce que disent les tags d'un fichier (fiche d'un son hors SoundCloud pré-remplie) ────────────────
+READ_FIELDS = ("artist", "title", "genre", "label", "year")
+COVER_MAX = 10_000_000  # octets : au-delà, la cover intégrée n'est pas proposée
+_INFO_READ = {**{k: f for k, f in INFO_FIELDS if f in READ_FIELDS}, b"ICRD": "year"}  # + date de création
+
+
+def _txt(v) -> str | None:
+    """Premier texte non vide d'une valeur de tag (un texte, ou une liste de textes)."""
+    for x in (v if isinstance(v, list) else [v]):
+        s = str(x).replace("\x00", " ").strip()
+        if s:
+            return s
+    return None
+
+
+def _riff_info(f) -> dict:
+    """Bloc LIST/INFO d'un WAV ouvert (lu par rekordbox et Windows ; mutagen ne le lit pas) : {champ: texte}."""
+    lay = _riff_walk(f, f.seek(0, 2))
+    info = next((c for c in lay[0] if c[0] == b"LIST" and c[3] == b"INFO"), None) if lay else None
+    out = {}
+    for k, v in _info_entries(f, info) if info else []:
+        raw = v.split(b"\x00")[0]
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1252", "replace")
+        if k in _INFO_READ and text.strip():
+            out[_INFO_READ[k]] = text.strip()
+    return out
+
+
+def _picture(data, mime) -> tuple | None:
+    return (bytes(data), mime or "") if data and len(data) <= COVER_MAX else None
+
+
+def read_tags(path, member: str | None = None) -> dict:
+    """Ce que les tags d'un fichier disent du son, SANS RIEN ÉCRIRE : {artist, title, genre, label, year (AAAA),
+    cover: (octets, type annoncé) ou None}. Tags ID3 (MP3, WAV, AIFF), bloc INFO des WAV, Vorbis (FLAC, OGG, Opus),
+    MP4 (m4a). `member` : un fichier dans un zip, lu sans être extrait. Ce qui manque vaut None ; un fichier illisible
+    donne tout à None."""
+    out = dict.fromkeys(READ_FIELDS)
+    out["cover"] = None
+    try:
+        import mutagen
+        with open_audio(path, member) as f:
+            m = mutagen.File(f)
+            tags = getattr(m, "tags", None) if m is not None else None
+            if tags is not None and hasattr(tags, "getall"):  # ID3
+                for k, fid in (("artist", "TPE1"), ("title", "TIT2"), ("label", "TPUB"), ("year", "TDRC")):
+                    fr = tags.getall(fid) or (tags.getall("TYER") if fid == "TDRC" else [])
+                    out[k] = _txt(list(fr[0].text)) if fr else None
+                g = tags.getall("TCON")
+                out["genre"] = _txt(g[0].genres) if g and g[0].genres else None
+                pics = sorted(tags.getall("APIC"), key=lambda p: p.type != 3)  # la cover (type 3) d'abord
+                out["cover"] = _picture(pics[0].data, pics[0].mime) if pics else None
+            elif tags is not None and type(tags).__name__ == "MP4Tags":
+                out.update(artist=_txt(tags.get("\xa9ART") or []), title=_txt(tags.get("\xa9nam") or []),
+                           genre=_txt(tags.get("\xa9gen") or []), year=_txt(tags.get("\xa9day") or []))
+                lab = tags.get("----:com.apple.iTunes:LABEL") or []
+                out["label"] = _txt([bytes(x).decode("utf-8", "replace") for x in lab])
+                cov = tags.get("covr") or []
+                if cov:
+                    png = cov[0].imageformat == cov[0].FORMAT_PNG
+                    out["cover"] = _picture(cov[0], "image/png" if png else "image/jpeg")
+            elif tags is not None and hasattr(tags, "keys"):  # Vorbis (FLAC, OGG, Opus)
+                get = lambda *ks: next((v for k in ks if (v := _txt(tags.get(k) or []))), None)  # noqa: E731
+                out.update(artist=get("artist"), title=get("title"), genre=get("genre"),
+                           label=get("label", "organization", "publisher"), year=get("date", "year"))
+                pics = list(getattr(m, "pictures", []) or [])
+                if not pics and tags.get("metadata_block_picture"):
+                    from mutagen.flac import Picture
+                    pics = [Picture(base64.b64decode(tags["metadata_block_picture"][0]))]
+                pics.sort(key=lambda p: p.type != 3)
+                out["cover"] = _picture(pics[0].data, pics[0].mime) if pics else None
+            if Path(member or path).suffix.lower() == ".wav":  # ce que l'ID3 n'a pas : le bloc INFO
+                for k, v in _riff_info(f).items():
+                    out[k] = out[k] or v
+    except Exception:  # fichier abîmé, format inconnu, mutagen absent : on se rabat sur le nom du fichier
+        pass
+    y = re.search(r"(?<!\d)(\d{4})(?!\d)", out["year"] or "")
+    out["year"] = y.group(1) if y else None
+    return out
 
 
 def tag_track_files(t: dict, cfg: dict, analyze: bool = False) -> dict:

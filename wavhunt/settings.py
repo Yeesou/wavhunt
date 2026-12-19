@@ -1,4 +1,4 @@
-"""Paramètres, token SoundCloud et sélecteur de dossier."""
+"""Paramètres, token SoundCloud, sélecteurs de dossier et d'image (fenêtre de l'application)."""
 from __future__ import annotations
 
 import os
@@ -187,13 +187,25 @@ def api_token(body: dict) -> dict:
     return {"token_configured": True, "username": user, "token_expires": exp}
 
 
+def _native_dialog(kind: str, what: str, **opts) -> dict:
+    """Sélecteur natif de pywebview (`kind` : FOLDER ou OPEN), seulement dans la fenêtre de l'application ; `what`
+    nomme le sélecteur dans le refus. Renvoie {path} (None si annulé)."""
+    if core.APP_WINDOW is None:
+        raise ApiError(f"Le sélecteur {what} n'existe que dans l'application : colle le chemin à la main.")
+    import webview
+    dialog = getattr(getattr(webview, "FileDialog", None), kind, None) or getattr(webview, f"{kind}_DIALOG")
+    res = core.APP_WINDOW.create_file_dialog(dialog, **opts)
+    return {"path": (res[0] if isinstance(res, (list, tuple)) else res) if res else None}
+
+
 def api_pick_folder(body: dict) -> dict:
     """Ouvre le sélecteur de dossier natif (seulement dans la fenêtre de l'application)."""
-    if core.APP_WINDOW is None:
-        raise ApiError("Le sélecteur de dossier n'existe que dans l'application : colle le chemin à la main.")
-    import webview
-    kind = getattr(getattr(webview, "FileDialog", None), "FOLDER", None) or getattr(webview, "FOLDER_DIALOG")
     start = str(body.get("start") or "")
-    res = core.APP_WINDOW.create_file_dialog(kind, directory=start if start and Path(start).is_dir() else "")
-    path = (res[0] if isinstance(res, (list, tuple)) else res) if res else None
-    return {"path": path}
+    return _native_dialog("FOLDER", "de dossier", directory=start if start and Path(start).is_dir() else "")
+
+
+def api_pick_image(body: dict) -> dict:
+    """Ouvre le sélecteur de fichier natif sur les images (cover d'un son hors SoundCloud), seulement dans la fenêtre
+    de l'application. Ne lit ni ne copie rien : la création du son vérifie et copie l'image choisie."""
+    return _native_dialog("OPEN", "d'image", allow_multiple=False,
+                          file_types=("Images (*.jpg;*.jpeg;*.png;*.webp)", "Tous les fichiers (*.*)"))

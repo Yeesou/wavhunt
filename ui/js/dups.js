@@ -1,7 +1,8 @@
 /* Wavhunt : écran Doublons. Trois cas :
    - le même mix en double sur un son (« autres versions » de même durée) : mis de côté sur confirmation, le
      serveur recalcule la liste et ne touche qu'aux sons cochés et inchangés ; « Pas un doublon » est retenu ;
-   - deux sons SoundCloud du même morceau, chacun avec son fichier : l'un peut prendre le fichier de l'autre ;
+   - deux sons du même morceau (deux uploads SoundCloud, ou un son hors SoundCloud et un son SoundCloud), chacun
+     avec son fichier : l'un peut prendre le fichier de l'autre ;
    - les anciens fichiers remplacés encore sur le disque : suppression confirmée, par le nettoyage sûr
      (/api/clean-orphans, seulement les fichiers listés et encore non liés). */
 "use strict";
@@ -85,7 +86,7 @@ function dupSync() {
   $("#dupSum").textContent = n ? `${n} fichier(s) de ${g.length} son(s) à mettre de côté` : "Rien de coché";
 }
 
-/* ── 2. deux sons SoundCloud du même morceau ────────────── */
+/* ── 2. deux sons du même morceau ─────────────────────── */
 const dupRank = s => (s.file?.lossless ? 2e9 : 0) + (s.file?.lq ? 0 : 1e9) + (s.file?.kbps || 0) * 1e3 + (s.size || 0) / 1e6;
 function dupTwinsHtml() {
   const tw = DUPS.twins;
@@ -96,12 +97,14 @@ function dupTwinsHtml() {
     const take = better || equal  // prendre un moins bon fichier n'a pas de sens : pas de bouton
       ? `<button class="btn sm${better ? " btn-primary" : ""}" data-dup-take="${s.track_id}" data-path="${esc(o.path)}" data-from="${o.track_id}"
            title="Ce son prend le fichier de l'autre ; son fichier actuel est mis de côté">Prendre le ${esc((o.file?.ext || "fichier").toUpperCase())}</button>` : "";
+    const meta = s.hors_sc ? '<span class="plt hsc">hors SoundCloud</span>' : `<span class="faint">· ${esc(s.uploader || "?")} · ${esc(where)}</span>`;
     return `<div class="dup-twin"><div class="dup-tw-h"><a href="#" data-open="${s.track_id}">${esc(s.title)}</a>
-        <span class="faint">· ${esc(s.uploader || "?")} · ${esc(where)}</span></div>
+        ${meta}</div>
       ${dupFile(s, {cls: better ? "gone" : equal ? "" : "keep", txt: better ? "moins bon" : equal ? "même qualité" : "meilleur"}, take)}</div>`;
   };
-  return `<div class="orph-h">Même morceau, deux sons SoundCloud<b>${tw.length}</b></div>
-    <p class="muted orph-d">Deux sons SoundCloud du même morceau (deux uploads), chacun avec son fichier du même mix : rekordbox en reçoit deux. <b>Prendre</b> donne à un son le fichier de l'autre : son fichier actuel est mis de côté (Fichiers non liés) et l'autre son n'a plus de fichier (rien n'est supprimé). Deux morceaux différents : <b>Pas un doublon</b>.</p>`
+  const hsc = tw.some(x => x.a.hors_sc || x.b.hors_sc);  // un son hors SoundCloud n'est pas un upload SoundCloud
+  return `<div class="orph-h">Même morceau, deux sons${hsc ? "" : " SoundCloud"}<b>${tw.length}</b></div>
+    <p class="muted orph-d">${hsc ? "Deux sons du même morceau (deux uploads SoundCloud, ou un son hors SoundCloud et son upload sur SoundCloud)" : "Deux sons SoundCloud du même morceau (deux uploads)"}, chacun avec son fichier du même mix : rekordbox en reçoit deux. <b>Prendre</b> donne à un son le fichier de l'autre : son fichier actuel est mis de côté (Fichiers non liés) et l'autre son n'a plus de fichier (rien n'est supprimé). Deux morceaux différents : <b>Pas un doublon</b>.</p>`
     + tw.map(x => `<section class="dup-card">${side(x.a, x.b)}${side(x.b, x.a)}
       <div class="dup-act"><button class="btn sm" data-dup-twin="${x.a.track_id}" data-other="${x.b.track_id}">Pas un doublon</button></div></section>`).join("");
 }

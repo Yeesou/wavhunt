@@ -11,6 +11,8 @@ function ctaFor(t, cur = null) {  // cur : la version sélectionnée (écouter, 
   if (t.status === "buy") return `<a class="btn btn-primary" ${ext(t.acquire_url)}>${ic("cart")}Acheter · ${esc(svcName(t, t.acquire_url))}${mainStore(t)?.price ? ` · ${esc(mainStore(t).price.text)}` : ""}</a>${findBtn(t)}`;
   return `<a class="btn" ${ext("https://www.beatport.com/search?q=" + q)}>${ic("search")}Beatport</a><a class="btn" ${ext("https://bandcamp.com/search?q=" + q)}>${ic("search")}Bandcamp</a>${findBtn(t)}`;
 }
+/* son hors SoundCloud : sa page d'origine (Bandcamp, YouTube…) à la place de SoundCloud, ou rien */
+const originLink = t => t.page_url ? `<a ${ext(t.page_url)}>${esc(host(t.page_url) || "Lien d'origine")} ${ic("ext", "sm")}</a>` : "";
 function acquireText(t) {
   const m = t.match || {};
   const note = t.acquire_note ? `<p class="${t.link_alive === false ? "bad" : "muted"}">${esc(t.acquire_note)}</p>` : "";
@@ -44,7 +46,7 @@ function renderDrawer(id, path) {
         ${stPill(t)}
         <h2>${esc(t.title)}</h2>
         <div class="d-artist">${esc(t.artist)}</div>
-        <div class="d-links"><a ${ext(t.url)}>SoundCloud ${ic("ext", "sm")}</a>${t.uploader ? `<span>posté par <a ${ext(t.uploader_url)}>${esc(t.uploader)}</a></span>` : ""}${t.liked_at ? `<span style="color:var(--c-like)">♥ liké le ${fmtDate(t.liked_at)}</span>` : ""}</div>
+        <div class="d-links">${t.hors_sc ? originLink(t) : `<a ${ext(t.url)}>SoundCloud ${ic("ext", "sm")}</a>`}${t.uploader ? `<span>posté par <a ${ext(t.uploader_url)}>${esc(t.uploader)}</a></span>` : ""}${t.liked_at ? `<span style="color:var(--c-like)">♥ liké le ${fmtDate(t.liked_at)}</span>` : ""}</div>
         ${flags.length ? `<div class="d-links">${flags.map(f => `<span class="tag">${f}</span>`).join("")}</div>` : ""}
       </div>
     </div>
@@ -73,16 +75,18 @@ function renderDrawer(id, path) {
 
     <section class="d-sec"><h3>Infos</h3>
       <dl class="meta">
+        ${t.hors_sc ? `<dt>Ajouté</dt><dd><span class="plt hsc">hors SoundCloud</span> le ${fmtDate(t.first_seen)}</dd>
+        <dt>Lien d'origine</dt><dd>${t.page_url ? `<a ${ext(t.page_url)}>${esc(t.page_url)}</a>` : "—"}</dd>` : `
         <dt>Titre SC</dt><dd>${esc(t.name)}</dd>
-        <dt>Playlists</dt><dd>${t.playlists.map(p => esc(plTitle(p))).join(", ") || (t.manual ? '<span class="plt off">hors playlists</span>' : "—")}</dd>
+        <dt>Playlists</dt><dd>${t.playlists.map(p => esc(plTitle(p))).join(", ") || (t.manual ? '<span class="plt off">hors playlists</span>' : "—")}</dd>`}
         ${t.manual ? `<dt>Ajouté</dt><dd>à la main, le ${fmtDate(t.manual_at)}${offPl(t) ? `<div class="btns" style="margin-top:8px"><button class="btn sm" data-forget="${t.id}" title="Retire ce son de ta liste ; le fichier reste dans ton dossier de sons">${ic("x", "sm")}Retirer de ma liste</button></div>` : ""}</dd>` : ""}
-        <dt>Durée</dt><dd>${fmtDur(t.duration)}</dd>
+        <dt>Durée</dt><dd>${fmtDur(t.duration || t.file?.duration)}</dd>
         <dt>Genre</dt><dd>${esc(t.genre || "—")}</dd>
         <dt>Label</dt><dd>${esc(t.label || "—")}</dd>
-        <dt>Upload</dt><dd>${fmtDate(t.created_at)}</dd>
-        <dt>Écoutes</dt><dd>${fmtNum(t.plays)} · ${fmtNum(t.likes)} likes</dd>
+        ${t.hors_sc ? `<dt>Année</dt><dd>${esc(t.release_date || "—")}</dd>` : `<dt>Upload</dt><dd>${fmtDate(t.created_at)}</dd>
+        <dt>Écoutes</dt><dd>${fmtNum(t.plays)} · ${fmtNum(t.likes)} likes</dd>`}
         ${t.tags ? `<dt>Tags</dt><dd>${esc(t.tags)}</dd>` : ""}
-        <dt>Cover</dt><dd>${t.cover_path ? `<a href="#" data-reveal="${esc(t.cover_path)}">${esc(t.cover_path.split(/[\\/]/).pop())}</a>` : '<span class="faint">pas téléchargée</span>'}</dd>
+        <dt>Cover</dt><dd>${t.cover_path ? `<a href="#" data-reveal="${esc(t.cover_path)}">${esc(t.cover_path.split(/[\\/]/).pop())}</a>` : `<span class="faint">${t.hors_sc ? "aucune" : "pas téléchargée"}</span>`}</dd>
       </dl>
     </section>
 

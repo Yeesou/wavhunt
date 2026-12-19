@@ -20,6 +20,7 @@ try { const t = JSON.parse(localStorage.getItem("hq:theme") || "null");
 <script defer src="js/tracks.js"></script>
 <script defer src="js/drawer.js"></script>
 <script defer src="js/sc-find.js"></script>
+<script defer src="js/hors-sc.js"></script>
 <script defer src="js/files.js"></script>
 <script defer src="js/settings.js"></script>
 <script defer src="js/player.js"></script>
@@ -82,6 +83,7 @@ try { const t = JSON.parse(localStorage.getItem("hq:theme") || "null");
       <button class="nav-item" data-nav="all"><svg class="i" aria-hidden="true"><use href="#i-disc"/></svg><span class="lbl">Tous les sons</span><span class="count" id="nAll"></span></button>
       <button class="nav-item" data-nav="__likes"><svg class="i" aria-hidden="true"><use href="#i-heart"/></svg><span class="lbl">Likes gardés</span><span class="count" id="nKept"></span></button>
       <button class="nav-item" data-nav="__manual" hidden title="Sons ajoutés à la main, qui ne sont dans aucune de tes playlists"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg><span class="lbl">Hors playlists</span><span class="count" id="nManual"></span></button>
+      <button class="nav-item" data-nav="__hsc" hidden title="Sons qui n'ont pas de page SoundCloud, décrits à la main depuis leur fichier"><svg class="i" aria-hidden="true"><use href="#i-disc"/></svg><span class="lbl">Hors SoundCloud</span><span class="count" id="nHorsSc"></span></button>
 
       <div class="nav-label">Playlists
         <button class="btn-icon" id="plNew" title="Suivre une playlist SoundCloud" aria-label="Ajouter une playlist"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg></button>

@@ -16,6 +16,15 @@ const rowPath = r => r.v ? r.v.path : "";  // une ligne sans version n'a pas de 
 const rowDur = r => r.v && !r.v.main ? r.v.duration || null : r.v?.duration || r.t.duration || 0;
 /* fichier de la version ouverte dans la fiche (OPEN_V), sinon le principal */
 const openPath = t => (t.versions || []).find(v => v.path === OPEN_V)?.path || t.local_path || "";
+/* listes qui ne sont pas des playlists SoundCloud (barre latérale) : titre, sous-titre et filtre de la vue Sons */
+const PSEUDO = {
+  [LIKES]: {title: "Likes gardés", has: t => !!t.liked_at,
+    sub: "Tes likes qui sont dans une playlist, en local, ou marqués « Je le veux »."},
+  [MANUAL]: {title: "Hors playlists", has: offPl,
+    sub: "Sons ajoutés à la main depuis un fichier local. Ajoute-les à une de tes playlists sur SoundCloud : ils quittent cette liste à la synchro suivante."},
+  [HORS_SC]: {title: "Hors SoundCloud", has: t => !!t.hors_sc,
+    sub: "Sons qui n'ont pas de page SoundCloud, décrits à la main depuis leur fichier (bouton « Sans SoundCloud… » de Fichiers non liés et de l'Inbox). La synchro ne les touche jamais."},
+};
 /* lignes du son `t` que garde la vue Sons, hors puces de statut : aucune s'il est filtré (playlist, ignorés…), sinon
    celles qui correspondent à la recherche */
 function rowsShown(t) {
@@ -24,7 +33,7 @@ function rowsShown(t) {
   if (S.hideRemoved && t.removed) return [];
   if (S.onlyNew && !isNew(t)) return [];
   if (S.onlyCheck && !needsCheck(t)) return [];
-  if (S.playlist === LIKES ? !t.liked_at : S.playlist === MANUAL ? !offPl(t) : S.playlist && !t.playlists.includes(S.playlist)) return [];
+  if (Object.hasOwn(PSEUDO, S.playlist || "") ? !PSEUDO[S.playlist].has(t) : S.playlist && !t.playlists.includes(S.playlist)) return [];
   return rowsOf(t).filter(r => matchQ(t, S.q, r.v));
 }
 const pass = t => rowsShown(t).length > 0;  // les puces comptent les sons de chaque statut
@@ -74,10 +83,13 @@ function renderSide() {
   const kept = LIB.tracks.filter(t => t.liked_at && !t.triage && !t.removed);
   $("#nKept").textContent = `${kept.filter(t => t.status === "local").length}/${kept.length}`;
   $("[data-nav='__likes']").hidden = !LIB.likes;
-  const off = LIB.tracks.filter(t => offPl(t) && !(S.hideIgnored && t.ignored));
-  $("[data-nav='__manual']").hidden = !off.length;
-  $("#nManual").textContent = `${off.filter(t => t.status === "local").length}/${off.length}`;
-  if (!off.length && S.playlist === MANUAL) { S.playlist = null; persist(); }
+  const side = {};  // entrées « Hors playlists » et « Hors SoundCloud » : cachées tant qu'elles sont vides
+  for (const [k, n] of [[MANUAL, "#nManual"], [HORS_SC, "#nHorsSc"]]) {
+    const ts = side[k] = LIB.tracks.filter(t => PSEUDO[k].has(t) && !(S.hideIgnored && t.ignored));
+    $(`[data-nav='${k}']`).hidden = !ts.length;
+    $(n).textContent = `${ts.filter(t => t.status === "local").length}/${ts.length}`;
+    if (!ts.length && S.playlist === k) { S.playlist = null; persist(); }
+  }
   $("#nLikes").textContent = LIB.tracks.filter(t => t.triage).length || "";
   $("#xmlLink").dataset.reveal = LIB.xml_path;
   $("#xmlLink").title = LIB.xml_path;
@@ -86,7 +98,7 @@ function renderSide() {
   $("#nNone").textContent = todoN("none");
   const opts = `<option value="">Toutes les playlists</option>` + LIB.playlists.map(p => `<option value="${esc(p.slug)}">${esc(p.title)}</option>`).join("")
     + (LIB.likes ? `<option value="${LIKES}">♥ Likes gardés</option>` : "")
-    + (off.length ? `<option value="${MANUAL}">Hors playlists</option>` : "");
+    + (side[MANUAL].length ? `<option value="${MANUAL}">Hors playlists</option>` : "");
   $$(".todo-pl").forEach(s => { s.innerHTML = opts; s.value = S.todoPl || ""; });
   $$("[data-hide-ign]").forEach(c => c.checked = S.hideIgnored);
   updateOrphBadge();
@@ -128,14 +140,13 @@ function renderNotice() {
 /* ── vue Sons ───────────────────────────────────────────── */
 function renderTracksHead() {
   const pl = LIB.playlists.find(p => p.slug === S.playlist);
-  $("#viewTitle").textContent = S.playlist === LIKES ? "Likes gardés" : S.playlist === MANUAL ? "Hors playlists" : pl ? pl.title : "Tous les sons";
+  const ps = Object.hasOwn(PSEUDO, S.playlist || "") ? PSEUDO[S.playlist] : null;  // pas une vraie playlist
+  $("#viewTitle").textContent = ps?.title || (pl ? pl.title : "Tous les sons");
   if (pl) {
     const ts = pl.track_ids.map(id => BYID.get(id)).filter(Boolean);
     $("#viewSub").innerHTML = `${ts.filter(t => t.status === "local").length} / ${ts.length} en local · <a ${ext(pl.url)}>Ouvrir sur SoundCloud</a>`;
   } else {
-    $("#viewSub").textContent = S.playlist === LIKES ? "Tes likes qui sont dans une playlist, en local, ou marqués « Je le veux »."
-      : S.playlist === MANUAL ? "Sons ajoutés à la main depuis un fichier local. Ajoute-les à une de tes playlists sur SoundCloud : ils quittent cette liste à la synchro suivante."
-      : "Tes playlists SoundCloud, les likes que tu gardes et les sons ajoutés à la main.";
+    $("#viewSub").textContent = ps?.sub || "Tes playlists SoundCloud, les likes que tu gardes et les sons ajoutés à la main.";
   }
   const pool = LIB.tracks.filter(pass);
   const nCheck = LIB.tracks.filter(needsCheck).length;
@@ -178,18 +189,20 @@ function trackRow(r) {
       <td class="c-genre ta">${esc(t.genre || "")}</td>
       <td class="c-file">${fileBadge(v?.file)}</td>
       <td class="num c-date">${fmtDate(t.created_at)}</td>
-      <td class="row-act"><a class="btn-icon" ${ext(t.url)} aria-label="Ouvrir sur SoundCloud" title="Ouvrir sur SoundCloud">${ic("ext")}</a></td>
+      <td class="row-act">${pageLink(t)}</td>
     </tr>`;
 }
 function plChips(t) {
   return t.playlists.map(p => `<span class="plt">${esc(plTitle(p))}</span>`).join("")
     + (offPl(t) ? '<span class="plt off" title="Ajouté à la main : dans aucune de tes playlists. Le tag disparaît dès que le son est dans une de tes playlists.">hors playlists</span>' : "")
+    + (t.hors_sc ? '<span class="plt hsc" title="Pas de page SoundCloud : fiche saisie à la main. La synchro ne le touche jamais.">hors SoundCloud</span>' : "")
     + (t.liked_at ? `<span class="plt like">♥ like</span>` : "")
-    + (!t.playlists.length && !t.liked_at && !t.manual ? '<span class="faint">retiré</span>' : "");
+    + (!t.playlists.length && !t.liked_at && !t.manual && !t.hors_sc ? '<span class="faint">retiré</span>' : "");
 }
 
 /* ── vues À acheter / Introuvables ─────────────────────── */
-const inTodoPl = t => !S.todoPl || (S.todoPl === LIKES ? !!t.liked_at : S.todoPl === MANUAL ? offPl(t) : t.playlists.includes(S.todoPl));
+/* filtre « playlist » d'À acheter / Introuvables : une playlist, les likes gardés ou les sons hors playlists */
+const inTodoPl = t => !S.todoPl || ([LIKES, MANUAL].includes(S.todoPl) ? PSEUDO[S.todoPl].has(t) : t.playlists.includes(S.todoPl));
 const todoList = status => LIB.tracks.filter(t => t.status === status && !t.triage && !t.removed
   && !(S.hideIgnored && t.ignored) && inTodoPl(t) && matchQ(t, S.q));
 const byArtist = (a, b) => norm(a.artist + a.title).localeCompare(norm(b.artist + b.title));
@@ -213,7 +226,7 @@ function todoRow(t, cell) {
     <td class="c-pl">${plChips(t)}</td>
     <td class="num c-dur">${fmtDur(t.duration)}</td>
     <td>${cell}</td>
-    <td class="row-act"><a class="btn-icon" ${ext(t.url)} aria-label="Écouter sur SoundCloud" title="Écouter sur SoundCloud">${ic("ext")}</a><button class="btn-icon" data-ignore="${t.id}" aria-label="${t.ignored ? "Ne plus ignorer" : "Ignorer"}" title="${t.ignored ? "Ne plus ignorer" : "Ignorer (je n'en veux plus / je l'ai ailleurs)"}">${ic(t.ignored ? "eye" : "eye-off")}</button></td>
+    <td class="row-act">${pageLink(t, "Écouter sur SoundCloud")}<button class="btn-icon" data-ignore="${t.id}" aria-label="${t.ignored ? "Ne plus ignorer" : "Ignorer"}" title="${t.ignored ? "Ne plus ignorer" : "Ignorer (je n'en veux plus / je l'ai ailleurs)"}">${ic(t.ignored ? "eye" : "eye-off")}</button></td>
   </tr>`;
 }
 const todoTable = (head, body) => `<table class="tbl"><thead><tr><th class="c-cover"></th><th>Son</th><th class="c-pl">Playlists</th><th class="c-dur">Durée</th><th>${head}</th><th></th></tr></thead>${body}</table>`;
@@ -254,7 +267,7 @@ function copyTodo(kind) {
   const list = todoList(kind).sort(byArtist);
   const lines = [];
   if (kind === "buy") for (const [k, ts] of groups(list, t => storeOf(t).key, () => 0)) lines.push(`# ${k}`, ...ts.map(t => `${t.artist} - ${t.title}\t${t.acquire_url}`), "");
-  else lines.push(...list.map(t => `${t.artist} - ${t.title}\t${t.acquire_note || "aucun lien"}\t${t.url}`));
+  else lines.push(...list.map(t => `${t.artist} - ${t.title}\t${t.acquire_note || "aucun lien"}\t${t.page_url || ""}`));
   navigator.clipboard.writeText(lines.join("\n").trim()).then(() => toast(`${list.length} son(s) copiés`), () => toast("Copie impossible", true));
 }
 function setHideIgnored(v) {
