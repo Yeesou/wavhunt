@@ -10,6 +10,8 @@ from .links import classify
 def build_entry(raw: dict, old: dict | None, cfg: dict, link_info=None) -> dict:
     old = old or {}
     keep = {k: old.get(k) for k in ("local_path", "match", "file", "cover_path")}
+    if old.get("missing"):  # fichier principal introuvable depuis N synchros (sync._check_links) : le compte continue
+        keep["missing"] = old["missing"]
     user_fields = {"notes": old.get("notes", ""), "ignored": old.get("ignored", False),
                    "wanted": old.get("wanted", False), "alt_paths": old.get("alt_paths") or [],
                    "alt_rejected": old.get("alt_rejected") or [], "liked_at": None,
