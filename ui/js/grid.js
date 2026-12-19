@@ -5,6 +5,9 @@
    métronome est programmé sur la même horloge Web Audio par fenêtres glissantes d'environ 1 s, et reboucle sur
    16 temps quand « en boucle » est coché : si la grille est juste, chaque clic tombe pile sur le kick ; sinon on
    entend un « flam ». Une modification de la grille pendant la lecture reprogramme les clics à venir.
+   Au-dessus, la vue d'ensemble montre le son entier avec la forme d'onde servie au lecteur (même rendu, tous formats ;
+   un trait si elle n'est pas disponible), la tête de lecture et la zone affichée par l'onde zoomée ; un clic ou un
+   glisser dedans y amène la tête de lecture (pendant la lecture, le son reprend depuis la nouvelle position).
    La grille est dans le temps du son décodé ; le décalage des MP3 « gapless » est ajouté à l'export (keys.grid).
    Les calculs, l'état et l'historique de la grille sont dans grid-model.js. */
 "use strict";
@@ -29,22 +32,18 @@ function openGrid(t) {
   const dur = t.file?.duration || t.duration || 0;
   GE = {t, model: new GridModel({bpm: g?.bpm || 150, inizio: g?.inizio || 0, battito: g?.battito || 1}),
         src0: t.grid?.src || "none", auto: t.grid_auto, autoModel: t.grid_auto ? new GridModel(t.grid_auto) : null,
-        dur, buf: null, sr: 0, playhead: 0, view: null, msg: ""};
+        dur, buf: null, sr: 0, playhead: 0, view: null, peaks: null, msg: ""};
   gridDrag = null;
   gridDlg.innerHTML = `
     <div class="dlg-head"><div><h2 id="gridDlgT">Caler la grille</h2>
       <div class="dlg-file">${ic("disc", "sm")}<b>${esc(t.artist)} - ${esc(t.title)}</b><span class="num" id="geSrc"></span></div></div>
       <button class="btn-icon" data-ge="close" aria-label="Fermer (Échap)">${ic("x")}</button></div>
-    <p class="ge-help"><b>Écouter</b> (ou <kbd>Espace</kbd>) joue depuis la tête de lecture ; l'onde défile dessous. <kbd>En boucle</kbd> reboucle sur 4 mesures (16 temps) à partir du départ, sinon la lecture va jusqu'à la fin du son. Si la grille est juste, chaque clic tombe <b>pile sur le kick</b>. <b>Glisse l'onde</b> (à gauche : avance, à droite : recule) pour te déplacer sur tout le son, même pendant la lecture : le son se coupe pendant le glisser et reprend au relâchement depuis la nouvelle position. <b>Molette</b> : zoom autour de la tête de lecture, <b>Vue large</b> : ≈ 16 mesures, <b>Loupe</b> : 2 temps. Un clic sans glisser ne modifie jamais la grille. <kbd>←</kbd> <kbd>→</kbd> décale la grille de 1 ms (<kbd>Maj</kbd> : 10 ms), <kbd>Alt</kbd>+clic sur un temps : en faire le temps 1, <kbd>Ctrl</kbd>+<kbd>Z</kbd> : annuler, <kbd>Échap</kbd> : fermer.</p>
-    <div class="ge-nav">
-      <button class="btn sm" data-ge="prev" title="16 mesures avant">${ic("play", "sm flip")}16 mesures</button>
-      <input type="range" id="gePos" min="0" max="${Math.max(1, Math.floor(dur))}" step="1" aria-label="Position dans le son">
-      <button class="btn sm" data-ge="next" title="16 mesures après">16 mesures${ic("play", "sm")}</button>
-      <span class="num" id="geWin"></span>
-    </div>
+    <p class="ge-help"><b>Écouter</b> (ou <kbd>Espace</kbd>) joue depuis la tête de lecture ; l'onde défile dessous. <kbd>En boucle</kbd> reboucle sur 4 mesures (16 temps) à partir du départ, sinon la lecture va jusqu'à la fin du son. Si la grille est juste, chaque clic tombe <b>pile sur le kick</b>. <b>Glisse l'onde</b> (à gauche : avance, à droite : recule) pour te déplacer sur tout le son, même pendant la lecture : le son se coupe pendant le glisser et reprend au relâchement depuis la nouvelle position. La <b>vue d'ensemble</b>, en haut, montre le son entier : la ligne blanche est la tête de lecture, le cadre la zone affichée en dessous. <b>Clique ou glisse dedans</b> pour y amener la tête de lecture (pendant la lecture, elle reprend depuis là). <b>Molette</b> : zoom autour de la tête de lecture, <b>Vue large</b> : ≈ 16 mesures, <b>Loupe</b> : 2 temps. Un clic sans glisser ne modifie jamais la grille. <kbd>←</kbd> <kbd>→</kbd> décale la grille de 1 ms (<kbd>Maj</kbd> : 10 ms), <kbd>Alt</kbd>+clic sur un temps : en faire le temps 1, <kbd>Ctrl</kbd>+<kbd>Z</kbd> : annuler, <kbd>Échap</kbd> : fermer.</p>
+    <div class="ge-ov" id="geOv" title="Vue d'ensemble : clique ou glisse pour amener la tête de lecture"><canvas id="geOvCv"></canvas></div>
     <div class="ge-wave"><canvas id="geCv"></canvas><div class="ge-load" id="geLoad">Chargement du son…</div></div>
     <div class="ge-zoom"><button class="btn sm" data-ge="wide">Vue large</button><button class="btn sm" data-ge="loupe">Loupe (2 temps)</button>
       <button class="btn sm" data-ge="undo" id="geUndo" title="Annuler la dernière modification (Ctrl+Z)" disabled>↶ Annuler</button>
+      <span class="num" id="geWin" title="Zone affichée"></span>
       <span class="ge-msg" id="geMsg" aria-live="polite"></span></div>
     <div class="ge-ctl">
       <div class="ge-grp"><span class="ge-lbl">Écoute</span>
@@ -77,6 +76,7 @@ function openGrid(t) {
   $("#gePlay").focus();
   syncControls();
   loadSound();
+  loadOverview();
 }
 function wavRate(bytes) {  // fréquence d'échantillonnage lue dans le bloc « fmt » du WAV
   const v = new DataView(bytes);
@@ -96,7 +96,7 @@ async function loadSound() {
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
     const total = parseFloat(r.headers.get("X-Duration"));
     if (my !== GE) return;
-    if (isFinite(total) && total > 0) { my.dur = total; $("#gePos").max = Math.max(1, Math.floor(total)); }
+    if (isFinite(total) && total > 0) { my.dur = total; gridOvDraw(); }
     const bytes = await r.arrayBuffer(), sr = wavRate(bytes);
     if (my !== GE) return;
     // décodé à la fréquence du fichier : mêmes échantillons que l'analyse (pas de rééchantillonnage)
@@ -106,12 +106,19 @@ async function loadSound() {
     my.buf = buf; my.sr = buf.sampleRate; my.dur = buf.duration;
     my.playhead = Math.max(0, Math.min(my.dur, my.dur / 3));  // premier tiers : là où le kick tourne en général
     gridSetSpan(GRID_WIDE_BARS * 4 * my.model.period);
-    $("#gePos").max = Math.max(1, Math.floor(my.dur));
     $("#geLoad").hidden = true;
     gridDraw();
   } catch (e) {
     if (my === GE) $("#geLoad").textContent = "Son illisible : " + e.message;
   }
+}
+async function loadOverview() {  // la forme d'onde servie au lecteur (null : pas d'onde, la vue d'ensemble montre un trait)
+  const my = GE;
+  if (!my?.t.local_path) return;
+  const peaks = await fetchPeaks(my.t.local_path);
+  if (my !== GE) return;
+  my.peaks = peaks;
+  gridOvDraw();
 }
 
 /* tête de lecture et vue zoomée, toujours centrée sur elle */
@@ -146,15 +153,35 @@ function syncControls() {
   $("#geUndo").disabled = !m.canUndo;
   $("#geMsg").textContent = GE.msg || "";
   if (GE.view) $("#geWin").textContent = `${fmtDur(Math.max(0, GE.view.a))} → ${fmtDur(Math.min(GE.dur, GE.view.b))}`;
-  if (GE.buf) {
-    const pos = $("#gePos"), max = Math.max(1, Math.floor(GE.dur));
-    pos.max = max;
-    pos.value = Math.max(0, Math.min(max, Math.floor(GE.playhead)));
+}
+
+function gridOvDraw() {  // vue d'ensemble : son entier, tête de lecture et zone affichée par l'onde zoomée
+  const cv = GE && $("#geOvCv");
+  if (!cv) return;
+  const box = cv.parentElement, dpr = window.devicePixelRatio || 1;
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!w || !h) return;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const ov = new GridModel.GridOverview({duration: GE.dur, width: w}), px = ov.xAt(GE.playhead);
+  drawPeaks(ctx, GE.peaks, w, h, px);  // même rendu que le lecteur (un trait si l'onde n'est pas disponible)
+  if (GE.view && GE.dur) {
+    const {x0, x1} = ov.zone(GE.view);
+    ctx.fillStyle = "rgba(255,255,255,.12)"; ctx.fillRect(x0, 0, x1 - x0, h);
+    ctx.fillStyle = "rgba(255,255,255,.7)"; ctx.fillRect(x0, 0, 1, h); ctx.fillRect(Math.max(x0, x1 - 1), 0, 1, h);
   }
+  ctx.fillStyle = "#fff"; ctx.fillRect(Math.max(0, Math.min(px - 0.75, w - 1.5)), 0, 1.5, h);
+}
+function gridOvSeek(clientX, r) {  // la tête de lecture va à l'endroit cliqué de la vue d'ensemble
+  gridMoveHead(new GridModel.GridOverview({duration: GE.dur, width: r.width}).timeAt(clientX - r.left));
+  gridDraw();
 }
 
 function gridDraw() {
-  if (!GE?.buf || !GE.view) return;
+  gridOvDraw();
+  if (!GE?.buf || !GE.view) { if (GE) syncControls(); return; }
   const cv = $("#geCv"), box = cv.parentElement, dpr = window.devicePixelRatio || 1;
   const w = box.clientWidth, h = box.clientHeight;
   if (!w || !h) return;
@@ -374,7 +401,6 @@ gridDlg.addEventListener("click", async e => {
   const d = b.dataset, act = d.ge;
   if (act === "close") gridClose();
   else if (act === "play") { GE.play ? gridStop() : gridPlay(); }
-  else if (act === "prev" || act === "next") { gridStop(); gridMoveHead(GE.playhead + (act === "next" ? 1 : -1) * 64 * GE.model.period); gridDraw(); }
   else if (act === "wide") { gridSetSpan(GRID_WIDE_BARS * 4 * GE.model.period); gridDraw(); }
   else if (act === "loupe") { gridSetSpan(GRID_LOUPE_BEATS * GE.model.period); gridDraw(); }
   else if (act === "n") gridOp(() => GE.model.shift(+d.d));
@@ -396,12 +422,6 @@ gridDlg.addEventListener("change", e => {
   if (e.target.id === "geLoop") { gridRestart(); return; }
   if (e.target.id === "geBpm") { const v = parseFloat(String(e.target.value).replace(",", ".")); if (isFinite(v)) bpmOp(() => GE.model.setBpm(v, gridAnchor())); else syncControls(); }
 });
-gridDlg.addEventListener("input", e => {
-  if (!GE?.buf || e.target.id !== "gePos") return;
-  if (GE.play) gridStop();
-  gridMoveHead(+e.target.value);
-  gridDraw();
-});
 gridDlg.addEventListener("cancel", e => { e.preventDefault(); gridClose(); });
 gridDlg.addEventListener("keydown", e => {
   e.stopPropagation();  // pas de raccourcis de la page derrière (Échap fermerait la fiche, espace lancerait le lecteur)
@@ -417,6 +437,16 @@ gridDlg.addEventListener("keyup", e => {  // Espace = écoute partout : pas de c
   if (e.key === " " && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) e.preventDefault();
 });
 gridDlg.addEventListener("pointerdown", e => {
+  if (GE && e.target.id === "geOvCv" && e.button === 0) {  // vue d'ensemble : la tête de lecture va là, et suit le glisser
+    const r = e.target.getBoundingClientRect();
+    if (!r.width || !GE.dur) return;
+    const wasPlaying = !!GE.play;
+    if (wasPlaying) gridStop();  // le son se coupe pendant le glisser et reprend au relâchement
+    gridDrag = {ov: true, r, wasPlaying};
+    try { e.target.setPointerCapture(e.pointerId); } catch {}
+    gridOvSeek(e.clientX, r);
+    return;
+  }
   if (!GE?.buf || !GE.view || e.target.id !== "geCv" || e.button !== 0) return;
   const r = e.target.getBoundingClientRect();
   if (!r.width) return;
@@ -425,6 +455,7 @@ gridDlg.addEventListener("pointerdown", e => {
   try { e.target.setPointerCapture(e.pointerId); } catch {}
 });
 gridDlg.addEventListener("pointermove", e => {
+  if (gridDrag?.ov && GE) { gridOvSeek(e.clientX, gridDrag.r); return; }
   if (!gridDrag || !GE?.buf) return;
   const dx = e.clientX - gridDrag.x0;
   if (!gridDrag.moved) {
@@ -436,6 +467,12 @@ gridDlg.addEventListener("pointermove", e => {
   gridDraw();
 });
 gridDlg.addEventListener("pointerup", e => {
+  if (gridDrag?.ov) {  // la lecture reprend depuis la nouvelle position
+    const d = gridDrag;
+    gridDrag = null;
+    if (d.wasPlaying && GE?.buf) gridPlay();
+    return;
+  }
   if (!gridDrag || !GE?.buf) { gridDrag = null; return; }
   const d = gridDrag;
   gridDrag = null;
@@ -449,7 +486,7 @@ gridDlg.addEventListener("pointerup", e => {
 gridDlg.addEventListener("pointercancel", () => {
   const d = gridDrag;
   gridDrag = null;
-  if (d?.stopped && GE?.buf) gridPlay();
+  if ((d?.stopped || (d?.ov && d.wasPlaying)) && GE?.buf) gridPlay();
 });
 gridDlg.addEventListener("wheel", e => {
   if (!GE?.buf || !GE.view || e.target.id !== "geCv") return;

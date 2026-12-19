@@ -14,6 +14,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   const BPM_MIN = 40, BPM_MAX = 300;
+  const ZONE_MIN = 3;  // largeur minimale (px) du repère de zone de la vue d'ensemble
   const mod4 = n => ((n % 4) + 4) % 4;
   const round = (x, digits) => Math.round(x * 10 ** digits) / 10 ** digits;
   const fmtMs = s => `${s >= 0 ? "+" : "−"}${Math.abs(s * 1000).toFixed(0)} ms`;
@@ -146,6 +147,35 @@
     }
   }
 
+  /* Vue d'ensemble : le son entier sur la largeur de la vue (en px). Correspondance entre une abscisse et un instant
+     du son, bornée au son. */
+  class GridOverview {
+    constructor({duration = 0, width = 0} = {}) {
+      this.duration = duration > 0 ? duration : 0;
+      this.width = width > 0 ? width : 0;
+    }
+    timeAt(x) {  // abscisse → instant du son (début du son tant que rien n'est chargé)
+      if (!this.duration || !this.width) return 0;
+      return Math.max(0, Math.min(1, x / this.width)) * this.duration;
+    }
+    xAt(t) {  // instant du son → abscisse (repère de la tête de lecture)
+      if (!this.duration) return 0;
+      return Math.max(0, Math.min(1, t / this.duration)) * this.width;
+    }
+    zone({a, b}) {  // zone affichée par l'onde zoomée [a, b] (s) → {x0, x1} (px) ; jamais moins de ZONE_MIN px
+      if (!this.duration) return {x0: 0, x1: 0};
+      let x0 = this.xAt(a), x1 = this.xAt(b);
+      const min = Math.min(ZONE_MIN, this.width);
+      if (x1 - x0 < min) {  // Loupe sur un long son : centré sur la tête de lecture, dans la vue d'ensemble
+        const c = this.xAt((a + b) / 2);
+        x0 = Math.max(0, Math.min(this.width - min, c - min / 2));
+        x1 = x0 + min;
+      }
+      return {x0, x1};
+    }
+  }
+
   GridModel.GridMetronome = GridMetronome;
+  GridModel.GridOverview = GridOverview;
   return GridModel;
 });

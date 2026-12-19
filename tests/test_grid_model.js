@@ -36,6 +36,7 @@ test("chargement dans la page (variable globale GridModel) et dans node", () => 
   const BrowserGrid = vm.runInContext("GridModel", ctx);
   assert.equal(typeof BrowserGrid, "function");
   assert.equal(typeof BrowserGrid.GridMetronome, "function");
+  assert.equal(typeof BrowserGrid.GridOverview, "function");
   const g = new BrowserGrid({bpm: 140, inizio: 0.1, battito: 2});
   near(g.beatTime(1), 0.1 + 60 / 140);
   const index = fs.readFileSync(path.join(__dirname, "..", "ui", "index.html"), "utf8");
@@ -348,4 +349,52 @@ test("aller-retour de l'enregistrement : mêmes positions à 0,1 ms près et mê
       same(after.beatNum(k2), num, `numéro du temps ${k} de ${JSON.stringify(ref)}`);
     }
   }
+});
+
+test("vue d'ensemble : un clic à l'abscisse x amène la tête de lecture à l'instant correspondant du son entier", () => {
+  const GridOverview = GridModel.GridOverview;
+  const ov = new GridOverview({duration: 360, width: 800});  // son de 6 min sur 800 px
+  near(ov.timeAt(0), 0, 1e-12, "bord gauche = début du son");
+  near(ov.timeAt(800), 360, 1e-12, "bord droit = fin du son");
+  near(ov.timeAt(400), 180, 1e-12, "milieu");
+  near(ov.timeAt(720), 324, 1e-12, "outro (90 %)");
+  // glisser hors de la vue d'ensemble : la tête reste bornée au son
+  near(ov.timeAt(-35), 0, 0, "à gauche de la vue");
+  near(ov.timeAt(1000), 360, 0, "à droite de la vue");
+  // son pas encore chargé ou vue sans largeur : début du son, jamais NaN
+  same(new GridOverview({duration: 0, width: 800}).timeAt(400), 0);
+  same(new GridOverview({duration: 360, width: 0}).timeAt(400), 0);
+});
+
+test("vue d'ensemble : le repère de la tête de lecture est à l'abscisse de sa position dans le son", () => {
+  const ov = new GridModel.GridOverview({duration: 240, width: 600});
+  near(ov.xAt(0), 0, 1e-12, "début du son");
+  near(ov.xAt(240), 600, 1e-12, "fin du son");
+  near(ov.xAt(80), 200, 1e-12, "premier tiers (ouverture de l'éditeur)");
+  near(ov.xAt(-3), 0, 0, "avant le début");
+  near(ov.xAt(250), 600, 0, "après la fin");
+  // aller-retour : cliquer sur le repère ne déplace pas la tête
+  for (const t of [0, 12.5, 80, 199.99, 240]) near(ov.timeAt(ov.xAt(t)), t, 1e-9, `aller-retour à ${t} s`);
+  same(new GridModel.GridOverview({duration: 0, width: 600}).xAt(10), 0);
+});
+
+test("vue d'ensemble : le repère de zone couvre la partie du son affichée par l'onde zoomée", () => {
+  const ov = new GridModel.GridOverview({duration: 400, width: 800});
+  const zone = view => { const z = ov.zone(view); return [+z.x0.toFixed(6), +z.x1.toFixed(6)]; };
+  assert.deepEqual(zone({a: 100, b: 140}), [200, 280], "vue au milieu du son");
+  // tête de lecture au début ou à la fin : la vue déborde du son, le repère reste dans la vue d'ensemble
+  assert.deepEqual(zone({a: -10, b: 30}), [0, 60], "début du son");
+  assert.deepEqual(zone({a: 380, b: 420}), [760, 800], "fin du son");
+  // vue plus large que le son entier (son court en Vue large) : tout le son est affiché
+  assert.deepEqual(new GridModel.GridOverview({duration: 20, width: 800}).zone({a: -5, b: 27}).x0, 0);
+  assert.deepEqual(new GridModel.GridOverview({duration: 20, width: 800}).zone({a: -5, b: 27}).x1, 800);
+  // Loupe sur un long son (0,8 s sur 400 s ≈ 1,6 px) : le repère reste visible (3 px) et entoure la tête de lecture
+  for (const head of [200, 0, 400, 0.3]) {
+    const z = ov.zone({a: head - 0.4, b: head + 0.4}), x = ov.xAt(head);
+    near(z.x1 - z.x0, 3, 1e-9, `largeur minimale à ${head} s`);
+    assert.ok(z.x0 >= 0 && z.x1 <= 800, `dans la vue d'ensemble à ${head} s : ${z.x0} → ${z.x1}`);
+    assert.ok(z.x0 <= x && x <= z.x1, `la tête de lecture (${x}) est dans le repère à ${head} s`);
+  }
+  // son pas encore chargé : pas de repère
+  assert.deepEqual(new GridModel.GridOverview({duration: 0, width: 800}).zone({a: 0, b: 10}), {x0: 0, x1: 0});
 });

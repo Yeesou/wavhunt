@@ -396,8 +396,12 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
   The playhead is the fixed line in the middle of the zoomed waveform (near the first third of the sound when the
   editor opens): **drag the waveform** to move through the whole sound (drag left to go forward, right to go back;
   a plain click never changes the grid), use the mouse wheel to zoom around the playhead, **Vue large** for about
-  16 bars and **Loupe** for 2 beats. The position slider and the 16-bar buttons move the playhead. **Écouter** (or
-  Space) plays from the playhead while the waveform scrolls under it; the metronome clicks are scheduled on the
+  16 bars and **Loupe** for 2 beats. Above it, the **overview** shows the whole sound with the player's waveform
+  (same look, every format): the white line is the playhead and the frame is the part shown in the zoomed waveform,
+  both following dragging, zooming and playback. Click or drag in the overview to bring the playhead there, to jump
+  straight to the drop or the outro (during playback, the sound resumes from the new position); without a waveform
+  (unreadable file) it shows a flat line and stays clickable. **Écouter** (or Space) plays from the playhead while
+  the waveform scrolls under it; the metronome clicks are scheduled on the
   same Web Audio clock in sliding windows of about one second, so they stay on the beat for the whole sound (even
   several minutes). With **en boucle** ticked, playback loops over 16 beats (4 bars) from where it started;
   unticked, it runs to the end of the sound or stops on **Arrêter**/Space. Dragging during playback cuts the sound
