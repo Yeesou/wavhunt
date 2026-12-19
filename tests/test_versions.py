@@ -74,6 +74,9 @@ fugue = son("Contrefaçon", "Fugue 451 (Von Bikräv Remix)", "Contrefaçon - Fug
             "Contrefaçon - Fugue 451 (Von Bikräv Remix).flac")
 check("Fugue 451 : ni « (2) » ni le groupe du titre ne sont un mix",
       [(v["mix"], v["state"]) for v in versions.of(fugue)], [("Original Mix", "guessed"), (None, "unnamed")])
+check("« Original Mix » par défaut (absent du nom du fichier) marqué comme tel, pas celui lu dans « (Original Mix) »",
+      [(v["mix"], v["mix_default"]) for t in (fugue, one) for v in versions.of(t)],
+      [("Original Mix", True), (None, False), ("Original Mix", False)])
 check("Fugue 451 : la version à nommer garde le nom de son fichier sans l'artiste", names(fugue),
       ["Fugue 451 (Von Bikräv Remix)", "Fugue 451 (Von Bikräv Remix)"])
 copy = son("Contrefaçon", "Fugue 451 (Von Bikräv Remix)", "Contrefaçon - Fugue 451 (Von Bikräv Remix).flac",
@@ -123,6 +126,34 @@ check("crédit d'un fichier proposé comme version : celui du remix, sinon rien"
        versions.remix_credit(tunnel, "D:/Sons/Restricted, Nik Sitz - Tunnel Vision (Radio Edit).wav"),
        versions.remix_credit(tunnel, "D:/Sons/Restricted, Nik Sitz - Tunnel Vision (Remixed).wav")],
       ["So Juice Remix", None, None])
+
+# ── nom de mix saisi (table version_data, indexée par fichier) ─────────────────────────────────────────────────────
+named = son("Restricted, HARDSOK", "FOREVER X SAY MY NAME", "HARDSOK - FOREVER X SAY MY NAME (RESTRICTED EDIT).wav",
+            "HARDSOK - FOREVER X SAY MY NAME (without predrop).wav")
+ok = versions.set_mix(named, "d:\\sons\\hardsok - FOREVER X SAY MY NAME (without predrop).wav", "No Predrop")
+check("un nom de mix saisi remplace la devinette, son fichier écrit autrement (casse, barres) compris",
+      (ok, [(v["mix"], v["state"], v["name"]) for v in versions.of(named)]),
+      (True, [("RESTRICTED EDIT", "guessed", "FOREVER X SAY MY NAME"),
+              ("No Predrop", "named", "FOREVER X SAY MY NAME (No Predrop)")]))
+check("la devinette reste connue à côté du nom saisi", [v["guess"] for v in versions.of(named)],
+      ["RESTRICTED EDIT", "without predrop"])
+check("le nom affiché d'une version nommée", versions.name_of(named, named["alt_paths"][0]),
+      "FOREVER X SAY MY NAME (No Predrop)")
+versions.set_mix(named, named["local_path"], "  [Restricted  Edit] ")
+check("la principale garde le titre nu ; son nom saisi est nettoyé (espaces, parenthèses ou crochets autour)",
+      [(v["mix"], v["state"], v["name"]) for v in versions.of(named)][0],
+      ("Restricted Edit", "named", "FOREVER X SAY MY NAME"))
+versions.set_mix(named, named["alt_paths"][0], "   ")
+check("un nom vide remet la devinette", [(v["mix"], v["state"]) for v in versions.of(named)][1],
+      ("without predrop", "guessed"))
+before = dict(named)
+check("un fichier qui n'est pas une version de ce son est refusé, et rien ne change",
+      ([versions.set_mix(named, p, "Extended Mix") for p in
+        ("D:/Sons/beebo & Fyloh - HOMICIDE (Extended Mix).wav", "", None)], named == before), ([False] * 3, True))
+fugue_named = {**copy}
+versions.set_mix(fugue_named, fugue_named["alt_paths"][0], "Copie")
+check("une version à nommer, une fois nommée, porte « Titre (Mix) »",
+      [(v["state"], v["name"]) for v in versions.of(fugue_named)][1], ("named", "Fugue 451 (Von Bikräv Remix) (Copie)"))
 
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{RESULTS['PASS']} PASS, {RESULTS['FAIL']} FAIL")

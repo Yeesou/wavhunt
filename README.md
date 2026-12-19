@@ -123,6 +123,40 @@ files), section *Dans tes Téléchargements*: pick the right track in the *Corre
 anything you don't want to link: click the **×** to ignore it. Ignored files go to a folded *Fichiers ignorés* section
 at the bottom of the page (nothing is deleted), where *Ne plus ignorer* brings them back.
 
+**Versions in the list.** Each version of a track (its main file and its *other versions*) has its own row in
+*Sons*, under the name it gets everywhere (see *How a track's versions are named* below): `HOMICIDE` and
+`HOMICIDE (Extended Mix)` are two rows. A track with a single version keeps a single row, as before.
+- A row shows its version's duration, key, BPM and file (format, quality). The duration is measured in the file; when
+  the file doesn't give it, the main version shows SoundCloud's and another version shows `—` (SoundCloud's is the
+  main mix's). The cover, artist, playlists, status, genre and date are the track's, on every row.
+- The search looks at each row's name and mix, and at the track's artist and other details (SoundCloud title, genre,
+  label, tags, notes): `homicide` shows every version of HOMICIDE, `extended` the Extended Mixes, main files included.
+  The *Original Mix* a main file gets when its name has no mix in it is shown nowhere, so it isn't searched either.
+- A track whose main file is gone (deleted, or linked to another track) keeps its row, without a file and not
+  *En local*, and its other versions still on disk keep theirs, playable, until the sync makes one of them the main
+  file. *Principale* in the sheet does it right away.
+- Sorting applies to rows. When rows tie, a track's versions stay together, the main one first.
+- The counts (sidebar, status chips, total under the list) count tracks, not rows: HOMICIDE and its Extended Mix
+  count as one.
+- A row's play button plays its version, and the player shows its name. Clicking a row opens the track's sheet with
+  that version selected: its file comes first in *Fichier local*, and its row is highlighted in *Versions*.
+- The key correction in the sheet and the grid editor still work on the main file: an other version's BPM is shown
+  in the list but doesn't open the grid editor yet.
+
+**The Versions section of the sheet.** As soon as a track has a choice to make (two versions or more, or other
+versions left without a main file), its sheet has a *Versions* section, one row per file, the main one first:
+- the **mix name**, editable right in the row: type `No Predrop` and press Enter (Escape cancels). Empty the field to
+  go back to the name guessed from the file. A version whose mix can't be guessed is tagged **à nommer** (to name).
+  Under it, the name the version gets everywhere, its duration and its file;
+- **Écouter** plays that version; **Principale** makes it the main file (the main row is tagged *principale*);
+- **Ce n'est pas une version…** is for a remix or another DJ's edit filed here by mistake. Nothing happens before
+  you confirm: the confirmation says what goes with it, the mix name you typed for it and the link to its AIFF-folder
+  copy (the copy itself stays in the AIFF folder). Once confirmed (the list is checked again at that moment; refused
+  while a sync is running), the file leaves the track's versions and goes back to *Fichiers non liés*, where you can
+  import it as a track of its own. It isn't moved or deleted, and the sync never attaches it to this track again.
+  It's final: to make it a version of the track again, link the file again (*Lier comme version*) and retype its mix
+  name. The main row has no such button: use *Délier*, or make another version the main one first.
+
 **Replaced files and other versions.** When a better file replaces a track's file (import, link), the old one stays
 in your sounds folder, in *Fichiers non liés*: Wavhunt remembers it was replaced, and the sync never links it again
 on its own (neither as an *other version* of the track, nor to a second SoundCloud entry of the same song).
@@ -151,15 +185,15 @@ The sync never attaches such a file as an other version, whether you took it out
 *Fichiers non liés*, where the sync links it to its own SoundCloud track when that track is in your list without a
 file. Otherwise *Fichiers non liés* says « remix (…) : un autre son que … » instead of offering *Lier comme version*,
 and **SoundCloud…** finds it. Like any unlinked file, it would be listed by the clean-up of unlinked files below
-until you link it. An edit by another DJ (`JALO KICK EDIT`) isn't spotted: take it out with *Retirer* in the track's
-sheet.
+until you link it. An edit by another DJ (`JALO KICK EDIT`) isn't spotted: take it out with *Ce n'est pas une
+version…* in the *Versions* section of the track's sheet.
 
 **Missing, moved or renamed files.** The sync never drops a link just because a file can't be found for a moment:
 - *Sounds folder not found* while tracks are linked in it (drive unplugged, folder renamed): the sync stops with a
   message and changes nothing. Plug the drive back in, or pick the right folder in *Paramètres*.
 - *A file moved or renamed inside your sounds folder* (same name in a moved folder, or the same audio under another
   name, recognised from its key analysis): everything follows it: link, other versions, AIFF copy, hand-set grid,
-  ignored files, key analysis and rekordbox settings. A file already linked to another track is never taken.
+  typed mix name, ignored files, key analysis and rekordbox settings. A file already linked to another track is never taken.
 - *A main file that's gone*: its link is kept while its folder is missing (unplugged drive), otherwise for 3 syncs
   (time to bring it back from the Recycle Bin). Meanwhile it doesn't count as *En local*, and another file that matches
   the track can take its place. After that, the link goes, and one of the track's other versions, if any, becomes the
@@ -252,8 +286,8 @@ DJ software and CDJs read title, artist and artwork **from the file itself**. Ma
 4. **Tracks already in your collection:** select them → right-click → *Reload Tag*.
 
 **How a track's versions are named.** A track can have several versions: its main file and its *other versions*
-(Extended Mix, DJ Cut, Radio Edit, without predrop…). In `rekordbox.xml` and in the title tag Wavhunt writes into the
-files:
+(Extended Mix, DJ Cut, Radio Edit, without predrop…). In the list, the player, `rekordbox.xml` and the title tag
+Wavhunt writes into the files:
 - the main version keeps the track's title as is: `HOMICIDE`;
 - another version is named after its mix: `HOMICIDE (Extended Mix)`. The mix is guessed from the file name: its last
   group in parentheses or brackets, skipping a copy number (`(2)`), a group already in the track's title, whatever
@@ -262,8 +296,35 @@ files:
 - another version whose mix can't be guessed keeps its file name without the artist
   (`DJ GOT US FALLING IN LOVE AGAIN (2)`).
 
-A track with a single version keeps exactly its name. As with every tag, a title already in a file is kept: the
-version's name only goes into files (and AIFF-folder copies) that don't have a title yet.
+A mix name you type in the sheet's *Versions* section replaces the guess everywhere: `FOREVER X SAY MY NAME
+(No Predrop)` in the list, the player, `rekordbox.xml` and the title tag (see below for a title already written). It's
+your choice, not a cache, so
+`library.json` keeps it per file, in the track's version table (`version_data`):
+- it stays with the file: *Principale* changes nothing (each file keeps its mix name), a file moved or renamed in your
+  sounds folder keeps it after the sync, and a file linked to another track (or taken with *Prendre* on the
+  *Doublons* screen) takes it along;
+- it stays while the file is a version of the track, even when the file can't be found for a while (unplugged drive,
+  the 3-sync grace for a missing main file);
+- it goes only when the file is no longer a version of the track: *Ce n'est pas une version…*, a remix taken out, a
+  file set aside on the *Doublons* screen, a file replaced or unlinked, a file the sync forgets (gone, its folder still
+  there, or a missing main file another file replaces during its 3-sync grace), a file deleted by the clean-up of
+  unlinked files;
+- it's refused for a file that isn't one of the track's versions, and while a sync is running. Typing the same name
+  again (extra spaces, parentheses around it) changes nothing.
+
+A track with a single version keeps exactly its name. As with every tag, a title you set yourself is never
+overwritten, and a file without a title gets the version's name. The one title Wavhunt rewrites is its own: when you
+type a mix name, or empty the field, a title that is exactly the version's previous name
+(`FOREVER X SAY MY NAME (without predrop)`, written by Wavhunt) becomes the new one. That happens in the file when
+*Faire pareil pour chaque nouveau fichier* (tag new files) is on, and in its AIFF-folder copy when the AIFF folder is
+kept up to date. Nothing else changes in the file: the album tag keeps the name it was written with. A file open
+elsewhere (rekordbox…) keeps its title; the Journal says so, and the mix name is saved anyway.
+
+Known limit: a version given a new file name on disk before Wavhunt has analysed it (or while the key analysis is
+turned off) can't be recognised by the sync: it has no fingerprint yet. It comes back as a new unlinked file and its
+typed mix name is lost, like every other reference to that file (AIFF copy link, ignored file…). A file moved to
+another folder under the same name is still followed, and renaming after the analysis (a few seconds per file, in the
+background) is safe.
 
 ### Keys
 
@@ -457,8 +518,8 @@ Wavhunt.pyw       double-click launcher (no console window)
 wavhunt/          the Python side, one module per job; each one only imports the ones above it:
   core.py           app folders, settings, log, library file, SoundCloud token, paths
   matching.py       title clean-up, matching files to tracks
-  versions.py       a track's versions: order, mix name guessed from the file name, name shown in rekordbox and tags,
-                    remixes filed as versions
+  versions.py       a track's versions: order, mix name guessed from the file name or typed (version_data, kept per
+                    file), name shown in rekordbox and tags, remixes filed as versions
   audio.py          file format and quality, decoding (soundfile, then ffmpeg), waveform, WAV → AIFF
   keydetect.py      key of an audio file (OpenKeyScan's model with numpy + onnxruntime; ffmpeg for m4a/aac/opus)
   beatgrid.py       BPM and beatgrid of an audio file, placed on the kick's attack (numpy)
@@ -481,7 +542,10 @@ wavhunt/          the Python side, one module per job; each one only imports the
   models/           the key model (openkeyscan.onnx) and its licence
 tools/keymodel/   export_onnx.py (PyTorch → ONNX) and parity.py (checks Wavhunt's keys against OpenKeyScan's)
 tests/            scripts run on throwaway data (python tests/test_waveform.py, test_versions.py,
-                  test_export_versions.py, test_remixes.py), PASS/FAIL count, non-zero exit on failure
+                  test_export_versions.py, test_remixes.py, test_library_versions.py, test_mix_names.py,
+                  test_missing_main.py; node tests/test_list_rows.js for the list's rows,
+                  node tests/test_sheet_versions.js for the sheet's Versions section), PASS/FAIL count, non-zero exit
+                  on failure
 ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)

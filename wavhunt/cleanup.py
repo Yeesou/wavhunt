@@ -18,7 +18,8 @@ liste est recalculée : un fichier lié, modifié ou apparu entre-temps n'est pa
 Après suppression, les analyses de ces fichiers sont retirées de keys.json, ainsi que les anciennes entrées mortes
 du dossier (fichier disparu dont le dossier parent existe encore), et leurs réglages repris de rekordbox
 (rekordbox_reprise.json, même règle). Une copie AIFF dont la source disparaît n'est pas
-supprimée : seule la correspondance devenue morte est retirée de library.json.
+supprimée : seule la correspondance devenue morte est retirée de library.json. Un nom de mix resté sur un fichier
+supprimé (table version_data, module versions) est purgé ; celui d'un fichier encore lié n'est jamais touché.
 
 Doublons (bouton « Supprimer » de Fichiers non liés) : un fichier de cette liste est un doublon quand un son a un
 fichier principal, présent sur le disque, du même mix (même durée à 2 s près) et au moins aussi bon (sans perte face à
@@ -37,7 +38,7 @@ from pathlib import Path
 from .core import AUDIO_EXT, norm_path, scan_files, within
 from .matching import Matcher
 from .audio import duration_of, probe_audio
-from . import keys
+from . import keys, versions
 from .rekordbox import aiff_folder
 
 DUP_SCORE = 0.85  # nom du fichier assez proche du son pour parler de doublon (comme les sons jumeaux de Doublons)
@@ -331,8 +332,9 @@ def delete_orphans(cfg: dict, lib: dict, confirmed: list, dups: bool = False) ->
     purged = keys.forget_under(cfg["tracks_dir"], _linked_paths(lib))
     purged += keys.rb_purge() if deleted else 0  # réglages rekordbox d'un fichier supprimé (ancien remplacé)
     changed = False
-    for t in lib["tracks"]:  # correspondances AIFF pointant vers un fichier supprimé : on les enlève
-        m = t.get("mirror") or {}
+    for t in lib["tracks"]:
+        changed |= versions.prune(t) > 0  # noms de mix morts : un fichier supprimé n'était plus une version
+        m = t.get("mirror") or {}  # correspondances AIFF pointant vers un fichier supprimé : on les enlève
         if not m:
             continue
         keep = {src: dst for src, dst in m.items() if norm_path(src) not in gone}

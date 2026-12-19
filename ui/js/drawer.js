@@ -3,9 +3,9 @@
 
 /* ── fiche d'un son ─────────────────────────────────────── */
 const findBtn = t => `<button class="btn" data-find="${t.id}">${ic("link")}Trouver un fichier…</button>`;
-function ctaFor(t) {
-  const q = encodeURIComponent(`${t.artist} ${t.title}`);
-  if (t.status === "local") return `<button class="btn btn-primary" data-play="${t.id}">${ic("play")}Écouter</button><button class="btn" data-reveal="${esc(t.local_path)}">${ic("folder")}Afficher le fichier</button>`;
+function ctaFor(t, cur = null) {  // cur : la version sélectionnée (écouter, afficher son fichier)
+  const q = encodeURIComponent(`${t.artist} ${t.title}`), p = cur ? cur.path : t.local_path;
+  if (t.status === "local") return `<button class="btn btn-primary" data-play="${t.id}" data-path="${esc(p)}">${ic("play")}Écouter</button><button class="btn" data-reveal="${esc(p)}">${ic("folder")}Afficher le fichier</button>`;
   if (t.status === "sc_download") return `<a class="btn btn-primary" ${ext(t.url)}>${ic("download")}Download sur SoundCloud</a>${findBtn(t)}`;
   if (t.status === "free_gate") return `<a class="btn btn-primary" ${ext(t.acquire_url)}>${ic("download")}Free DL · ${esc(svcName(t, t.acquire_url))}</a>${findBtn(t)}`;
   if (t.status === "buy") return `<a class="btn btn-primary" ${ext(t.acquire_url)}>${ic("cart")}Acheter · ${esc(svcName(t, t.acquire_url))}${mainStore(t)?.price ? ` · ${esc(mainStore(t).price.text)}` : ""}</a>${findBtn(t)}`;
@@ -23,10 +23,16 @@ function acquireText(t) {
     return `<p><b>Buy it</b> → store payant${p ? ` : <b>${esc(p.text)}</b>${p.what === "album" ? " pour l'album entier" : p.what === "sortie" ? " pour la sortie (WAV)" : ""}${p.from ? ", prix minimum : tu peux payer plus pour soutenir l'artiste" : ""}` : svcName(t, t.acquire_url) === "Beatport" ? " (Beatport ne donne pas ses prix aux applis)" : ""}.</p>${note}${storeLinks(t)}`; }
   return t.acquire_note ? `${note}${storeLinks(t)}` : `<p>Pas de Buy it ni de lien de DL : cherche ailleurs ou écris à l'artiste.</p>`;
 }
-function renderDrawer(id) {
+/* path : fichier de la version à sélectionner (clic sur sa ligne) ; sans : la même version si le son est déjà ouvert,
+   sinon la principale */
+function renderDrawer(id, path) {
   const t = BYID.get(id);
   if (!t) return closeDrawer();
+  if (path !== undefined) OPEN_V = path;
+  else if (OPEN !== id) OPEN_V = null;
   OPEN = id;
+  const cur = (t.versions || []).find(v => v.path === openPath(t)) || null;  // version sélectionnée
+  const alt = cur && !cur.main ? cur : null;
   const d = $("#drawer");
   const q = encodeURIComponent(`${t.artist} ${t.title}`);
   const flags = [t.ignored && "Ignoré", t.removed && "Retiré des playlists", t.sc_unavailable && "Indispo sur SoundCloud"].filter(Boolean);
@@ -42,7 +48,7 @@ function renderDrawer(id) {
         ${flags.length ? `<div class="d-links">${flags.map(f => `<span class="tag">${f}</span>`).join("")}</div>` : ""}
       </div>
     </div>
-    <div class="d-cta">${ctaFor(t)}</div>
+    <div class="d-cta">${ctaFor(t, cur)}</div>
 
     <section class="d-sec"><h3>Récupération</h3>
       ${acquireText(t)}
@@ -51,17 +57,18 @@ function renderDrawer(id) {
     </section>
 
     <section class="d-sec"><h3>Fichier local</h3>
+      ${alt ? `
+        <p class="muted">Version sélectionnée : <b>${esc(alt.name)}</b></p>
+        <div class="path">${esc(alt.path)}</div>
+        <div class="btns" style="align-items:center">${fileBadge(alt.file)}<span class="num">${fmtSize(alt.file?.size)}</span>${alt.duration ? `<span class="num">${fmtDur(alt.duration)}</span>` : ""}</div>
+        <h3 style="margin-top:18px">Fichier principal</h3>` : ""}
       ${t.local_path ? `
         <div class="path">${esc(t.local_path)}</div>
         <div class="btns" style="align-items:center">${fileBadge(t.file)}<span class="num">${fmtSize(t.file?.size)}</span>${t.file?.duration ? `<span class="num">${fmtDur(t.file.duration)}</span>` : ""}</div>
-        <div class="btns"><button class="btn sm" data-find="${t.id}">${ic("link", "sm")}Changer…</button><button class="btn sm" data-unlink="${t.id}">${ic("unlink", "sm")}Délier</button></div>
-        ${t.alt_paths?.length ? `<h3 style="margin-top:18px">Autres versions en local</h3>${t.alt_paths.map(p => `
-          <div class="list-row"><div class="grow">${esc(p.split(/[\\/]/).pop())}</div><div class="end">
-            <button class="btn-icon" data-prev="${esc(p)}" aria-label="Écouter">${ic("play", "sm")}</button>
-            <button class="btn sm" data-alt-main="${esc(p)}" data-id="${t.id}" title="En faire la version principale">Principale</button>
-            <button class="btn sm" data-alt-remove="${esc(p)}" data-id="${t.id}" title="Ne plus la rattacher à ce son">Retirer</button></div></div>`).join("")}` : ""}`
+        <div class="btns"><button class="btn sm" data-find="${t.id}">${ic("link", "sm")}Changer…</button><button class="btn sm" data-unlink="${t.id}">${ic("unlink", "sm")}Délier</button></div>`
       : `${t.missing_file ? `<p class="bad">Fichier introuvable : <span class="path">${esc(t.missing_file)}</span></p>` : '<p class="muted">Pas encore de fichier.</p>'}`}
     </section>
+    ${versionsSection(t)}
     ${t.local_path ? keySection(t) : ""}
 
     <section class="d-sec"><h3>Infos</h3>
@@ -86,14 +93,71 @@ function renderDrawer(id) {
     </section>`;
   d.hidden = false;
   $("#notes").addEventListener("change", e => update(t.id, {notes: e.target.value}, "Note enregistrée"));
+  $$("#drawer .mix-in").forEach(wireMix);
   $("#keySel")?.addEventListener("change", e => setKey(t.id, e.target.value || null));
   wirePassage(t);
   $("#ign").addEventListener("change", e => update(t.id, {ignored: e.target.checked}));
   $("#want")?.addEventListener("change", e => setWanted(t.id, e.target.checked));
   $$("tr.sel").forEach(r => r.classList.remove("sel"));
-  $$(`tr[data-id="${id}"]`).forEach(r => r.classList.add("sel"));
+  $$(`tr[data-id="${id}"]`).forEach(r => { if (r.dataset.path === undefined || r.dataset.path === openPath(t)) r.classList.add("sel"); });
 }
-function closeDrawer() { OPEN = null; $("#drawer").hidden = true; $$("tr.sel").forEach(r => r.classList.remove("sel")); }
+function closeDrawer() { OPEN = OPEN_V = null; $("#drawer").hidden = true; $$("tr.sel").forEach(r => r.classList.remove("sel")); }
+
+/* ── versions d'un son : une ligne par fichier (t.versions, la principale d'abord) ──────────────────────────────
+   Nom du mix modifiable (vide : la devinette reprend), à nommer, durée, Écouter, Principale, « Ce n'est pas une
+   version… ». Montrée dès qu'il y a un choix à faire : plusieurs versions, ou des versions sans fichier principal. */
+const MIX_STATE = {unnamed: "unnamed", named: "named"};  // état du nom de mix d'une version (versions.UNNAMED, NAMED)
+const mixShown = v => v.mix_default ? "" : v.mix || "";  // l'« Original Mix » par défaut reste en filigrane
+function versionsSection(t) {
+  const vs = t.versions || [];
+  if (!(vs.length > 1 || (vs.length && !vs[0].main))) return "";
+  const cur = openPath(t);
+  return `<section class="d-sec ver-sec"><h3>Versions <span class="faint num">${vs.length}</span></h3>${vs.map(v => {
+    const file = v.path.split(/[\\/]/).pop(), dur = rowDur({t, v});
+    return `<div class="ver-row${v.path === cur ? " sel" : ""}" title="${esc(file)}">
+      <div class="grow">
+        <div class="mix-line"><input class="mix-in" type="text"${LIB.mix_max ? ` maxlength="${LIB.mix_max}"` : ""} spellcheck="false" value="${esc(mixShown(v))}" placeholder="${esc(v.guess || "Nom du mix")}" data-mix-id="${t.id}" data-mix-path="${esc(v.path)}" aria-label="Nom du mix de ${esc(file)}" title="Nom du mix (vide : celui deviné d'après le nom du fichier). Entrée pour valider, Échap pour annuler.">${v.state === MIX_STATE.unnamed ? '<span class="tag unnamed" title="Mix introuvable dans le nom du fichier : donne-lui un nom">à nommer</span>' : ""}</div>
+        <div class="sub">${esc(v.name)} · ${dur ? fmtDur(dur) : "—"} · ${fileBadge(v.file)}</div>
+      </div>
+      <div class="end">
+        <button class="btn-icon" data-play="${t.id}" data-path="${esc(v.path)}" aria-label="Écouter ${esc(v.name)}" title="Écouter">${ic("play", "sm")}</button>
+        ${v.main ? '<span class="tag">principale</span>' : `<button class="btn sm" data-alt-main="${esc(v.path)}" data-id="${t.id}" title="En faire la version principale : elle prend le titre nu du son">Principale</button><button class="btn sm" data-alt-remove="${esc(v.path)}" data-id="${t.id}" title="Un remix, l'edit d'un autre DJ : le fichier retourne dans Fichiers non liés">Ce n'est pas une version…</button>`}
+      </div></div>`; }).join("")}
+    <p class="set-note">« Ce n'est pas une version… » : pour un remix ou l'edit d'un autre DJ, qui est un autre son. Le fichier retourne dans Fichiers non liés, sans être déplacé ni supprimé, et la synchro ne le rattache plus à ce son.</p>
+  </section>`;
+}
+function wireMix(inp) {
+  inp.addEventListener("change", () => saveMix(+inp.dataset.mixId, inp.dataset.mixPath, inp.value));
+  inp.addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); inp.blur(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); inp.value = inp.defaultValue; inp.blur(); }  // la fiche reste ouverte
+  });
+}
+/* nom du mix de la version `path` du son `id`, envoyé tel quel : le serveur le nettoie (versions.clean_mix), ne change
+   rien si c'est le même nom, et vérifie que le fichier est bien une version */
+async function saveMix(id, path, mix) {
+  const v = (BYID.get(id)?.versions || []).find(x => x.path === path);
+  if (!v || mix === mixShown(v)) return;
+  await act(() => api("/api/version-mix", {id, path, mix}),
+    r => r.version?.state === MIX_STATE.named ? `Mix nommé : ${r.version.name}` : `Nom du mix effacé${r.version ? ` : ${r.version.name}` : ""}`);
+  const nv = (BYID.get(id)?.versions || []).find(x => x.path === path);
+  if (nv && PLAYING?.id === id && PLAYING.path === path) $("#plTitle").textContent = nv.name;  // le lecteur suit
+}
+/* « Ce n'est pas une version… » : l'aperçu du serveur (il ne touche à rien et dit ce qui sera perdu : nom de mix saisi,
+   lien avec la copie AIFF), une confirmation qui le montre, puis l'action, que le serveur recalcule */
+async function notVersion(id, path) {
+  let p;
+  try { p = await api("/api/not-version", {id, path}); } catch (e) { return toast(e.message, true); }
+  const lost = [p.mix && `• le nom de mix saisi « ${p.mix} » ;`,
+                p.copy && `• le lien avec sa copie du dossier AIFF (${p.copy.split(/[\\/]/).pop()}) : la copie reste dans le dossier AIFF.`].filter(Boolean);
+  if (!confirm(`« ${p.name} » n'est pas une version de « ${p.title} » ?\n\nUn remix, ou l'edit d'un autre DJ, est un autre son. `
+    + `Ce fichier sort des versions de ce son et retourne dans Fichiers non liés, d'où tu peux l'importer comme un son à part. `
+    + `Le fichier n'est ni déplacé ni supprimé, et la synchro ne le rattachera plus à ce son.\n\n`
+    + (lost.length ? `Perdu :\n${lost.join("\n")}\n\n` : "")
+    + `C'est définitif : pour en refaire une version de ce son, il faudra lier ce fichier de nouveau`
+    + (p.mix ? " et retaper son nom de mix." : "."))) return;
+  await act(() => api("/api/not-version", {id, path, preview: false}), "Sorti des versions : le fichier est dans Fichiers non liés");
+}
 
 /* ── tonalité : affichage, origine, correction à la main ── */
 function keySection(t) {
@@ -108,7 +172,7 @@ function keySection(t) {
   const tagNote = k?.tag && k.tag !== k.camelot ? `<p class="muted">Le fichier contenait déjà une tonalité : <b>${esc(fmtKey(k.tag))}</b> (${esc(keyClassic(k.tag))}), écrite par l'artiste, le label ou un autre logiciel. <button class="btn sm" data-key-use="${esc(k.tag)}" data-id="${t.id}">Utiliser celle-ci</button></p>` : "";
   const chosen = k?.src === "manual" || k?.src === "rekordbox";  // corrigée ici ou reprise de rekordbox
   const opt = c => `<option value="${c}" ${chosen && k.camelot === c ? "selected" : ""}>${esc(fmtKey(c))}${LIB.config.key_notation === "classic" ? ` · ${c}` : ` · ${keyClassic(c)}`}</option>`;
-  const alts = Object.entries(t.alt_keys || {}).filter(([, c]) => c);
+  const alts = (t.versions || []).filter(v => !v.main && v.key?.camelot);  // tonalité des autres versions
   const g = t.grid;
   const sent = LIB.config.export_grid ? " Envoyée à rekordbox par rekordbox.xml." : "";
   const first = g ? `premier temps à <span class="num">${(g.inizio * 1000).toFixed(0)} ms</span> (temps ${g.battito} de la mesure)` : "";
@@ -121,13 +185,13 @@ function keySection(t) {
         : `<span class="warn">kick pas assez régulier (écart moyen ${(g.res_ms ?? 0).toFixed(1)} ms) : la grille de rekordbox est gardée. Tu peux la caler toi-même à l'écoute.</span>`}</dd></dl>${gridBtn}`
     : t.grid_error ? `<p class="muted">Grille : ${esc(t.grid_error)}.</p>${gridBtn}` : "";
   return `<section class="d-sec"><h3>Tonalité et tempo</h3>
-    <div class="key-row">${keyBadge(t, true)}${k?.camelot ? `<span class="num">${esc(keyAll(k.camelot))}</span>` : ""}</div>
+    <div class="key-row">${keyBadge(t.key, true)}${k?.camelot ? `<span class="num">${esc(keyAll(k.camelot))}</span>` : ""}</div>
     ${info}${tagNote}
     <label class="key-fix">Corriger <select id="keySel" aria-label="Corriger la tonalité">
       <option value="" ${!chosen ? "selected" : ""}>${k?.auto || (k?.src === "auto" && k.camelot) ? `Analyse (${esc(fmtKey(k.auto || k.camelot))})` : "Analyse automatique"}</option>
       <optgroup label="Mineures (A)">${CAMELOT.slice(0, 12).map(opt).join("")}</optgroup>
       <optgroup label="Majeures (B)">${CAMELOT.slice(12).map(opt).join("")}</optgroup></select></label>
-    ${alts.length ? `<div class="set-note">Autres versions : ${alts.map(([p, c]) => `${esc(p.split(/[\\/]/).pop())} → <b>${esc(fmtKey(c))}</b>`).join(" · ")}</div>` : ""}
+    ${alts.length ? `<div class="set-note">Autres versions : ${alts.map(v => `${esc(v.path.split(/[\\/]/).pop())} → <b>${esc(fmtKey(v.key.camelot))}</b>`).join(" · ")}</div>` : ""}
     ${tempo}
     ${t.key && LIB.keys?.enabled && !LIB.keys.unavailable ? passageBlock(t) : ""}
   </section>`;
@@ -164,7 +228,7 @@ function parseMmss(v) {
   const m = String(v).trim().match(/^(?:(\d+):)?(\d+(?:[.,]\d+)?)$/);
   return m ? (+(m[1] || 0)) * 60 + parseFloat(m[2].replace(",", ".")) : NaN;
 }
-const psgSel = t => (SEL && SEL.id === t.id) ? SEL : null;
+const psgSel = t => (SEL && SEL.id === t.id && SEL.path === t.local_path) ? SEL : null;  // passage du fichier principal
 function passageBlock(t) {
   const ps = PSG?.id === t.id ? PSG : null, sel = psgSel(t), r = ps?.result;
   const same = p => sel && Math.abs(sel.start - p.start) < 0.5 && Math.abs(sel.end - p.end) < 0.5;

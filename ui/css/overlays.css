@@ -129,6 +129,19 @@
 .list-row .grow{min-width:0;overflow-wrap:anywhere}
 .list-row .sub{font-size:12px;color:var(--faint);margin-top:2px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .list-row .end{display:flex;gap:6px;flex-shrink:0}
+/* fiche : section Versions (une ligne par fichier, nom du mix modifiable dans la ligne) */
+.ver-row{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;justify-content:space-between;padding:8px 8px;margin:0 -8px;border-bottom:1px solid var(--border);border-radius:var(--r);font-size:13px}
+.ver-row:last-of-type{border-bottom:0}
+.ver-row.sel{background:rgba(var(--p-rgb),.08)}
+.ver-row .grow{min-width:0;flex:1 1 240px}  /* étroit : les boutons passent dessous */
+.ver-row .mix-line{display:flex;gap:6px;align-items:center}
+.ver-row .mix-in{flex:1;min-width:0;padding:4px 7px;background:transparent;border-color:transparent;font-weight:600}
+.ver-row .mix-in:hover{border-color:var(--border-2)}
+.ver-row .mix-in:focus{background:var(--card);border-color:var(--primary)}
+.ver-row .mix-in::placeholder{color:var(--faint);font-weight:400;font-style:italic}
+.ver-row .sub{font-size:12px;color:var(--faint);margin:2px 0 0 8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;overflow-wrap:anywhere}
+.ver-row .end{display:flex;gap:6px;flex-shrink:0;align-items:center;margin-left:auto}
+.tag.unnamed{color:var(--c-gate);border-color:currentColor}
 .opt{display:flex;margin-top:10px}
 
 /* ── deck (lecteur) ─────────────────────────────────────── */
