@@ -1,0 +1,429 @@
+"""Sons hors SoundCloud créés depuis un fichier : pré-remplissage, création, synchro, rekordbox.xml et protections,
+sur des données jetables.
+
+    python tests/test_hors_sc.py
+
+Monte une petite bibliothèque dans un dossier temporaire (données de l'app, dossier de sons, Inbox, dossier des
+covers, de vrais petits WAV avec ou sans tags), puis appelle les vraies actions de l'API, la vraie synchro avec un faux
+client SoundCloud (toute requête réseau fait échouer le test) et le vrai export rekordbox.xml. WAVHUNT_DATA pointe
+vers ce dossier avant d'importer Wavhunt, et le script s'arrête s'il voit les vraies données. Sort avec un code non nul
+si un test échoue.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.parse as up
+import urllib.request
+import wave
+import xml.etree.ElementTree as ET
+import zipfile
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TMP = Path(tempfile.mkdtemp(prefix="wavhunt-horssc-"))
+os.environ["WAVHUNT_DATA"] = str(TMP / "data")
+sys.path.insert(0, str(ROOT))
+
+import numpy  # noqa: E402
+from mutagen.id3 import APIC, TCON, TDRC, TIT2, TPE1, TPUB  # noqa: E402
+from mutagen.wave import WAVE  # noqa: E402
+
+from wavhunt import core  # noqa: E402
+
+if Path(core.DATA).resolve() != (TMP / "data").resolve():
+    sys.exit(f"Arrêt : les données de l'app ne sont pas dans le dossier jetable ({core.DATA})")
+
+from wavhunt import api, hors_sc, inbox, keys, rekordbox, server, sync, tags  # noqa: E402
+
+RESULTS = {"PASS": 0, "FAIL": 0}
+SONS, INBOX, COVERS, AILLEURS = TMP / "sons", TMP / "inbox", TMP / "covers", TMP / "ailleurs"
+
+
+def check(name: str, got, want) -> None:
+    ok = got == want
+    RESULTS["PASS" if ok else "FAIL"] += 1
+    print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        obtenu  : {got!r}\n        attendu : {want!r}"))
+
+
+def refused(fn, *a) -> str | None:
+    """Message de refus (ApiError) d'une action, None si elle passe."""
+    try:
+        fn(*a)
+    except core.ApiError as e:
+        return str(e)
+    return None
+
+
+SEED = iter(range(1, 1000))
+
+
+def audio(path: Path, seconds: float) -> Path:
+    """Un vrai petit WAV (16 bits, 44,1 kHz, stéréo) de bruit : chaque fichier a son propre son (empreinte)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rng = numpy.random.default_rng(next(SEED))
+    data = (rng.standard_normal((int(44100 * seconds), 2)) * 3000).astype("<i2")
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(44100)
+        w.writeframes(data.tobytes())
+    return path
+
+
+def png(color: int) -> bytes:
+    """Une vraie image PNG de 1 × 1 pixel."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\x00" + bytes([color, color, color]))) + chunk(b"IEND", b""))
+
+
+def tagged(path: Path, seconds: float, cover: bytes | None = None, **tags) -> Path:
+    """Un WAV avec un tag ID3 : artist, title, genre, label, year, et une cover intégrée."""
+    audio(path, seconds)
+    w = WAVE(str(path))
+    w.add_tags()
+    for cls, k in ((TPE1, "artist"), (TIT2, "title"), (TCON, "genre"), (TPUB, "label"), (TDRC, "year")):
+        if tags.get(k):
+            w.tags.add(cls(encoding=3, text=[tags[k]]))
+    if cover:
+        w.tags.add(APIC(encoding=0, mime="image/png", type=3, desc="", data=cover))
+    w.save()
+    return path
+
+
+class FakeSoundCloud:
+    """Faux client SoundCloud : une playlist préparée à l'avance ; toute autre requête fait échouer le test."""
+    RAWS: list = []
+
+    def __init__(self, token=None):
+        self.token, self.s = token, None
+
+    def playlist(self, url):
+        return {"id": 10, "title": "Hardstyle", "permalink": "hardstyle", "permalink_url": url}, list(self.RAWS)
+
+    def likes(self, url):
+        return []
+
+    def get(self, path, **params):
+        raise AssertionError(f"appel réseau inattendu : {path} {params}")
+
+    def download_url(self, tid):
+        return None, "pas de téléchargement dans le banc"
+
+
+def raw(tid: int, name: str, seconds: float) -> dict:
+    return {"id": tid, "title": name, "duration": int(seconds * 1000), "user": {"username": name.split(" - ")[0]},
+            "permalink_url": f"https://soundcloud.com/x/{tid}"}
+
+
+def digest(p) -> str:
+    return hashlib.md5(Path(p).read_bytes()).hexdigest()
+
+
+def lib_bytes() -> bytes:
+    return core.LIB_PATH.read_bytes()
+
+
+def by_id(tid: int) -> dict:
+    return next(t for t in core.load_lib()["tracks"] if t["id"] == tid)
+
+
+try:  # dès la préparation : le dossier jetable est effacé même si elle échoue
+    for d in (SONS, INBOX, COVERS, AILLEURS):
+        d.mkdir(parents=True)
+    cfg = {**core.DEFAULT_CONFIG, "tracks_dir": str(SONS), "covers_dir": str(COVERS), "inbox_dirs": [str(INBOX)],
+           "rekordbox_xml": str(TMP / "rekordbox.xml"), "playlists": ["https://soundcloud.com/moi/sets/hardstyle"],
+           "detect_keys": False, "aiff_enabled": False, "write_tags": False}
+    core.write_json(core.CONFIG_PATH, cfg)
+    core.save_lib({"tracks": [], "playlists": [], "likes": None, "ignored_files": []})
+
+    # ── pré-remplissage : les tags du fichier, sans rien écrire ─────────────────────────────────────────────────────
+    COVER = png(200)
+    yque = tagged(SONS / "yque.wav", 4, COVER, artist="Abelardo", title="Y Que Fue", genre="Hardstyle",
+                  label="Sin Fronteras", year="2021-06-04")
+    before, file_before = lib_bytes(), digest(yque)
+    p = hors_sc.api_prefill({"path": str(yque)})
+    check("pré-remplissage : artiste, titre, genre, label et année lus dans les tags",
+          {k: p.get(k) for k in ("artist", "title", "genre", "label", "year", "from")},
+          {"artist": "Abelardo", "title": "Y Que Fue", "genre": "Hardstyle", "label": "Sin Fronteras", "year": "2021",
+           "from": "tags"})
+    check("pré-remplissage : la cover intégrée est proposée (type, taille)",
+          (p["cover"] or {}).get("mime"), "image/png")
+    check("pré-remplissage : rien n'est écrit (library.json, fichier)", (lib_bytes() == before, digest(yque)),
+          (True, file_before))
+
+    bare = audio(INBOX / "02 - Kami - Luz del Alba [FREE DL].wav", 3)
+    p = hors_sc.api_prefill({"path": str(bare)})
+    check("sans tags : artiste et titre d'après le nom « Artiste - Titre » (sans numéro ni mention de DL), pas de cover",
+          {k: p.get(k) for k in ("artist", "title", "genre", "year", "cover", "from")},
+          {"artist": "Kami", "title": "Luz del Alba", "genre": None, "year": None, "cover": None, "from": "name"})
+
+    info = audio(SONS / "info.wav", 3)  # WAV de gate tagué seulement dans son bloc INFO (ce que lit rekordbox)
+    tags.write_wav_info(info, {"artist": "Rêverie", "title": "Nuit Blanche", "genre": "Rawstyle"})
+    check("WAV tagué seulement dans le bloc INFO : lu aussi",
+          {k: hors_sc.api_prefill({"path": str(info)})[k] for k in ("artist", "title", "genre")},
+          {"artist": "Rêverie", "title": "Nuit Blanche", "genre": "Rawstyle"})
+
+    zipped = tagged(TMP / "z" / "Abelardo - Otra.wav", 3, COVER, artist="Abelardo", title="Otra", year="2019")
+    with zipfile.ZipFile(INBOX / "pack.zip", "w") as z:
+        z.write(zipped, "pack/Abelardo - Otra.wav")
+    p = hors_sc.api_prefill({"path": str(INBOX / "pack.zip"), "member": "pack/Abelardo - Otra.wav"})
+    check("fichier dans un zip de l'Inbox : ses tags et sa cover lus sans l'extraire",
+          (p["artist"], p["title"], p["year"], (p["cover"] or {}).get("mime"), sorted(x.name for x in INBOX.iterdir())),
+          ("Abelardo", "Otra", "2019", "image/png", sorted([bare.name, "pack.zip"])))
+
+    outside = audio(AILLEURS / "Abelardo - Lejos.wav", 3)
+    check("pré-remplissage : un fichier hors du dossier de sons et des dossiers surveillés est refusé",
+          refused(hors_sc.api_prefill, {"path": str(outside)}),
+          "Fichier invalide (il doit être dans ton dossier de sons ou un dossier surveillé)")
+    check("pré-remplissage : un fichier qui n'est pas audio est refusé",
+          refused(hors_sc.api_prefill, {"path": str(INBOX / "pack.zip")}), "Ce n'est pas un fichier audio")
+
+    # ── création depuis Fichiers non liés : le fichier est lié sur place ────────────────────────────────────────────
+    BANDCAMP = "https://abelardo.bandcamp.com/track/y-que-fue"
+    FICHE = {"artist": "Abelardo", "title": "Y Que Fue", "genre": "Hardstyle", "label": "Sin Fronteras", "year": "2021",
+             "source_url": BANDCAMP}
+    core.LOG.clear()
+    r = hors_sc.api_create({**FICHE, "cover": "file", "path": str(yque), "mode": "link"})
+    t = by_id(r["id"])
+    check("création : id entier négatif attribué par le serveur (le premier : -1)", r["id"], -1)
+    check("création : marqueur hors_sc, ni lien ni compteurs SoundCloud, lien d'origine et année gardés",
+          {k: t.get(k) for k in ("hors_sc", "url", "plays", "likes", "source_url", "release_date", "artist", "title",
+                                 "genre", "label", "playlists", "manual", "duration")},
+          {"hors_sc": True, "url": None, "plays": None, "likes": None, "source_url": BANDCAMP, "release_date": "2021",
+           "artist": "Abelardo", "title": "Y Que Fue", "genre": "Hardstyle", "label": "Sin Fronteras", "playlists": [],
+           "manual": False, "duration": None})
+    check("depuis Fichiers non liés : lié sur place (le fichier ne bouge pas)",
+          (t["local_path"], yque.is_file(), digest(yque)), (str(yque), True, file_before))
+    view = next(x for x in api.api_library()["tracks"] if x["id"] == -1)
+    check("statut « En local », fait partie de ta liste (pas un like à trier)", (view["status"], view["triage"]),
+          ("local", False))
+    check("la cover du fichier est copiée dans le dossier des covers",
+          (Path(t["cover_path"]).parent == COVERS, Path(t["cover_path"]).name, Path(t["cover_path"]).read_bytes() == COVER),
+          (True, "Abelardo - Y Que Fue.png", True))
+    check("la création est notée dans le Journal",
+          sum("hors SoundCloud" in line and "Abelardo - Y Que Fue" in line for line in core.LOG), 1)
+
+    r2 = hors_sc.api_create({"artist": "Rêverie", "title": "Nuit Blanche", "cover": "none", "path": str(info),
+                             "mode": "link"})
+    check("id suivant : le plus petit id existant moins 1 ; sans cover choisie, pas de cover",
+          (r2["id"], by_id(-2)["cover_path"], by_id(-2)["source_url"], by_id(-2)["release_date"]), (-2, None, None, None))
+
+    # ── création depuis l'Inbox : le fichier est importé (règles actuelles), une image du disque en cover ───────────
+    IMG = png(90)
+    image = AILLEURS / "pochette.png"
+    image.write_bytes(IMG)
+    r3 = hors_sc.api_create({"artist": "Kami", "title": "Luz del Alba", "source_url": "youtube.com/watch?v=abc",
+                             "cover": "image", "image": str(image), "path": str(bare), "mode": "import"})
+    t = by_id(r3["id"])
+    check("depuis l'Inbox : importé dans le dossier de sons, renommé « Artiste - Titre » (le fichier a quitté l'Inbox)",
+          (r3["id"], t["local_path"], bare.exists(), t["match"]["method"]),
+          (-3, str(SONS / "Kami - Luz del Alba.wav"), False, "import"))
+    check("une image du disque : copiée dans le dossier des covers, l'originale reste",
+          (Path(t["cover_path"]).name, Path(t["cover_path"]).read_bytes() == IMG, image.read_bytes() == IMG),
+          ("Kami - Luz del Alba.png", True, True))
+    check("lien d'origine sans « https:// » : complété", t["source_url"], "https://youtube.com/watch?v=abc")
+
+    r4 = hors_sc.api_create({"artist": "Abelardo", "title": "Otra", "year": "2019", "cover": "file",
+                             "path": str(INBOX / "pack.zip"), "member": "pack/Abelardo - Otra.wav", "mode": "import"})
+    t = by_id(r4["id"])
+    check("membre d'un zip de l'Inbox : extrait et renommé, le zip reste, sa cover intégrée copiée",
+          (t["local_path"], (INBOX / "pack.zip").is_file(), Path(t["cover_path"]).read_bytes() == COVER),
+          (str(SONS / "Abelardo - Otra.wav"), True, True))
+    check("après l'import, l'Inbox ne propose plus le membre du zip",
+          [f["name"] for f in inbox.api_inbox()["files"]], [])
+
+    # ── refus : rien n'est écrit (library.json, covers, fichiers) ──────────────────────────────────────────────────
+    libre = audio(SONS / "Libre - Son.wav", 3)
+    dl = audio(INBOX / "Libre - Autre.wav", 3)
+    lien_dur = SONS / "lien dur.wav"
+    os.link(SONS / "Kami - Luz del Alba.wav", lien_dur)
+    ignore = audio(SONS / "ignore.wav", 3)
+    lib = core.load_lib()
+    lib["ignored_files"].append(f"{ignore}|")
+    core.save_lib(lib)
+    base = {"artist": "X", "title": "Y", "cover": "none"}
+    cases = [
+        ("lier un fichier hors du dossier de sons (dans l'Inbox)", {**base, "path": str(dl), "mode": "link"},
+         "Fichier invalide (il doit être dans ton dossier de sons)"),
+        ("lier un fichier hors de tout dossier permis", {**base, "path": str(outside), "mode": "link"},
+         "Fichier invalide (il doit être dans ton dossier de sons)"),
+        ("importer un fichier hors des dossiers surveillés", {**base, "path": str(libre), "mode": "import"},
+         "Fichier invalide (il doit être dans un dossier surveillé (Inbox))"),
+        ("un fichier déjà lié à un son (aperçu vieilli)", {**base, "path": str(yque), "mode": "link"},
+         "Ce fichier est déjà lié à « Abelardo - Y Que Fue » : rafraîchis la liste"),
+        ("le même fichier écrit autrement (casse, chemin relatif)",
+         {**base, "path": str(SONS / ".." / "SONS" / "YQUE.WAV"), "mode": "link"},
+         "Ce fichier est déjà lié à « Abelardo - Y Que Fue » : rafraîchis la liste"),
+        ("un lien dur vers un fichier lié", {**base, "path": str(lien_dur), "mode": "link"},
+         "Ce fichier est le même qu'un fichier déjà lié à un son (lien dur)"),
+        ("un fichier ignoré", {**base, "path": str(ignore), "mode": "link"},
+         "Ce fichier est dans « Fichiers ignorés » : remets-le dans la liste d'abord"),
+        ("un membre de zip déjà importé (aperçu vieilli)", {**base, "path": str(INBOX / "pack.zip"),
+                                                             "member": "pack/Abelardo - Otra.wav", "mode": "import"},
+         "Ce fichier a déjà été importé dans ton dossier de sons : rafraîchis la liste"),
+        ("un fichier disparu entre l'aperçu et l'action", {**base, "path": str(SONS / "parti.wav"), "mode": "link"},
+         "Fichier introuvable"),
+        ("sans titre", {**base, "title": "  ", "path": str(libre), "mode": "link"}, "Il faut au moins le titre du son"),
+        ("année qui n'est pas AAAA", {**base, "year": "21", "path": str(libre), "mode": "link"},
+         "Année : 4 chiffres, par exemple 2021"),
+        ("lien d'origine qui n'est pas une page web", {**base, "source_url": "javascript:alert(1)", "path": str(libre),
+                                                       "mode": "link"},
+         "Lien d'origine : colle l'adresse complète de la page (https://…)"),
+        ("cover « du fichier » sur un fichier sans cover", {**base, "cover": "file", "path": str(libre), "mode": "link"},
+         "Ce fichier n'a pas de cover intégrée lisible : choisis une image ou aucune cover"),
+        ("une « image » qui n'en est pas une", {**base, "cover": "image", "image": str(libre), "path": str(libre),
+                                                "mode": "link"},
+         "Image illisible : choisis un fichier JPEG, PNG ou WebP (10 Mo au plus)"),
+        ("sans fichier (pas encore possible)", {**base, "mode": "link"},
+         "Choisis le fichier de ce son (un son hors SoundCloud sans fichier n'est pas encore possible)"),
+    ]
+    before, covers_before = lib_bytes(), sorted(x.name for x in COVERS.iterdir())
+    for name, body, msg in cases:
+        check(f"refus : {name}", refused(hors_sc.api_create, body), msg)
+    check("après les refus : library.json et le dossier des covers n'ont pas bougé",
+          (lib_bytes() == before, sorted(x.name for x in COVERS.iterdir()), libre.is_file(), dl.is_file()),
+          (True, covers_before, True, True))
+
+    # l'import échoue après la création du son : retour arrière (son retiré, cover copiée effacée)
+    msg = refused(hors_sc.api_create, {**base, "cover": "image", "image": str(image), "path": str(INBOX / "pack.zip"),
+                                       "member": "pack/absent.wav", "mode": "import"})
+    check("l'import échoue (membre absent du zip) : refus, le son créé est retiré et sa cover effacée",
+          (msg, lib_bytes() == before, sorted(x.name for x in COVERS.iterdir())),
+          ("Fichier introuvable dans le zip", True, covers_before))
+    core.write_json(core.CONFIG_PATH, {**cfg, "tracks_dir": str(TMP / "débranché")})
+    msg = refused(hors_sc.api_create, {**base, "path": str(dl), "mode": "import"})
+    core.write_json(core.CONFIG_PATH, cfg)
+    check("dossier de sons introuvable : import refusé, rien créé, le fichier reste dans l'Inbox",
+          (msg, lib_bytes() == before, dl.is_file()), (f"Dossier de sons introuvable : {TMP / 'débranché'}", True, True))
+
+    core.SYNC_STATE["running"] = True
+    try:
+        check("refus pendant une synchro", refused(hors_sc.api_create, {**base, "path": str(libre), "mode": "link"}),
+              "Synchro en cours, réessaie dans un instant")
+    finally:
+        core.SYNC_STATE["running"] = False
+    check("pendant une synchro : rien écrit", lib_bytes() == before, True)
+
+    # ── synchro (faux SoundCloud, sans réseau) : le son hors SoundCloud reste intact et suit son fichier ────────────
+    keys.analyze(yque)  # empreinte du son gardée dans keys.json : c'est elle qui retrouve un fichier renommé
+    fiche_avant = {k: by_id(-1)[k] for k in ("hors_sc", "url", "source_url", "release_date", "artist", "title", "genre",
+                                             "label", "cover_path", "first_seen", "playlists", "liked_at")}
+    renamed = SONS / "yque renommé.wav"
+    os.replace(yque, renamed)
+    ext_mix = audio(SONS / "Abelardo - Y Que Fue (Extended Mix).wav", 6)  # une autre version arrive
+    (COVERS / "Rêverie - Nuit Blanche.jpg").write_bytes(b"\xff\xd8\xff" + b"0" * 64)  # même nom que le son -2
+    FakeSoundCloud.RAWS = [raw(500, "Zeta - Horizon", 5)]
+    sync.SoundCloud = FakeSoundCloud
+    sync.sync(download=False, covers=True)
+    t = by_id(-1)
+    check("après la synchro : la fiche du son hors SoundCloud est intacte (jamais reconstruite)",
+          {k: t[k] for k in fiche_avant}, fiche_avant)
+    check("après la synchro : ni « retiré », ni « indisponible sur SoundCloud »",
+          (t.get("removed"), t.get("sc_unavailable")), (False, False))
+    check("après la synchro : il suit son fichier renommé", t["local_path"], str(renamed))
+    check("rapprochement sans durée SoundCloud : l'autre version qui arrive lui est rattachée",
+          t["alt_paths"], [str(ext_mix)])
+    check("la synchro ne donne pas d'image du dossier des covers à un son hors SoundCloud sans cover",
+          by_id(-2)["cover_path"], None)
+    view = {x["id"]: x for x in api.api_library()["tracks"]}
+    check("tous les sons hors SoundCloud restent « En local » et dans ta liste ; le son SoundCloud est ajouté",
+          sorted((i, view[i]["status"], view[i]["triage"]) for i in (-4, -3, -2, -1, 500)),
+          [(-4, "local", False), (-3, "local", False), (-2, "local", False), (-1, "local", False),
+           (500, "none", False)])
+    check("le résumé de la synchro les compte (en local / total), aucun « retiré »",
+          {k: core.load_lib()["last_sync"][k] for k in ("local", "total", "removed_ids")},
+          {"local": 4, "total": 5, "removed_ids": []})
+
+    # ── rekordbox.xml : mêmes attributs qu'un son SoundCloud, lien d'origine en commentaire ────────────────────────
+    sc_file = audio(SONS / "Zeta - Horizon.wav", 5)
+    api.api_link({"id": 500, "path": str(sc_file)})
+    root = ET.parse(rekordbox.export_now()).getroot()
+    rows = {up.unquote(Path(r.get("Location")).name): r for r in root.iter("TRACK") if r.get("Location")}
+    r = rows[renamed.name]
+    check("rekordbox.xml : le son hors SoundCloud, avec sa fiche et son lien d'origine en commentaire",
+          {k: r.get(k) for k in ("Name", "Artist", "Genre", "Label", "Year", "Comments")},
+          {"Name": "Y Que Fue", "Artist": "Abelardo", "Genre": "Hardstyle", "Label": "Sin Fronteras", "Year": "2021",
+           "Comments": BANDCAMP})
+    check("rekordbox.xml : ses autres versions aussi ; un son hors SoundCloud sans lien d'origine : commentaire vide",
+          (rows[ext_mix.name].get("Name"), rows[ext_mix.name].get("Comments"), rows["info.wav"].get("Comments")),
+          ("Y Que Fue (Extended Mix)", BANDCAMP, ""))
+    check("rekordbox.xml : un son SoundCloud garde son lien SoundCloud", rows[sc_file.name].get("Comments"),
+          "https://soundcloud.com/x/500")
+    check("rekordbox.xml : mêmes attributs, dans le même ordre, qu'un son SoundCloud",
+          list(r.attrib), list(rows[sc_file.name].attrib))
+    key = {r.get("TrackID"): name for name, r in rows.items()}
+    nodes = {n.get("Name"): sorted(key[x.get("Key")] for x in n.iter("TRACK")) for n in root.iter("NODE")
+             if n.get("Type") == "1"}
+    check("rekordbox.xml : une playlist « hors SoundCloud » (comme « hors playlists »), le son SoundCloud dans la sienne",
+          nodes, {"Hardstyle": [sc_file.name], "hors SoundCloud": sorted(
+              [renamed.name, ext_mix.name, "info.wav", "Kami - Luz del Alba.wav", "Abelardo - Otra.wav"])})
+
+    # ── ses fichiers sont protégés : Fichiers non liés, nettoyage, Doublons ───────────────────────────────────────
+    HORS_SC_FILES = {renamed.name, ext_mix.name, "info.wav", "Kami - Luz del Alba.wav", "Abelardo - Otra.wav"}
+    orphans = {f["name"] for f in api.api_library()["orphans"]}
+    check("Fichiers non liés : aucun fichier d'un son hors SoundCloud", orphans & HORS_SC_FILES, set())
+    clean = api.api_clean_orphans({})
+    check("nettoyage (aperçu) : seul le fichier libre est supprimable (pas le lien dur vers un son hors SoundCloud, "
+          "pas le fichier ignoré)", ([f["name"] for f in clean["files"]], clean["ignored"]), (["Libre - Son.wav"], 1))
+    copie = audio(SONS / "Abelardo - Otra (copie).wav", 3)  # même mix que le fichier de « Otra » (même durée)
+    api.api_link({"id": -4, "path": str(copie), "alt": True})
+    groups = api.api_dedupe_versions({})["groups"]
+    check("Doublons : le son hors SoundCloud garde son fichier principal, seule la copie est proposée",
+          [(g["track_id"], Path(g["keep"]["path"]).name, [Path(x["path"]).name for x in g["gone"]]) for g in groups],
+          [(-4, "Abelardo - Otra.wav", [copie.name])])
+
+    # ── tags des fichiers : le lien d'origine en commentaire ──────────────────────────────────────────────────────
+    t = by_id(-1)
+    tags.tag_track_files(t, cfg)
+    comm = [str(c) for c in WAVE(str(renamed)).tags.getall("COMM")]
+    check("tags du fichier : le commentaire porte le lien d'origine (pas de lien SoundCloud)", comm, [BANDCAMP])
+
+    # ── routes de l'API, par un vrai serveur local sur un port libre (jamais 8765) ─────────────────────────────────
+    httpd = server.Server(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def post(route: str, body: dict) -> tuple[int, dict]:
+        req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}{route}",
+                                     json.dumps(body).encode(), {"X-HQ": "1", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:  # erreur de l'API (JSON), ou route inconnue (page d'erreur)
+            data = e.read()
+            return e.code, json.loads(data) if e.headers.get_content_type() == "application/json" else {}
+
+    try:
+        code, p = post("/api/hors-sc-prefill", {"path": str(libre)})
+        check("POST /api/hors-sc-prefill : la fiche pré-remplie", (code, p["artist"], p["title"], p["can_pick"]),
+              (200, "Libre", "Son", False))
+        code, r = post("/api/hors-sc", {"artist": "Libre", "title": "Son", "cover": "none", "path": str(libre),
+                                        "mode": "link"})
+        check("POST /api/hors-sc : le son est créé (id -5) et lié sur place",
+              (code, r.get("id"), by_id(-5)["local_path"]), (200, -5, str(libre)))
+        code, r = post("/api/hors-sc", {"artist": "Libre", "title": "Son", "path": str(libre), "mode": "link"})
+        check("POST /api/hors-sc : un refus revient en erreur 400 avec son message",
+              (code, r), (400, {"error": "Ce fichier est déjà lié à « Libre - Son » : rafraîchis la liste"}))
+        code, r = post("/api/pick-image", {})
+        check("POST /api/pick-image : hors de la fenêtre de l'app, refus clair (coller le chemin)",
+              (code, r), (400, {"error": "Le sélecteur d'image n'existe que dans l'application : colle le chemin à "
+                                         "la main."}))
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+finally:
+    rekordbox.flush_export()  # un export demandé par une action ou la synchro, avant d'effacer le dossier jetable
+    shutil.rmtree(TMP, ignore_errors=True)
+
+print(f"\n{RESULTS['PASS']} PASS, {RESULTS['FAIL']} FAIL")
+sys.exit(1 if RESULTS["FAIL"] else 0)

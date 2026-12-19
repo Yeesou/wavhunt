@@ -1,4 +1,4 @@
-"""Paramètres, token SoundCloud et sélecteur de dossier."""
+"""Paramètres, token SoundCloud, sélecteurs de dossier et d'image (fenêtre de l'application)."""
 from __future__ import annotations
 
 import os
@@ -195,5 +195,18 @@ def api_pick_folder(body: dict) -> dict:
     kind = getattr(getattr(webview, "FileDialog", None), "FOLDER", None) or getattr(webview, "FOLDER_DIALOG")
     start = str(body.get("start") or "")
     res = core.APP_WINDOW.create_file_dialog(kind, directory=start if start and Path(start).is_dir() else "")
+    path = (res[0] if isinstance(res, (list, tuple)) else res) if res else None
+    return {"path": path}
+
+
+def api_pick_image(body: dict) -> dict:
+    """Ouvre le sélecteur de fichier natif sur les images (cover d'un son hors SoundCloud), seulement dans la fenêtre
+    de l'application. Ne lit ni ne copie rien : la création du son vérifie et copie l'image choisie."""
+    if core.APP_WINDOW is None:
+        raise ApiError("Le sélecteur d'image n'existe que dans l'application : colle le chemin à la main.")
+    import webview
+    kind = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or getattr(webview, "OPEN_DIALOG")
+    types = ("Images (*.jpg;*.jpeg;*.png;*.webp)", "Tous les fichiers (*.*)")
+    res = core.APP_WINDOW.create_file_dialog(kind, allow_multiple=False, file_types=types)
     path = (res[0] if isinstance(res, (list, tuple)) else res) if res else None
     return {"path": path}

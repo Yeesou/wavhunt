@@ -3,7 +3,8 @@
 Un fichier peut rester dans le dossier après avoir été remplacé par une meilleure version : il n'est plus dans la
 bibliothèque (ni fichier principal, ni autre version), mais il occupe encore la place. Le nettoyage ne touche JAMAIS :
 
-  - les fichiers liés (local_path, alt_paths), y compris ceux d'un son retiré de SoundCloud ;
+  - les fichiers liés (local_path, alt_paths), y compris ceux d'un son retiré de SoundCloud et d'un son hors
+    SoundCloud ;
   - les copies du dossier AIFF (protégées par les correspondances « mirror » de library.json, même si le dossier
     AIFF est le dossier des sons) ;
   - les fichiers ignorés (×), que l'utilisateur a explicitement écartés ;

@@ -197,7 +197,7 @@ function startPolling() {
 
 /* ── événements ─────────────────────────────────────────── */
 document.addEventListener("click", async e => {
-  const el = e.target.closest("[data-pl-remove],#plNew,#plCancel,#menuBtn,#scrim,[data-status],[data-nav],[data-sort],[data-lsort],[data-tab],[data-play],[data-prev],[data-reveal],[data-link],[data-alt-link],[data-alt-main],[data-alt-remove],[data-want],[data-ignore],[data-copy],[data-import],[data-import-row],[data-det-import],[data-det-skip],[data-open],[data-close],[data-unlink],[data-find],[data-sc-orph],[data-sc-dl],[data-orph-del],#orphDupDel,#remixUnfile,[data-ign-file],[data-unign-file],[data-forget],[data-key-use],[data-check-only],[data-grid],#rows tr[data-id],#likesRows tr[data-id],#buyList tr[data-id],#noneList tr[data-id]");
+  const el = e.target.closest("[data-pl-remove],#plNew,#plCancel,#menuBtn,#scrim,[data-status],[data-nav],[data-sort],[data-lsort],[data-tab],[data-play],[data-prev],[data-reveal],[data-link],[data-alt-link],[data-alt-main],[data-alt-remove],[data-want],[data-ignore],[data-copy],[data-import],[data-import-row],[data-det-import],[data-det-skip],[data-open],[data-close],[data-unlink],[data-find],[data-sc-orph],[data-sc-dl],[data-hsc-orph],[data-hsc-dl],[data-orph-del],#orphDupDel,#remixUnfile,[data-ign-file],[data-unign-file],[data-forget],[data-key-use],[data-check-only],[data-grid],#rows tr[data-id],#likesRows tr[data-id],#buyList tr[data-id],#noneList tr[data-id]");
   if (!el) return;
   const link = e.target.closest("a[href]");
   if (link && !link.hasAttribute("data-open") && !link.hasAttribute("data-reveal") && !link.hasAttribute("data-tab")) return;
@@ -251,6 +251,8 @@ document.addEventListener("click", async e => {
   } else if (el.id === "orphDupDel") { deleteOrphDups(orphDups().map(([f]) => f), el);
   } else if (el.id === "remixUnfile") { unfileRemixes(el);
   } else if ("scDl" in d) { const f = INBOX?.files.find(x => tpKey(x) === d.scDl); if (f) openScFind(f, "import");
+  } else if ("hscOrph" in d) { const f = LIB.orphans[+d.hscOrph]; if (f) openHorsSc(f, "link");
+  } else if ("hscDl" in d) { const f = INBOX?.files.find(x => tpKey(x) === d.hscDl); if (f) openHorsSc(f, "import");
   } else if ("ignFile" in d || "unignFile" in d) {
     const ignored = "ignFile" in d;
     try {
@@ -316,7 +318,7 @@ $("#onlyCheck").addEventListener("change", e => { S.onlyCheck = e.target.checked
 $("#btnXml").addEventListener("click", () => api("/api/rekordbox", {}).then(r => toast("rekordbox.xml généré : " + r.path)).catch(e => toast(e.message, true)));
 $("#btnCopy").addEventListener("click", async () => {
   const miss = sortRows(visibleRows(), S.sort).map(r => r.t).filter(t => t.status !== "local");  // sans fichier : une ligne par son
-  const txt = miss.map(t => `${t.artist} - ${t.title}\t${STATUS[t.status].label}\t${t.acquire_url || t.url}`).join("\n");
+  const txt = miss.map(t => `${t.artist} - ${t.title}\t${STATUS[t.status].label}\t${t.acquire_url || pageUrl(t) || ""}`).join("\n");
   try { await navigator.clipboard.writeText(txt); toast(`${miss.length} son(s) manquant(s) copiés`); } catch { toast("Copie impossible", true); }
 });
 setInterval(checkNew, 4000);

@@ -45,6 +45,9 @@ which ones are nowhere to be found quickly turns into a spreadsheet nightmare. W
   by hand. Keys the model isn't sure about are marked with a *?*.
 - **Handles files that aren't on your playlists.** Search SoundCloud or paste a track link: the track joins your
   library tagged *hors playlists* (off-playlist) and keeps syncing. Add it to a playlist later and the tag goes away.
+- **Handles tracks that aren't on SoundCloud at all.** A track bought on Bandcamp or sent by a friend gets its own
+  sheet, filled in from the file's tags, tagged *hors SoundCloud*: it lives like the others and the sync never touches
+  it.
 - And more: a player with a waveform for every format (WAV, AIFF, FLAC, MP3, OGG; M4A, AAC and Opus with ffmpeg),
   covers, notes, *to buy* and *nowhere to be found* lists, duplicate detection, alternate versions (extended, radio
   edit…), 8 accent colours.
@@ -122,6 +125,26 @@ files), section *Dans tes Téléchargements*: pick the right track in the *Corre
 **SoundCloud…** to search for it (or paste its link); it joins your list and the file is imported. Samples, stems or
 anything you don't want to link: click the **×** to ignore it. Ignored files go to a folded *Fichiers ignorés* section
 at the bottom of the page (nothing is deleted), where *Ne plus ignorer* brings them back.
+
+**Tracks that aren't on SoundCloud.** For a track that has no SoundCloud page (bought on Bandcamp, ripped from your own
+vinyl, sent by a friend, like *Y que fue*), click **Sans SoundCloud…** on its file, in *Fichiers non liés* or in the
+*Inbox*. The sheet is filled in from the file's tags (artist, title, genre, label, year, embedded cover), or from its
+name (`Artist - Title`) when it has none; nothing is written while it's read. Correct what you need, add the link to
+its page (Bandcamp, YouTube…) if you want, and pick the cover: the file's own, an image from your disk, or none. The
+cover is copied into your covers folder (the image you picked stays where it is). Then **Créer le son**:
+- a file from your sounds folder (*Fichiers non liés*) is linked where it is; a file from the *Inbox* (or a file in
+  one of its zips) is imported like any other: moved, copied or extracted, and renamed `Artist - Title`;
+- the track joins your list with the *hors SoundCloud* tag and has an entry of its own in the sidebar, next to
+  *Hors playlists*. It is *En local* and gets its versions, beatgrid, key, tags, AIFF copy and place in
+  `rekordbox.xml`, like a SoundCloud track. Its link icon (and its sheet) opens its own page instead of SoundCloud,
+  or shows nothing if it has no link;
+- the sync never asks SoundCloud about it, never rewrites its sheet, never marks it as removed and never guesses a
+  cover for it; it follows its files when you move or rename them, and attaches its other versions as usual;
+- its files are protected like those of any track: *Fichiers non liés*, *Doublons* and the clean-up never offer them;
+- it's refused while a sync is running, when the file is outside your sounds folder (to link) or your watched folders
+  (to import), when it's already linked to a track (even written differently, or through a hard link), or when you
+  ignored it. If the import fails half-way, the track and its copied cover are removed again. The creation is written
+  to the *Journal*.
 
 **Versions in the list.** Each version of a track (its main file and its *other versions*) has its own row in
 *Sons*, under the name it gets everywhere (see *How a track's versions are named* below): `HOMICIDE` and
@@ -370,7 +393,8 @@ rewrote it since: click *Relire* and check again.
 ### Optional: your SoundCloud playlists with rekordbox.xml
 
 Wavhunt also writes a `rekordbox.xml` with your tracks grouped in a **SoundCloud** folder, one playlist per SoundCloud
-playlist, plus *likes* and *hors playlists*. It is rewritten a second or two after every sync, import or link (once
+playlist, plus *likes*, *hors playlists* and *hors SoundCloud*. Each track's comment is its SoundCloud page, or the
+link to its own page for a track that isn't on SoundCloud. It is rewritten a second or two after every sync, import or link (once
 for several changes in a row), and always in full: rekordbox never sees a half-written file. **Export rekordbox**
 rewrites it right away.
 
@@ -488,6 +512,7 @@ wavhunt/          the Python side, one module per job; each one only imports the
   inbox.py          downloaded files waiting to be sorted
   api.py            what the interface does to the library
   adopt.py          tracks added by hand (not in your playlists)
+  hors_sc.py        tracks that aren't on SoundCloud, described by hand from a file
   rbimport.py       bringing back what you set in rekordbox (its collection XML export)
   settings.py       settings and token
   server.py         local web server (interface, API, audio)
@@ -496,12 +521,13 @@ wavhunt/          the Python side, one module per job; each one only imports the
   models/           the key model (openkeyscan.onnx) and its licence
 tools/keymodel/   export_onnx.py (PyTorch → ONNX) and parity.py (checks Wavhunt's keys against OpenKeyScan's)
 tests/            scripts run on throwaway data (python tests/test_waveform.py, test_versions.py,
-                  test_export_versions.py, test_remixes.py, test_library_versions.py; node tests/test_list_rows.js
+                  test_export_versions.py, test_remixes.py, test_library_versions.py, test_hors_sc.py;
+                  node tests/test_list_rows.js
                   for the list's rows), PASS/FAIL count, non-zero exit on failure
 ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)
-ui/js/            core.js (helpers, state, API calls) · tracks.js · drawer.js · sc-find.js · files.js
+ui/js/            core.js (helpers, state, API calls) · tracks.js · drawer.js · sc-find.js · hors-sc.js · files.js
                   settings.js · player.js · grid.js (beatgrid editor) · rbimport.js · app.js (navigation, events, start-up)
 branding/         logo sources and exports
 ```

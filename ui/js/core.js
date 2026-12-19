@@ -14,7 +14,7 @@ const STATUS = {
   none:        {label: "Aucun DL",          cls: "s-none"},
 };
 const ORDER = Object.keys(STATUS);
-const LIKES = "__likes", MANUAL = "__manual";
+const LIKES = "__likes", MANUAL = "__manual", HORS_SC = "__hsc";
 const offPl = t => !!t.manual && !t.playlists.length;  // ajouté à la main, dans aucune playlist : tag « hors playlists »
 const store = {
   get(k, d) { try { const v = localStorage.getItem("hq:" + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -68,6 +68,13 @@ const norm = s => (s || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCas
 const plTitle = slug => (LIB.playlists.find(p => p.slug === slug) || {}).title || slug;
 const isNew = t => (LIB.last_sync?.added_ids || []).includes(t.id);
 const ext = u => `target="_blank" rel="noopener" href="${esc(u)}"`;
+/* page du son sur le web : SoundCloud, ou le lien d'origine d'un son hors SoundCloud (Bandcamp, YouTube…), sinon rien */
+const pageUrl = t => t.hors_sc ? t.source_url || null : t.url;
+/* bouton ↗ d'une ligne : « Ouvrir sur SoundCloud » (ou `sc`), « Ouvrir la page d'origine » ; rien sans lien */
+const pageLink = (t, sc = "Ouvrir sur SoundCloud") => {
+  const u = pageUrl(t), label = t.hors_sc ? `Ouvrir la page d'origine (${host(u)})` : sc;
+  return u ? `<a class="btn-icon" ${ext(u)} aria-label="${esc(label)}" title="${esc(label)}">${ic("ext")}</a>` : "";
+};
 const svcName = (t, url) => (t.stores || []).find(s => s.url === url)?.name || host(url);
 const stPill = t => `<span class="st ${STATUS[t.status].cls}"><i class="led"></i>${STATUS[t.status].label}</span>`;
 /* recherche dans un son ; avec une version (liste des sons) : son nom affiché et son mix à la place du titre, sa tonalité */

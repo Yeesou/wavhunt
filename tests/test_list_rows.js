@@ -30,7 +30,7 @@ function el(sel) {
   return ELS.get(sel);
 }
 const ctx = vm.createContext({
-  console, document: {querySelector: el, querySelectorAll: () => [], addEventListener() {}, body: el("body")},
+  console, URL, document: {querySelector: el, querySelectorAll: () => [], addEventListener() {}, body: el("body")},
   localStorage: {getItem: () => null, setItem() {}}, addEventListener() {}, HTMLImageElement: class {},
   audio: {paused: true}, PLAYING: null,                 // player.js
   updateOrphBadge() {}, renderRb() {},                  // files.js, app.js : hors de ce banc
@@ -50,7 +50,7 @@ const ver = (p, main, mix, name, duration, file, key, bpm) => ({
   grid: bpm ? {bpm, inizio: 0.1, battito: 1, sure: true, src: "rekordbox"} : null, grid_error: null});
 function son(id, artist, title, status, versions, extra = {}) {
   const main = versions[0];
-  return {id, artist, title, name: `${artist} - ${title}`, status, playlists: ["p1"], genre: "Hardstyle",
+  return {id, artist, title, name: `${artist} - ${title}`, status, playlists: ["p1"], genre: "Hardstyle", url: `https://soundcloud.com/x/${id}`,
     created_at: "2026-11-0" + id + "T10:00:00Z", duration: 210, triage: false, ignored: false, removed: false,
     local_path: main ? main.path : null, alt_paths: versions.slice(1).map(v => v.path), file: main ? main.file : null,
     key: main ? main.key : null, grid: main ? main.grid : null, versions, ...extra};
@@ -76,13 +76,14 @@ const txt = h => unesc((h || "").replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").t
 const td = (h, cls) => (h.match(new RegExp(`<td class="${cls}">([\\s\\S]*?)</td>`)) || [])[1];
 function rows() {
   return el("#rows").innerHTML.split("<tr ").slice(1).map(h => ({
-    id: +(h.match(/data-id="(\d+)"/) || [])[1], path: unesc((h.match(/^[^>]*data-path="([^"]*)"/) || [])[1]),
+    id: +(h.match(/data-id="(-?\d+)"/) || [])[1], path: unesc((h.match(/^[^>]*data-path="([^"]*)"/) || [])[1]),
     cls: (h.match(/^class="([^"]*)"/) || [])[1].split(/\s+/).filter(Boolean),
     name: txt((h.match(/<div class="tt">([\s\S]*?)<\/div>/) || [])[1]), artist: txt((h.match(/<div class="ta">([\s\S]*?)<\/div>/) || [])[1]),
     play: (h.match(/data-play="(\d+)" data-path="([^"]*)"/) || []).slice(1).map(unesc),
     pl: txt(td(h, "c-pl")), status: txt((h.match(/<td><span class="st[\s\S]*?<\/td>/) || [])[0]), dur: txt(td(h, "num c-dur")),
     key: txt(td(h, "c-key")), bpm: txt(td(h, "c-bpm")), genre: txt(td(h, "c-genre ta")), file: txt(td(h, "c-file")),
-    date: txt(td(h, "num c-date")), cover: (h.match(/<img class="cover"[^>]*src="([^"]*)"/) || [])[1]}));
+    date: txt(td(h, "num c-date")), cover: (h.match(/<img class="cover"[^>]*src="([^"]*)"/) || [])[1],
+    link: (h.match(/<td class="row-act">[\s\S]*?<\/td>/) || [""])[0].match(/href="([^"]*)"[^>]*aria-label="([^"]*)"/)?.slice(1).map(unesc) || null}));
 }
 const names = () => rows().map(r => r.name);
 const chip = k => +((el("#statusChips").innerHTML.match(new RegExp(`data-status="${k}"[^>]*>[\\s\\S]*?<b>(\\d+)</b>`)) || [])[1] || 0);
@@ -114,6 +115,8 @@ check("total en bas de liste : 5 sons pour 7 lignes", [rows().length, el("#count
 check("puces de statut : un par son", [chip("local"), chip("buy")], [4, 1]);
 run("renderSide();");
 check("barre latérale : un par son", ["#mLocal", "#mTotal", "#nAll"].map(s => String(el(s).textContent)), ["4", "5", "5"]);
+check("sans son hors SoundCloud : pas d'entrée « Hors SoundCloud » dans la barre latérale", el("[data-nav='__hsc']").hidden, true);
+check("un son SoundCloud : « Ouvrir sur SoundCloud » mène à sa page", rows().find(r => r.id === 3).link, [vip.url, "Ouvrir sur SoundCloud"]);
 
 /* ── recherche : nom affiché et artiste ───────────────── */
 show({q: "extended"});
@@ -151,6 +154,36 @@ check("fiche ouverte sur l'Extended Mix : seule sa ligne est sélectionnée",
   rows().filter(r => r.cls.includes("sel")).map(r => r.name), ["HOMICIDE (Extended Mix)"]);
 check("Extended Mix en lecture : seule sa ligne est marquée",
   rows().filter(r => r.cls.includes("playing")).map(r => r.name), ["HOMICIDE (Extended Mix)"]);
+
+/* ── sons hors SoundCloud ─────────────────────────────── */
+const BANDCAMP = "https://abelardo.bandcamp.com/track/y-que-fue";
+const yque = son(-1, "Abelardo", "Y Que Fue", "local", [
+  ver("Abelardo - Y Que Fue.wav", true, null, "Y Que Fue", 200, wav(16, 44.1, 35e6), "4A", 150)],
+  {hors_sc: true, playlists: [], url: null, source_url: BANDCAMP, created_at: null, duration: null});
+const nuit = son(-2, "Rêverie", "Nuit Blanche", "local", [
+  ver("Rêverie - Nuit Blanche.wav", true, null, "Nuit Blanche", 190, wav(16, 44.1, 33e6), "6A", 148)],
+  {hors_sc: true, playlists: [], url: null, source_url: null, created_at: null, duration: null});
+run(`OPEN = null; OPEN_V = null; PLAYING = null; LIB.tracks.push(...${JSON.stringify([yque, nuit])}); BYID = new Map(LIB.tracks.map(t => [t.id, t]));`);
+show({});
+const hs = id => rows().find(r => r.id === id);
+check("liste : tag « hors SoundCloud », jamais « retiré »", [hs(-1).pl, hs(-2).pl], ["hors SoundCloud", "hors SoundCloud"]);
+check("« Ouvrir sur SoundCloud » remplacé par le lien d'origine, ou rien s'il n'en a pas",
+  [hs(-1).link, hs(-2).link], [[BANDCAMP, "Ouvrir la page d'origine (abelardo.bandcamp.com)"], null]);
+check("sa durée est celle de son fichier (pas de durée SoundCloud)", hs(-1).dur, "3:20");
+run("renderSide();");
+check("barre latérale : entrée « Hors SoundCloud » avec ses sons en local / total, comptés dans ta liste",
+  [el("[data-nav='__hsc']").hidden, String(el("#nHorsSc").textContent), String(el("#mTotal").textContent), String(el("#nAll").textContent)],
+  [false, "2/2", "7", "7"]);
+show({playlist: "__hsc"});
+check("entrée « Hors SoundCloud » : seulement ces sons, avec son titre", [names(), el("#viewTitle").textContent],
+  [["Nuit Blanche", "Y Que Fue"], "Hors SoundCloud"]);
+show({playlist: "__manual"});
+check("« Hors playlists » ne les montre pas (ils n'ont pas été ajoutés depuis SoundCloud)", names(), []);
+show({q: "abelardo", playlist: null});
+check("recherche : trouvés comme les autres", names(), ["Y Que Fue"]);
+run(`LIB.tracks = LIB.tracks.filter(t => !t.hors_sc); BYID = new Map(LIB.tracks.map(t => [t.id, t])); S.playlist = "__hsc"; renderSide();`);
+check("plus aucun son hors SoundCloud : l'entrée disparaît et la vue revient à tous les sons",
+  [el("[data-nav='__hsc']").hidden, run("S.playlist")], [true, null]);
 
 console.log(`\n${RESULTS.PASS} PASS, ${RESULTS.FAIL} FAIL`);
 process.exit(RESULTS.FAIL ? 1 : 0);
