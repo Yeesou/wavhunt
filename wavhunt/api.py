@@ -139,6 +139,7 @@ def api_library() -> dict:
         f.pop("_n", None); f.pop("_nb", None)
     lib["orphans"] = orphans
     lib["remixes"] = remixes
+    lib["mix_max"] = versions.MIX_MAX  # longueur d'un nom de mix saisi : le champ de la fiche s'arrête là
     lib["ignored_files"] = [k for k in lib.get("ignored_files") or [] if Path(k.split("|")[0]).exists()]
     lib["token_configured"] = bool(load_token())
     lib["token_expires"] = token_expiry(load_token())
@@ -459,14 +460,15 @@ def _retitle_version(lib: dict, cfg: dict, t: dict, path: str, old: str | None, 
             log(f"⚠ dossier AIFF non mis à jour : {e}")
 
 
-def _give_mirror(o: dict, keep: dict | None, p) -> None:
-    """La copie AIFF du fichier `p` suit le fichier quand il passe de `o` à `keep` : sinon elle reste « prise » par
-    `o` et le dossier AIFF en reçoit une deuxième (« (2) »)."""
-    m = o.get("mirror") or {}
+def _give_mirror(giver: dict, taker: dict | None, p) -> None:
+    """La copie AIFF du fichier `p` suit le fichier quand il passe de `giver` à `taker` : sinon elle reste « prise »
+    par `giver` et le dossier AIFF en reçoit une deuxième (« (2) »). `taker` None : seule la correspondance part, la
+    copie reste sur le disque."""
+    m = giver.get("mirror") or {}
     for k in [k for k in m if norm_path(k) == norm_path(p)]:
         v = m.pop(k)
-        if keep is not None and not any(norm_path(x) == norm_path(p) for x in keep.get("mirror") or {}):
-            keep["mirror"] = {**(keep.get("mirror") or {}), str(p): v}
+        if taker is not None and not any(norm_path(x) == norm_path(p) for x in taker.get("mirror") or {}):
+            taker["mirror"] = {**(taker.get("mirror") or {}), str(p): v}
 
 
 def _other_version(t: dict, path) -> str | None:

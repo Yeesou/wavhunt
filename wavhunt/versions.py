@@ -61,7 +61,7 @@ from .matching import is_free_mention
 
 ORIGINAL_MIX = "Original Mix"
 GUESSED, UNNAMED, NAMED = "guessed", "unnamed", "named"  # mix deviné / à nommer / saisi par toi
-MIX_MAX = 80  # caractères d'un nom de mix saisi
+MIX_MAX = 80  # caractères d'un nom de mix saisi (seule définition : api.api_library le donne au champ de la fiche)
 
 _GROUP = re.compile(r"\(([^()\[\]]*)\)|\[([^()\[\]]*)\]")  # (…) ou […], sans imbrication
 _WRAPPED = re.compile(r"^\((.*)\)$|^\[(.*)\]$")            # « (No Predrop) » saisi avec ses parenthèses
@@ -102,18 +102,18 @@ def typed_mix(t: dict, path) -> str | None:
 
 def _version(t: dict, path: str, main: bool) -> dict:
     title = t.get("title") or ""
-    guessed = guess_mix(path, title)
-    guess = guessed or (ORIGINAL_MIX if main else None)
-    named = typed_mix(t, path)
-    mix = named or guess
+    in_name = guess_mix(path, title)                    # le mix lu dans le nom du fichier
+    guess = in_name or (ORIGINAL_MIX if main else None)  # la devinette, ce que remet un nom vide
+    typed = typed_mix(t, path)
+    mix = typed or guess
     if main:
         name = t.get("title")
     elif mix and title:
         name = f"{title} ({mix})"
     else:  # à nommer (ou son sans titre) : le nom du fichier
         name = _strip_artist(Path(path).stem, t.get("artist"))
-    return {"path": path, "main": main, "mix": mix, "state": NAMED if named else GUESSED if mix else UNNAMED,
-            "guess": guess, "name": name, "mix_default": main and not guessed and not named}
+    return {"path": path, "main": main, "mix": mix, "state": NAMED if typed else GUESSED if mix else UNNAMED,
+            "guess": guess, "name": name, "mix_default": main and not in_name and not typed}
 
 
 def of(t: dict) -> list[dict]:
@@ -177,16 +177,17 @@ def prune(t: dict) -> int:
     return len(data) - len(keep)
 
 
-def give(o: dict, keep: dict | None, path) -> None:
-    """Le fichier `path` passe du son `o` au son `keep` (liaison à un autre son, « Prendre » de l'écran Doublons) :
-    ses données de version le suivent, sauf si `keep` en a déjà pour ce fichier. `keep` None : elles sont oubliées."""
+def give(giver: dict, taker: dict | None, path) -> None:
+    """Le fichier `path` passe du son `giver` au son `taker` (liaison à un autre son, « Prendre » de l'écran
+    Doublons) : ses données de version le suivent, sauf si `taker` en a déjà pour ce fichier. `taker` None : elles
+    sont oubliées."""
     k = norm_path(path)
-    data = o.get("version_data") or {}
+    data = giver.get("version_data") or {}
     if k not in data:
         return
-    o["version_data"] = {x: v for x, v in data.items() if x != k}
-    if keep is not None and k not in (keep.get("version_data") or {}):
-        keep["version_data"] = {**(keep.get("version_data") or {}), k: data[k]}
+    giver["version_data"] = {x: v for x, v in data.items() if x != k}
+    if taker is not None and k not in (taker.get("version_data") or {}):
+        taker["version_data"] = {**(taker.get("version_data") or {}), k: data[k]}
 
 
 def follow_moves(t: dict, moved: dict) -> None:

@@ -75,7 +75,8 @@ const fugue = {...forever, id: 4, title: "Fugue 451", name: "Fugue 451", local_p
   versions: [{...ver("Fugue 451.flac", true, "Original Mix", "guessed", "Original Mix", "Fugue 451", 303), mix_default: true},
              ver("Fugue 451 (VIP).flac", false, "VIP", "guessed", "VIP", "Fugue 451 (VIP)", 223)]};
 ctx.__lib = {tracks: [forever, single, taken, fugue], playlists: [{slug: "p1", title: "Hardstyle", url: "", track_ids: [1, 2, 3]}],
-  likes: null, config: {key_notation: "camelot", export_grid: true}, keys: {enabled: true}, last_sync: null, xml_path: "", orphans: []};
+  likes: null, config: {key_notation: "camelot", export_grid: true}, keys: {enabled: true}, last_sync: null, xml_path: "", orphans: [],
+  mix_max: 64};  // longueur d'un nom de mix gardée par le serveur (versions.MIX_MAX)
 run("LIB = __lib; BYID = new Map(LIB.tracks.map(t => [t.id, t]));");
 
 /* ── lecture du HTML de la fiche ──────────────────────── */
@@ -94,6 +95,7 @@ function versionsOf(h) {
     sel: /^ sel"/.test(r),
     mix: attr((r.match(/<input [^>]*class="mix-in"[^>]*>/) || [""])[0], "value"),
     placeholder: attr((r.match(/<input [^>]*class="mix-in"[^>]*>/) || [""])[0], "placeholder"),
+    maxlength: attr((r.match(/<input [^>]*class="mix-in"[^>]*>/) || [""])[0], "maxlength"),
     input: [attr(r, "data-mix-id"), attr(r, "data-mix-path")],
     unnamed: /class="tag unnamed"/.test(r),
     sub: txt((r.match(/<div class="sub">([\s\S]*?)<\/div>/) || [])[1]),
@@ -116,6 +118,7 @@ check("le badge « à nommer » seulement sur la version dont le mix n'a pas pu 
 check("le champ montre la devinette en filigrane (ce que remet un nom vide)", V.map(v => v.placeholder),
   ["RESTRICTED EDIT", "without predrop", "Nom du mix"]);
 check("chaque champ sait quelle version il nomme", V.map(v => v.input), forever.versions.map(v => ["1", v.path]));
+check("le champ s'arrête à la longueur que le serveur garde (LIB.mix_max)", V.map(v => v.maxlength), ["64", "64", "64"]);
 check("chaque ligne montre le nom affiché et la durée de sa version (inconnue : —)", V.map(v => v.sub),
   ["FOREVER X SAY MY NAME · 3:30 · WAV 16/44.1", "FOREVER X SAY MY NAME (No Predrop) · 3:15 · WAV 16/44.1",
    "FOREVER X SAY MY NAME (2) · — · WAV 16/44.1"]);
@@ -148,6 +151,10 @@ check("l'« Original Mix » par défaut de la principale (absent du nom de son f
   check("nom inchangé : rien n'est envoyé", CALLS.api.length, n);
   await run(`saveMix(4, ${JSON.stringify(fugue.versions[0].path)}, "")`);
   check("champ de l'« Original Mix » par défaut laissé vide : rien n'est envoyé", CALLS.api.length, n);
+  await run(`saveMix(1, ${JSON.stringify(forever.versions[1].path)}, " No  Predrop ")`);
+  check("le client ne nettoie pas le nom : il l'envoie tel quel, le serveur le nettoie (et ne change rien si c'est le même)",
+    CALLS.api.slice(n), [["/api/version-mix", {id: 1, path: forever.versions[1].path, mix: " No  Predrop "}]]);
+  CALLS.api.length = n;
   const p2 = forever.versions[2].path, copy = "D:/Sons AIFF/HARDSOK - FOREVER X SAY MY NAME (2).aiff";
   const preview = {preview: true, path: p2, name: "FOREVER X SAY MY NAME (Copie)", title: "FOREVER X SAY MY NAME", mix: "Copie", copy};
   ctx.REPLY = (p, body) => p === "/api/not-version" && body.preview !== false ? preview : null;

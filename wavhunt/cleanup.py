@@ -333,8 +333,7 @@ def delete_orphans(cfg: dict, lib: dict, confirmed: list, dups: bool = False) ->
     purged += keys.rb_purge() if deleted else 0  # réglages rekordbox d'un fichier supprimé (ancien remplacé)
     changed = False
     for t in lib["tracks"]:
-        if gone and any(k in gone for k in t.get("version_data") or {}):
-            changed |= versions.prune(t) > 0  # nom de mix d'un fichier supprimé (il n'était plus une version)
+        changed |= versions.prune(t) > 0  # noms de mix morts : un fichier supprimé n'était plus une version
         m = t.get("mirror") or {}  # correspondances AIFF pointant vers un fichier supprimé : on les enlève
         if not m:
             continue
