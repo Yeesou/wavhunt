@@ -216,10 +216,11 @@ def api_key_passage(body: dict) -> dict:
 SEGMENT_MAX_S = 40
 
 
-def api_segment(tid: int, start: float, dur: float) -> tuple[bytes, float]:
-    """Extrait audio (WAV 16 bits, ≤ 40 s) du fichier principal d'un son, pour l'éditeur de grille : il le joue avec
-    un métronome calé à l'échantillon près. Renvoie aussi la durée totale du fichier décodé (navigation).
-    Lecture seule ; le fichier vient de library.json, jamais de la requête."""
+def api_segment(tid: int, start: float = 0.0, dur: float = SEGMENT_MAX_S, whole: bool = False) -> tuple[bytes, float]:
+    """Extrait audio (WAV 16 bits, ≤ 40 s) ou son entier (`whole=True`, sans limite de durée) du fichier principal
+    d'un son, pour l'éditeur de grille : il le joue avec un métronome calé à l'échantillon près. En mode « son
+    entier », renvoie tout le son décodé en stéréo à sa fréquence ; dans les deux cas, renvoie aussi la durée totale
+    du fichier décodé. Lecture seule ; le fichier vient de library.json, jamais de la requête."""
     import io
     import soundfile as sf
     with LOCK:
@@ -227,25 +228,78 @@ def api_segment(tid: int, start: float, dur: float) -> tuple[bytes, float]:
     p = Path(t.get("local_path") or "")
     if not t.get("local_path") or not p.is_file():
         raise ApiError("Ce son n'a pas de fichier local")
-    dur = max(1.0, min(float(dur), SEGMENT_MAX_S))
+    if whole:
+        data, sr, total = _segment_whole(p)
+    else:
+        dur = max(1.0, min(float(dur), SEGMENT_MAX_S))
+        try:
+            with sf.SoundFile(str(p)) as f:
+                sr, frames = f.samplerate, f.frames
+                if frames < UNKNOWN_FRAMES:
+                    total = frames / sr
+                    a = max(0, min(int(float(start) * sr), frames))
+                    f.seek(a)
+                    data = f.read(int(dur * sr), dtype="int16", always_2d=True)[:, :2]
+            if frames >= UNKNOWN_FRAMES:  # FLAC sans durée dans l'en-tête : lu en entier (≈ 0,3 s), puis découpé
+                data_all, sr = sf_stream(p, "int16")
+                total = len(data_all) / sr
+                a = max(0, min(int(float(start) * sr), len(data_all)))
+                data = data_all[a:a + int(dur * sr), :2]
+        except Exception as e:  # m4a, aac, opus… : ffmpeg, comme l'analyse (keydetect.load_mono, 44,1 kHz)
+            data, sr, total = _segment_ffmpeg(p, float(start), dur, e)
+    buf = io.BytesIO()
+    sf.write(buf, data, sr, format="WAV", subtype="PCM_16")
+    return buf.getvalue(), total
+
+
+def _stereo_int16(data):
+    """Tableau 2D int16 stéréo (un canal dupliqué, plus de deux canaux tronqués)."""
+    import numpy as np
+    if data.ndim == 1:
+        data = data[:, None]
+    if data.shape[1] == 1:
+        data = np.repeat(data, 2, axis=1)
+    elif data.shape[1] > 2:
+        data = data[:, :2]
+    return np.ascontiguousarray(data, dtype="<i2")
+
+
+def _segment_whole(p: Path):
+    """Le son entier décodé (tableau int16 trames × 2, fréquence, durée) : soundfile d'abord, y compris sans longueur
+    dans l'en-tête (sf_stream), puis ffmpeg pour les formats qu'il ne lit pas. Aucune limite de durée."""
+    import soundfile as sf
     try:
         with sf.SoundFile(str(p)) as f:
             sr, frames = f.samplerate, f.frames
             if frames < UNKNOWN_FRAMES:
-                total = frames / sr
-                a = max(0, min(int(float(start) * sr), frames))
-                f.seek(a)
-                data = f.read(int(dur * sr), dtype="int16", always_2d=True)[:, :2]
-        if frames >= UNKNOWN_FRAMES:  # FLAC sans durée dans l'en-tête : lu en entier (≈ 0,3 s), puis découpé
-            whole, sr = sf_stream(p, "int16")
-            total = len(whole) / sr
-            a = max(0, min(int(float(start) * sr), len(whole)))
-            data = whole[a:a + int(dur * sr), :2]
-    except Exception as e:  # m4a, aac, opus… : ffmpeg, comme l'analyse (keydetect.load_mono, 44,1 kHz)
-        data, sr, total = _segment_ffmpeg(p, float(start), dur, e)
-    buf = io.BytesIO()
-    sf.write(buf, data, sr, format="WAV", subtype="PCM_16")
-    return buf.getvalue(), total
+                data = f.read(dtype="int16", always_2d=True)
+            else:
+                data, sr = sf_stream(p, "int16")
+    except Exception as e:
+        return _whole_ffmpeg(p, e)
+    if not len(data):
+        raise ApiError("Fichier audio vide ou illisible")
+    data = _stereo_int16(data)
+    sr = int(sr)
+    return data, sr, len(data) / sr
+
+
+def _whole_ffmpeg(p: Path, why: Exception):
+    import numpy as np
+    from .keydetect import REF_SR
+    exe = ffmpeg_exe()
+    if not exe:
+        raise ApiError(f"Lecture du fichier impossible pour l'éditeur de grille : {why}")
+    cmd = [str(exe), "-v", "error", "-nostdin", "-i", str(p), "-map", "0:a:0", "-ac", "2", "-ar", str(REF_SR),
+           "-f", "s16le", "-acodec", "pcm_s16le", "-"]
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+    if r.returncode != 0 or not r.stdout:
+        raise ApiError(f"Lecture du fichier impossible pour l'éditeur de grille : {why}")
+    data = np.frombuffer(r.stdout[:len(r.stdout) // 4 * 4], dtype="<i2").reshape(-1, 2)
+    if not len(data):
+        raise ApiError(f"Lecture du fichier impossible pour l'éditeur de grille : {why}")
+    return data, REF_SR, len(data) / REF_SR
 
 
 def _segment_ffmpeg(p: Path, start: float, dur: float, why: Exception):
