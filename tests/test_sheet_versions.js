@@ -67,7 +67,10 @@ const single = {...forever, id: 2, title: "No Sleep", name: "Vlace - No Sleep", 
 const taken = {...forever, id: 3, title: "LOW", name: "KUKO - LOW", status: "none", local_path: null, file: null,
   missing_file: S_ + "KUKO - LOW.wav", alt_paths: [S_ + "KUKO - LOW (Extended Mix).wav"],
   versions: [ver("KUKO - LOW (Extended Mix).wav", false, "Extended Mix", "guessed", "Extended Mix", "LOW (Extended Mix)", 300)]};
-ctx.__lib = {tracks: [forever, single, taken], playlists: [{slug: "p1", title: "Hardstyle", url: "", track_ids: [1, 2, 3]}],
+const fugue = {...forever, id: 4, title: "Fugue 451", name: "Fugue 451", local_path: S_ + "Fugue 451.flac", alt_paths: [S_ + "Fugue 451 (VIP).flac"],
+  versions: [{...ver("Fugue 451.flac", true, "Original Mix", "guessed", "Original Mix", "Fugue 451", 303), mix_default: true},
+             ver("Fugue 451 (VIP).flac", false, "VIP", "guessed", "VIP", "Fugue 451 (VIP)", 223)]};
+ctx.__lib = {tracks: [forever, single, taken, fugue], playlists: [{slug: "p1", title: "Hardstyle", url: "", track_ids: [1, 2, 3]}],
   likes: null, config: {key_notation: "camelot", export_grid: true}, keys: {enabled: true}, last_sync: null, xml_path: "", orphans: []};
 run("LIB = __lib; BYID = new Map(LIB.tracks.map(t => [t.id, t]));");
 
@@ -127,6 +130,10 @@ const T = versionsOf(sheet(3));
 check("un son dont le fichier principal a été pris : ses autres versions, chacune avec Principale",
   T && T.map(v => [v.mix, v.main, !!v.notVersion]), [["Extended Mix", "bouton", true]]);
 
+const F = versionsOf(sheet(4));
+check("l'« Original Mix » par défaut de la principale (absent du nom de son fichier) reste en filigrane, pas saisi",
+  F.map(v => [v.mix, v.placeholder]), [["", "Original Mix"], ["VIP", "VIP"]]);
+
 /* ── actions : nom du mix, « Ce n'est pas une version… » ─ */
 (async () => {
   await run(`saveMix(1, ${JSON.stringify(forever.versions[1].path)}, "  No Predrop VIP ")`);
@@ -135,6 +142,8 @@ check("un son dont le fichier principal a été pris : ses autres versions, chac
   const n = CALLS.api.length;
   await run(`saveMix(1, ${JSON.stringify(forever.versions[1].path)}, "No Predrop")`);
   check("nom inchangé : rien n'est envoyé", CALLS.api.length, n);
+  await run(`saveMix(4, ${JSON.stringify(fugue.versions[0].path)}, "")`);
+  check("champ de l'« Original Mix » par défaut laissé vide : rien n'est envoyé", CALLS.api.length, n);
   ctx.CONFIRM = false;
   await run(`notVersion(1, ${JSON.stringify(forever.versions[2].path)})`);
   check("« Ce n'est pas une version… » annulé : rien n'est envoyé", CALLS.api.length, n);

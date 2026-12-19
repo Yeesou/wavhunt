@@ -106,6 +106,7 @@ function closeDrawer() { OPEN = OPEN_V = null; $("#drawer").hidden = true; $$("t
 /* ── versions d'un son : une ligne par fichier (t.versions, la principale d'abord) ──────────────────────────────
    Nom du mix modifiable (vide : la devinette reprend), à nommer, durée, Écouter, Principale, « Ce n'est pas une
    version… ». Montrée dès qu'il y a un choix à faire : plusieurs versions, ou des versions sans fichier principal. */
+const mixShown = v => v.mix_default ? "" : v.mix || "";  // l'« Original Mix » par défaut reste en filigrane
 function versionsSection(t) {
   const vs = t.versions || [];
   if (!(vs.length > 1 || (vs.length && !vs[0].main))) return "";
@@ -114,7 +115,7 @@ function versionsSection(t) {
     const file = v.path.split(/[\\/]/).pop(), dur = rowDur({t, v});
     return `<div class="ver-row${v.path === cur ? " sel" : ""}" title="${esc(file)}">
       <div class="grow">
-        <div class="mix-line"><input class="mix-in" type="text" maxlength="80" spellcheck="false" value="${esc(v.mix || "")}" placeholder="${esc(v.guess || "Nom du mix")}" data-mix-id="${t.id}" data-mix-path="${esc(v.path)}" aria-label="Nom du mix de ${esc(file)}" title="Nom du mix (vide : celui deviné d'après le nom du fichier). Entrée pour valider, Échap pour annuler.">${v.state === "unnamed" ? '<span class="tag unnamed" title="Mix introuvable dans le nom du fichier : donne-lui un nom">à nommer</span>' : ""}</div>
+        <div class="mix-line"><input class="mix-in" type="text" maxlength="80" spellcheck="false" value="${esc(mixShown(v))}" placeholder="${esc(v.guess || "Nom du mix")}" data-mix-id="${t.id}" data-mix-path="${esc(v.path)}" aria-label="Nom du mix de ${esc(file)}" title="Nom du mix (vide : celui deviné d'après le nom du fichier). Entrée pour valider, Échap pour annuler.">${v.state === "unnamed" ? '<span class="tag unnamed" title="Mix introuvable dans le nom du fichier : donne-lui un nom">à nommer</span>' : ""}</div>
         <div class="sub">${esc(v.name)} · ${dur ? fmtDur(dur) : "—"} · ${fileBadge(v.file)}</div>
       </div>
       <div class="end">
@@ -134,7 +135,7 @@ function wireMix(inp) {
 /* nom du mix de la version `path` du son `id` : le serveur le nettoie et vérifie que le fichier est bien une version */
 async function saveMix(id, path, mix) {
   const v = (BYID.get(id)?.versions || []).find(x => x.path === path);
-  if (!v || mix.trim().replace(/\s+/g, " ") === (v.mix || "")) return;
+  if (!v || mix.trim().replace(/\s+/g, " ") === mixShown(v)) return;
   await act(() => api("/api/version-mix", {id, path, mix}),
     r => r.version?.state === "named" ? `Mix nommé : ${r.version.name}` : `Nom du mix effacé${r.version ? ` : ${r.version.name}` : ""}`);
   const nv = (BYID.get(id)?.versions || []).find(x => x.path === path);
