@@ -577,12 +577,14 @@ tests/            scripts run on throwaway data (python tests/test_waveform.py, 
                   test_export_versions.py, test_remixes.py, test_library_versions.py, test_mix_names.py,
                   test_missing_main.py, test_hors_sc.py; node tests/test_list_rows.js for the list's rows,
                   the track sheet and Doublons, node tests/test_sheet_versions.js for the sheet's Versions
-                  section), PASS/FAIL count, non-zero exit on failure
+                  section, node --test tests/test_grid_model.js for the beatgrid model), PASS/FAIL count,
+                  non-zero exit on failure
 ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)
 ui/js/            core.js (helpers, state, API calls) · tracks.js · drawer.js · sc-find.js · hors-sc.js · files.js
-                  settings.js · player.js · grid.js (beatgrid editor) · rbimport.js · app.js (navigation, events, start-up)
+                  settings.js · player.js · grid-model.js (beatgrid state and operations, no DOM) · grid.js
+                  (beatgrid editor) · rbimport.js · app.js (navigation, events, start-up)
 branding/         logo sources and exports
 ```
 

@@ -1,0 +1,295 @@
+/* Modèle de grille sans écran (ui/js/grid-model.js) : calculs, opérations, historique et conversion pour /api/grid.
+
+    node --test tests/test_grid_model.js      (ou : node tests/test_grid_model.js)
+
+Tests purs, sans DOM, sans Web Audio et sans fichier : le module est chargé directement dans node. Le lanceur intégré
+de node (node:test) sort avec un code non nul si un test échoue. Les fonctions de lecture sont comparées à l'ancien
+calcul de l'éditeur de grille sur quelques grilles de référence. */
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const GridModel = require("../ui/js/grid-model.js");
+
+const near = (got, want, tol = 1e-9, label = "") =>
+  assert.ok(Math.abs(got - want) <= tol, `${label || "écart"} : ${got} au lieu de ${want} (tolérance ${tol})`);
+const same = (got, want, label = "") =>
+  assert.ok(got === want, `${label || "valeur"} : ${String(got)} au lieu de ${String(want)}`);
+
+function legacy(grid) {
+  const P = () => 60 / grid.bpm;
+  const beatTime = k => grid.inizio + k * P();
+  const beatNear = t => Math.round((t - grid.inizio) / P());
+  const beatNum = k => (((grid.battito - 1 + k) % 4) + 4) % 4 + 1;
+  const firstBeat = () => Math.ceil(-grid.inizio / P() - 1e-9);
+  const barNum = k => Math.floor((grid.battito - 1 + k) / 4) - Math.floor((grid.battito - 1 + firstBeat()) / 4) + 1;
+  return {P, beatTime, beatNear, beatNum, firstBeat, barNum};
+}
+
+test("chargement dans la page (variable globale GridModel) et dans node", () => {
+  const file = path.join(__dirname, "..", "ui", "js", "grid-model.js");
+  const ctx = vm.createContext({});
+  vm.runInContext(fs.readFileSync(file, "utf8"), ctx, {filename: file});
+  const BrowserGrid = vm.runInContext("GridModel", ctx);
+  assert.equal(typeof BrowserGrid, "function");
+  const g = new BrowserGrid({bpm: 140, inizio: 0.1, battito: 2});
+  near(g.beatTime(1), 0.1 + 60 / 140);
+  const index = fs.readFileSync(path.join(__dirname, "..", "ui", "index.html"), "utf8");
+  assert.ok(index.indexOf('src="js/grid-model.js"') > 0 && index.indexOf('src="js/grid-model.js"') < index.indexOf('src="js/grid.js"'),
+    "grid-model.js doit être chargé avant grid.js");
+});
+
+test("calculs de lecture identiques à l'ancien éditeur sur des grilles de référence", () => {
+  const grids = [
+    {bpm: 150, inizio: 0.1, battito: 1},
+    {bpm: 128.5, inizio: 0.39995, battito: 3},
+    {bpm: 174, inizio: -0.213, battito: 4},
+    {bpm: 100, inizio: 0, battito: 2},
+    {bpm: 120, inizio: 1.2345, battito: 2},
+    {bpm: 90, inizio: 2.01, battito: 3},
+  ];
+  for (const ref of grids) {
+    const m = new GridModel(ref), old = legacy(ref);
+    near(m.period, old.P(), 0, "période");
+    for (const k of [-13, -4, -1, 0, 1, 2, 7, 12, 31]) {
+      near(m.beatTime(k), old.beatTime(k), 0, `position du temps ${k}`);
+      same(m.beatNum(k), old.beatNum(k), `numéro du temps ${k}`);
+      same(m.barNum(k), old.barNum(k), `numéro de mesure du temps ${k}`);
+    }
+    for (const t of [-0.5, 0, 0.08, 0.1, 0.37, 0.999, 1.25, 7.77]) {
+      same(m.beatNear(t), old.beatNear(t), `temps le plus proche de ${t}`);
+    }
+    near(m.firstBeat(), old.firstBeat(), 0, "premier temps du fichier");
+    for (const t of [-0.2, 0, 0.099, 0.1, 0.1001, 0.5, 1.2345]) {
+      same(m.beatAtOrAfter(t), Math.ceil((t - ref.inizio) / (60 / ref.bpm)));
+    }
+  }
+});
+
+test("calage : ±1 et ±10 ms, ½ temps, et message court", () => {
+  const ref = {bpm: 150, inizio: 0.1, battito: 2};
+  const m = new GridModel(ref);
+  const before = Array.from({length: 12}, (_, i) => m.beatTime(i - 4));
+
+  same(m.shift(0.001), "Premier temps décalé de +1 ms");
+  near(m.inizio, 0.101, 1e-12);
+  for (let i = 0; i < 12; i++) near(m.beatTime(i - 4), before[i] + 0.001, 1e-12);
+
+  same(m.shift(-0.01), "Premier temps décalé de −10 ms");
+  near(m.inizio, 0.091, 1e-12);
+
+  const bpmBefore = m.bpm, battitoBefore = m.battito;
+  const beforeHalf = Array.from({length: 8}, (_, i) => m.beatTime(i - 2));
+  same(m.shiftHalfBeat(), "Grille décalée d'un demi-temps");
+  near(m.inizio, 0.091 + (60 / bpmBefore) / 2, 1e-12);
+  for (let i = 0; i < 8; i++) near(m.beatTime(i - 2), beforeHalf[i] + (60 / bpmBefore) / 2, 1e-12);
+  same(m.bpm, bpmBefore);
+  same(m.battito, battitoBefore);
+  same(m.history.length, 3);
+  same(m.dirty, true);
+  same(m.canUndo, true);
+});
+
+test("BPM fixé autour d'un instant d'ancrage : le temps le plus proche reste en place", () => {
+  const m = new GridModel({bpm: 120, inizio: 0.25, battito: 2});
+  const anchor = 0.8;
+  const k = m.beatNear(anchor), locked = m.beatTime(k), num = m.beatNum(k);
+  same(m.setBpm(60, anchor), "");
+  same(m.bpm, 60);
+  near(m.beatTime(k), locked, 1e-12);
+  same(m.beatNum(k), num);
+  same(m.history.length, 1);
+
+  // même BPM après arrondi à 3 décimales : rien ne change, pas de message, pas d'historique
+  same(m.setBpm(60.0004, anchor), null);
+  same(m.history.length, 1);
+
+  // l'ancrage à un autre endroit garde le temps qui y est
+  const a2 = 2.1, k2 = m.beatNear(a2), t2 = m.beatTime(k2);
+  same(m.nudgeBpm(-0.01, a2), "");
+  same(m.bpm, 59.99);
+  near(m.beatTime(k2), t2, 1e-12);
+  same(m.history.length, 2);
+  const a3 = 3.3, k3 = m.beatNear(a3), t3 = m.beatTime(k3);
+  same(m.nudgeBpm(0.01, a3), "");
+  same(m.bpm, 60);
+  near(m.beatTime(k3), t3, 1e-12);
+});
+
+test("Arrondir, ×2 et ÷2 : ancrage, limites 40 à 300 et messages", () => {
+  const m = new GridModel({bpm: 128.6, inizio: 0.2, battito: 1});
+  const anchor = 4.2;
+  let k = m.beatNear(anchor), locked = m.beatTime(k);
+
+  same(m.roundBpm(anchor), "BPM arrondi à 129");
+  same(m.bpm, 129);
+  near(m.beatTime(k), locked, 1e-12);
+  same(m.history.length, 1);
+
+  same(m.roundBpm(anchor), null);  // déjà entier : rien ne change
+  same(m.history.length, 1);
+
+  k = m.beatNear(anchor);
+  locked = m.beatTime(k);
+  same(m.scaleBpm(0.5, anchor), "BPM divisé par deux : 64.50");
+  same(m.bpm, 64.5);
+  near(m.beatTime(k), locked, 1e-12);
+
+  k = m.beatNear(anchor);
+  locked = m.beatTime(k);
+  same(m.scaleBpm(2, anchor), "BPM doublé : 129");
+  same(m.bpm, 129);
+  near(m.beatTime(k), locked, 1e-12);
+
+  same(m.scaleBpm(2, anchor), "BPM doublé : 258");
+  same(m.bpm, 258);
+  same(m.history.length, 4);
+
+  const state = m.snapshot(), hist = m.history.length;
+  const high = new GridModel({bpm: 200, inizio: 0.1, battito: 1});
+  same(high.scaleBpm(2, 1), "400 BPM : hors limites (40 à 300)");
+  same(high.bpm, 200);
+  same(high.history.length, 0);
+  assert.deepEqual(m.snapshot(), state);
+  same(m.history.length, hist);
+
+  const low = new GridModel({bpm: 60, inizio: 0.1, battito: 1});
+  same(low.scaleBpm(0.5, 1), "30 BPM : hors limites (40 à 300)");
+  same(low.bpm, 60);
+  same(low.history.length, 0);
+  same(low.setBpm(39.5, 1), "39.50 BPM : hors limites (40 à 300)");
+  same(low.setBpm(300.5, 1), "300.50 BPM : hors limites (40 à 300)");
+  same(low.history.length, 0);
+  same(low.dirty, false);
+});
+
+test("temps 1 un temps plus tôt ou plus tard, et Alt+clic sur un temps", () => {
+  const ref = {bpm: 120, inizio: 0.2, battito: 1};
+  const m = new GridModel(ref);
+  const times = Array.from({length: 8}, (_, i) => m.beatTime(i - 2));
+
+  same(m.moveBeatOne(-1), "Temps 1 de la mesure déplacé");
+  same(m.battito, 2);
+  for (let i = 0; i < 8; i++) near(m.beatTime(i - 2), times[i], 0, "le calage ne bouge pas");
+  same(m.beatNum(-1), 1);  // temps 1 un temps plus tôt qu'avant (il était sur le temps 0)
+  same(m.beatNum(0), 2);
+
+  same(m.moveBeatOne(1), "Temps 1 de la mesure déplacé");
+  same(m.battito, 1);
+  same(m.beatNum(0), 1);
+  same(m.moveBeatOne(1), "Temps 1 de la mesure déplacé");
+  same(m.battito, 4);
+  same(m.beatNum(1), 1);  // temps 1 un temps plus tard qu'avant
+  same(m.beatNum(0), 4);
+  same(m.history.length, 3);
+
+  const a = new GridModel({bpm: 120, inizio: 0.2, battito: 1});
+  same(a.setBeatOneAtBeat(5), "Temps 1 placé sur la mesure 3");
+  same(a.battito, 4);
+  same(a.beatNum(5), 1);
+  same(a.beatAtOrAfter(0), 0);
+  near(a.beatTime(5), 0.2 + 5 * 0.5, 0, "Alt+clic ne change ni le BPM ni le calage");
+
+  // Alt+clic sur un temps déjà temps 1 : l'éditeur actuel pousse quand même une entrée d'historique
+  const b = new GridModel({bpm: 120, inizio: 0.2, battito: 1});
+  same(b.setBeatOneAtBeat(0), "Temps 1 placé sur la mesure 1");
+  same(b.battito, 1);
+  same(b.history.length, 1);
+});
+
+test("annuler et revenir à l'analyse", () => {
+  const auto = {bpm: 130, inizio: 0.15, battito: 2, sure: true, src: "auto"};
+  const m = new GridModel(auto);
+  same(m.undo(), null);
+  same(m.dirty, false);
+
+  m.setBpm(128, 1);
+  m.moveBeatOne(1);
+  m.shift(0.01);
+  same(m.history.length, 3);
+  same(m.bpm, 128);
+  same(m.battito, 1);
+  near(m.inizio, 0.14557692307692305, 1e-9, "état courant");  // ancrage à 1 s sur le temps 2, puis +10 ms
+
+  same(m.undo(), "Modification annulée");
+  same(m.history.length, 2);
+  same(m.dirty, true);
+  m.undo();
+  same(m.undo(), "Modification annulée");
+  same(m.history.length, 0);
+  same(m.dirty, false);
+  same(m.canUndo, false);
+  same(m.bpm, 130);
+  same(m.inizio, 0.15);
+  same(m.battito, 2);
+  same(m.undo(), null);
+
+  m.shift(-0.001);
+  same(m.resetToAnalysis(auto), "Grille de l'analyse rétablie");
+  same(m.bpm, 130);
+  same(m.inizio, 0.15);
+  same(m.battito, 2);
+  same(m.history.length, 0);
+  same(m.dirty, false);
+  same(m.canUndo, false);
+});
+
+test("conversion pour l'enregistrement : normalisation et cas de l'arrondi sur le temps suivant", () => {
+  // 120 BPM : une période de 0,5 s. 0,49997 s s'arrondit à 0,5 s, soit le temps suivant.
+  const m = new GridModel({bpm: 120, inizio: 0.49997, battito: 1});
+  const saved = m.forSave();
+  assert.deepEqual(saved, {bpm: 120, inizio: 0, battito: 4});
+  assert.ok(40 <= saved.bpm && saved.bpm <= 300);
+  assert.ok(0 <= saved.inizio && saved.inizio < 60 / saved.bpm + 0.001);
+  assert.ok([1, 2, 3, 4].includes(saved.battito));
+
+  const n = new GridModel({bpm: 150, inizio: -0.4321, battito: 3});
+  const ns = n.forSave();
+  same(ns.bpm, 150);
+  near(ns.inizio, 0.3679, 0, "premier temps ramené dans la première période");
+  assert.ok(ns.inizio >= 0 && ns.inizio < 60 / 150 + 0.001);
+  assert.ok([1, 2, 3, 4].includes(ns.battito));
+
+  // Même résultat que la conversion de l'ancien éditeur de grille, sur plusieurs états.
+  const oldSave = (bpm, inizio, battito) => {
+    const P = 60 / bpm;
+    let k = Math.floor(inizio / P), first = Math.round((inizio - k * P) * 10000) / 10000;
+    if (first >= P) { k += 1; first = Math.max(0, Math.round((first - P) * 10000) / 10000); }
+    return {bpm, inizio: first, battito: (((battito - 1 - k) % 4) + 4) % 4 + 1};
+  };
+  for (const [bpm, inizio, battito] of [
+    [120, 0.25, 1], [120, 0.49997, 1], [128.125, 0.39995, 3], [174, -0.213, 4],
+    [150, 1.2345, 2], [60, 1.99996, 4], [129, 0.91523740460776, 4],
+  ]) {
+    assert.deepEqual(new GridModel({bpm, inizio, battito}).forSave(), oldSave(bpm, inizio, battito), `${bpm} BPM, ${inizio} s`);
+  }
+});
+
+test("aller-retour de l'enregistrement : mêmes positions à 0,1 ms près et mêmes numéros", () => {
+  const grids = [
+    {bpm: 120, inizio: 0.49997, battito: 1},   // arrondi sur le temps suivant
+    {bpm: 128.125, inizio: 0.39995, battito: 3},
+    {bpm: 174, inizio: -0.213, battito: 4},
+    {bpm: 100, inizio: 0, battito: 2},
+    {bpm: 90, inizio: 2.01, battito: 1},
+    {bpm: 140, inizio: 0.1234, battito: 2},
+    {bpm: 60, inizio: 1.99996, battito: 4},
+  ];
+  for (const ref of grids) {
+    const before = new GridModel(ref);
+    const saved = before.forSave();
+    assert.ok(40 <= saved.bpm && saved.bpm <= 300, "BPM dans les limites serveur");
+    assert.ok(0 <= saved.inizio && saved.inizio < 60 / saved.bpm + 0.001, "premier temps dans la première mesure");
+    assert.ok([1, 2, 3, 4].includes(saved.battito), "battito de 1 à 4");
+    const after = new GridModel(saved);  // relecture de ce que le serveur a enregistré
+    for (let k = -8; k <= 24; k++) {
+      const t = before.beatTime(k), num = before.beatNum(k);
+      if (t < -0.001 || t > 30) continue;
+      const k2 = after.beatNear(t);
+      near(after.beatTime(k2), t, 0.0001, `position du temps ${k} de ${JSON.stringify(ref)}`);
+      same(after.beatNum(k2), num, `numéro du temps ${k} de ${JSON.stringify(ref)}`);
+    }
+  }
+});

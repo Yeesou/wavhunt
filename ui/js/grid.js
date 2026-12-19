@@ -1,7 +1,8 @@
 /* Wavhunt : caler la grille d'un son (BPM, premier temps, temps 1 de la mesure) à l'écoute, avant rekordbox.
    L'extrait est joué en Web Audio avec un métronome sur la même horloge : si la grille est juste, chaque clic tombe
    pile sur le kick ; sinon on entend un « flam ». Clic sur un kick : la ligne de grille la plus proche s'y cale.
-   La grille est dans le temps du son décodé ; le décalage des MP3 « gapless » est ajouté à l'export (keys.grid). */
+   La grille est dans le temps du son décodé ; le décalage des MP3 « gapless » est ajouté à l'export (keys.grid).
+   Les calculs, l'état et l'historique de la grille sont dans grid-model.js. */
 "use strict";
 
 const gridDlg = document.createElement("dialog");
@@ -12,21 +13,14 @@ const GRID_WIN = 24;      // secondes d'audio chargées autour de la position
 let GE = null;            // état de l'éditeur
 let gridCtx = null;       // AudioContext (réutilisé)
 
-const gP = () => 60 / GE.bpm;
-const beatTime = k => GE.inizio + k * gP();
-const beatNear = t => Math.round((t - GE.inizio) / gP());
-const beatNum = k => (((GE.battito - 1 + k) % 4) + 4) % 4 + 1;
-const firstBeat = () => Math.ceil(-GE.inizio / gP() - 1e-9);  // premier temps du fichier (≥ 0 s)
-const barNum = k => Math.floor((GE.battito - 1 + k) / 4) - Math.floor((GE.battito - 1 + firstBeat()) / 4) + 1;
-const fmtMs = s => `${s >= 0 ? "+" : "−"}${Math.abs(s * 1000).toFixed(0)} ms`;
+const fmtMs = s => `${s >= 0 ? "+" : "−"}${Math.abs(s * 1000).toFixed(0)} ms`;  // message du calage au clic sur un kick
 
 function openGrid(t) {
   const g = t.grid || t.grid_auto;
   const dur = t.file?.duration || t.duration || 0;
-  GE = {t, bpm: g?.bpm || 150, inizio: g?.inizio || 0, battito: g?.battito || 1, src0: t.grid?.src || "none",
-        auto: t.grid_auto, dirty: false, dur, buf: null, mono: null, bufStart: 0, view: null, loop: true, msg: ""};
-  GE.orig = GE.cur = {bpm: GE.bpm, inizio: GE.inizio, battito: GE.battito};
-  GE.hist = [];  // états précédents (Ctrl+Z)
+  GE = {t, model: new GridModel({bpm: g?.bpm || 150, inizio: g?.inizio || 0, battito: g?.battito || 1}),
+        src0: t.grid?.src || "none", auto: t.grid_auto, autoModel: t.grid_auto ? new GridModel(t.grid_auto) : null,
+        dur, buf: null, mono: null, bufStart: 0, view: null, loop: true, msg: ""};
   gridDlg.innerHTML = `
     <div class="dlg-head"><div><h2 id="gridDlgT">Caler la grille</h2>
       <div class="dlg-file">${ic("disc", "sm")}<b>${esc(t.artist)} - ${esc(t.title)}</b><span class="num" id="geSrc"></span></div></div>
@@ -114,18 +108,19 @@ async function loadAt(start) {
 
 function syncControls() {
   if (!GE) return;
-  $("#geBpm").value = (+GE.bpm.toFixed(3)).toString();
-  $("#geBar").textContent = `premier temps du fichier = temps ${beatNum(firstBeat())}`;
+  const m = GE.model;
+  $("#geBpm").value = (+m.bpm.toFixed(3)).toString();
+  $("#geBar").textContent = `premier temps du fichier = temps ${m.beatNum(m.firstBeat())}`;
   const unsure = GE.src0 === "auto" && !GE.t.grid.sure;
-  $("#geState").innerHTML = GE.dirty ? "<b>Modifiée</b> : pas encore enregistrée"
+  $("#geState").innerHTML = m.dirty ? "<b>Modifiée</b> : pas encore enregistrée"
     : GE.src0 === "manual" ? "Grille calée à la main"
     : GE.src0 === "rekordbox" ? `Grille reprise de rekordbox${GE.t.grid.markers > 1 ? ` (<b>${GE.t.grid.markers} marqueurs</b> : l'enregistrer ici la remplace par une grille à tempo fixe)` : ""}`
     : unsure ? "<b>Grille de l'analyse incertaine</b> (kick irrégulier) : vérifie-la, puis enregistre pour l'envoyer à rekordbox"
     : GE.src0 === "auto" ? "Grille de l'analyse (calée sur le kick)" : "Aucune grille : règle le BPM et cale le premier temps";
-  $("#geSrc").textContent = `${fmtBpm(GE.bpm)} BPM`;
-  $("#geReset").hidden = !(GE.src0 === "manual" || GE.src0 === "rekordbox" || (GE.dirty && GE.auto));
-  $("#geSave").disabled = !(GE.dirty || unsure || GE.src0 === "none");
-  $("#geUndo").disabled = !GE.hist.length;
+  $("#geSrc").textContent = `${fmtBpm(m.bpm)} BPM`;
+  $("#geReset").hidden = !(GE.src0 === "manual" || GE.src0 === "rekordbox" || (m.dirty && GE.auto));
+  $("#geSave").disabled = !(m.dirty || unsure || GE.src0 === "none");
+  $("#geUndo").disabled = !m.canUndo;
   $("#geMsg").textContent = GE.msg || "";
   if (GE.view) $("#geWin").textContent = `${fmtDur(GE.view.a)} → ${fmtDur(GE.view.b)}`;
 }
@@ -151,19 +146,20 @@ function gridDraw(playhead = null) {
     ctx.fillRect(x, mid - hi * (mid - 14), 1, Math.max(1, (hi - lo) * (mid - 14)));
   }
   // grille de l'analyse (repères discrets en bas), si on l'a modifiée
-  if (GE.auto && (GE.dirty || GE.src0 === "manual" || GE.src0 === "rekordbox")) {
-    const Pa = 60 / GE.auto.bpm;
+  const model = GE.model;
+  if (GE.autoModel && (model.dirty || GE.src0 === "manual" || GE.src0 === "rekordbox")) {
+    const am = GE.autoModel;
     ctx.fillStyle = "rgba(255,255,255,.28)";
-    for (let k = Math.ceil((a - GE.auto.inizio) / Pa); GE.auto.inizio + k * Pa <= b; k++) ctx.fillRect(X(GE.auto.inizio + k * Pa) - 0.5, h - 9, 1, 9);
+    for (let k = am.beatAtOrAfter(a); am.beatTime(k) <= b; k++) ctx.fillRect(X(am.beatTime(k)) - 0.5, h - 9, 1, 9);
   }
   // grille : temps 1 de la mesure en couleur d'accent, avec le numéro de mesure
   ctx.font = "600 11px Consolas, monospace";
-  for (let k = Math.ceil((a - GE.inizio) / gP()); beatTime(k) <= b; k++) {
-    const x = X(beatTime(k)), one = beatNum(k) === 1;
+  for (let k = model.beatAtOrAfter(a); model.beatTime(k) <= b; k++) {
+    const x = X(model.beatTime(k)), one = model.beatNum(k) === 1;
     ctx.fillStyle = one ? `rgba(${P},.95)` : "rgba(255,255,255,.35)";
     ctx.fillRect(x - (one ? 1 : 0.5), 12, one ? 2 : 1, h - 24);
-    if (one && span < 40) { ctx.fillStyle = `rgb(${P})`; ctx.fillText(String(barNum(k)), x + 3, 10); }
-    else if (span < 3) { ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.fillText(String(beatNum(k)), x + 3, 10); }
+    if (one && span < 40) { ctx.fillStyle = `rgb(${P})`; ctx.fillText(String(model.barNum(k)), x + 3, 10); }
+    else if (span < 3) { ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.fillText(String(model.beatNum(k)), x + 3, 10); }
   }
   if (playhead != null && playhead >= a && playhead <= b) { ctx.fillStyle = "#fff"; ctx.fillRect(X(playhead), 0, 1.5, h); }
   syncControls();
@@ -183,7 +179,8 @@ function gridPlay() {
   if (!GE?.buf) return;
   const ctx = gridCtx; ctx.resume();
   // au moins 4 mesures à l'écoute, même quand la vue est zoomée sur un kick
-  const end = GE.bufStart + GE.buf.duration, need = 16 * gP(), c = (GE.view.a + GE.view.b) / 2;
+  const m = GE.model, P = m.period;
+  const end = GE.bufStart + GE.buf.duration, need = 16 * P, c = (GE.view.a + GE.view.b) / 2;
   let from = GE.view.a, to = Math.min(GE.view.b, end);
   if (to - from < need) { from = Math.max(GE.bufStart, Math.min(c - need / 2, end - need)); to = Math.min(end, from + need); }
   const t0 = ctx.currentTime + 0.06;
@@ -191,9 +188,9 @@ function gridPlay() {
   src.buffer = GE.buf; src.connect(ctx.destination);
   src.start(t0, from - GE.bufStart, to - from);
   GE.clicks = [];
-  for (let k = Math.ceil((from - GE.inizio) / gP()); beatTime(k) < to; k++) {
-    const when = t0 + (beatTime(k) - from), o = ctx.createOscillator(), g = ctx.createGain();
-    o.frequency.value = beatNum(k) === 1 ? 2000 : 1300;
+  for (let k = m.beatAtOrAfter(from); m.beatTime(k) < to; k++) {
+    const when = t0 + (m.beatTime(k) - from), o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = m.beatNum(k) === 1 ? 2000 : 1300;
     g.gain.setValueAtTime(0.0001, when); g.gain.exponentialRampToValueAtTime(0.5, when + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, when + 0.04);
     o.connect(g).connect(ctx.destination); o.start(when); o.stop(when + 0.05);
     GE.clicks.push(o);
@@ -206,23 +203,24 @@ function gridPlay() {
 }
 const gridReplay = () => { if (GE?.srcNode) gridPlay(); else gridDraw(); };
 
-/* modifications de la grille */
-const gridState = () => ({bpm: GE.bpm, inizio: GE.inizio, battito: GE.battito});
-function gridChanged(msg) { GE.hist.push(GE.cur); GE.cur = gridState(); GE.dirty = true; GE.msg = msg || ""; gridReplay(); }
-function gridUndo() {
-  if (!GE.hist.length) return;
-  GE.cur = GE.hist.pop();
-  Object.assign(GE, GE.cur, {dirty: GE.hist.length > 0, msg: "Modification annulée"});
+/* modifications de la grille : le modèle porte l'état, l'historique et les messages */
+const gridAnchor = () => GE.view ? (GE.view.a + GE.view.b) / 2 : 0;
+function gridOp(op) {  // toute opération qui modifie la grille : relance l'écoute ou redessine
+  const msg = op();
+  if (msg != null) GE.msg = msg;
   gridReplay();
 }
-function setBpm(newBpm, msg) {  // le temps le plus proche du centre de la vue reste en place
-  newBpm = Math.round(newBpm * 1000) / 1000;
-  if (!(newBpm >= 40 && newBpm <= 300)) { GE.msg = `${fmtBpm(newBpm)} BPM : hors limites (40 à 300)`; return gridDraw(); }
-  if (newBpm === GE.bpm) return gridDraw();
-  const c = GE.view ? (GE.view.a + GE.view.b) / 2 : 0, k = beatNear(c), tk = beatTime(k);
-  GE.bpm = newBpm;
-  GE.inizio = tk - k * gP();
-  gridChanged(msg);
+function bpmOp(op) {  // BPM refusé ou inchangé : pas de changement d'état, simple redessin
+  const before = GE.model.history.length;
+  const msg = op();
+  if (msg != null) GE.msg = msg;
+  if (GE.model.history.length !== before) gridReplay(); else gridDraw();
+}
+function undoGrid() {
+  const msg = GE.model.undo();
+  if (msg == null) return;
+  GE.msg = msg;
+  gridReplay();
 }
 /* attaque du kick : même mesure que l'analyse (beatgrid.py) — flux spectral 120–4000 Hz, fenêtre de Hann de 512,
    pas de 64 échantillons alignés sur le début du fichier, pic interpolé, ligne 2 ms après le pic */
@@ -259,11 +257,11 @@ const SNAP_BEATS = 8, SNAP_MIN = 1.7;
    temps (comme l'analyse, qui replie tout le morceau). Un charley, une caisse ou un break isolé ne l'emportent pas.
    Renvoie le décalage (s) qui amène les lignes sur ce kick, et sa netteté. */
 function kickOffset(tc) {
-  const P = gP(), sr = GE.sr, kc = beatNear(tc), phc = tc - beatTime(kc), half = Math.min(P / 4, 0.1);
+  const m = GE.model, P = m.period, sr = GE.sr, kc = m.beatNear(tc), phc = tc - m.beatTime(kc), half = Math.min(P / 4, 0.1);
   const step = HOP / sr, nF = Math.ceil(2 * half / step) + 1, prof = new Float64Array(nF), end = GE.bufStart + GE.buf.duration;
   let used = 0;
   for (let k = kc - SNAP_BEATS; k <= kc + SNAP_BEATS; k++) {
-    const t0 = beatTime(k) + phc - half;
+    const t0 = m.beatTime(k) + phc - half;
     if (t0 - 0.02 < GE.bufStart || t0 + 2 * half + 0.02 > end) continue;
     let prev = specAt(t0 - step);
     for (let i = 0; i < nF; i++) {
@@ -286,11 +284,13 @@ function snapAt(t) {  // les lignes se calent sur le kick régulier le plus proc
     GE.msg = r ? "Pas de kick régulier autour du clic (break ?) : va sur un passage avec kick" : "Trop près du bord de l'extrait : clique plus au centre";
     return gridDraw();
   }
-  const ta = beatTime(beatNear(t)) + r.d;
-  GE.view = {a: ta - 1.5 * gP(), b: ta + 1.5 * gP()};  // loupe sur ce kick pour vérifier
+  const m = GE.model, P = m.period;
+  const ta = m.beatTime(m.beatNear(t)) + r.d;
+  GE.view = {a: ta - 1.5 * P, b: ta + 1.5 * P};  // loupe sur ce kick pour vérifier
   if (Math.abs(r.d) < 0.0002) { GE.msg = "Déjà calée sur le kick (écart < 0,2 ms)"; return gridReplay(); }
-  GE.inizio += r.d;
-  gridChanged(`Lignes calées sur le kick : ${fmtMs(r.d)}`);
+  m.shift(r.d);
+  GE.msg = `Lignes calées sur le kick : ${fmtMs(r.d)}`;
+  gridReplay();
 }
 
 gridDlg.addEventListener("click", async e => {
@@ -300,27 +300,26 @@ gridDlg.addEventListener("click", async e => {
   const d = b.dataset, act = d.ge;
   if (act === "close") gridClose();
   else if (act === "play") { GE.srcNode ? gridStop() : gridPlay(); }
-  else if (act === "prev" || act === "next") loadAt(GE.bufStart + (act === "next" ? 1 : -1) * 64 * gP());
+  else if (act === "prev" || act === "next") loadAt(GE.bufStart + (act === "next" ? 1 : -1) * 64 * GE.model.period);
   else if (act === "wide") { GE.view = {a: GE.bufStart, b: GE.bufStart + GE.buf.duration}; gridReplay(); }
-  else if (act === "loupe") { const c = (GE.view.a + GE.view.b) / 2, k = beatNear(c); GE.view = {a: beatTime(k) - gP(), b: beatTime(k) + gP()}; gridReplay(); }
-  else if (act === "n") { GE.inizio += +d.d; gridChanged(`Premier temps décalé de ${fmtMs(+d.d)}`); }
-  else if (act === "half") { GE.inizio += gP() / 2; gridChanged("Grille décalée d'un demi-temps"); }
-  else if (act === "b") setBpm(GE.bpm + +d.d);
-  else if (act === "round") setBpm(Math.round(GE.bpm), `BPM arrondi à ${fmtBpm(Math.round(GE.bpm))}`);
-  else if (act === "x") setBpm(GE.bpm * +d.f, `BPM ${+d.f > 1 ? "doublé" : "divisé par deux"} : ${fmtBpm(GE.bpm * +d.f)}`);
-  else if (act === "bar") { GE.battito = ((GE.battito - 1 - +d.d) % 4 + 4) % 4 + 1; gridChanged("Temps 1 de la mesure déplacé"); }
+  else if (act === "loupe") { const m = GE.model, c = (GE.view.a + GE.view.b) / 2, k = m.beatNear(c), P = m.period; GE.view = {a: m.beatTime(k) - P, b: m.beatTime(k) + P}; gridReplay(); }
+  else if (act === "n") gridOp(() => GE.model.shift(+d.d));
+  else if (act === "half") gridOp(() => GE.model.shiftHalfBeat());
+  else if (act === "b") bpmOp(() => GE.model.nudgeBpm(+d.d, gridAnchor()));
+  else if (act === "round") bpmOp(() => GE.model.roundBpm(gridAnchor()));
+  else if (act === "x") bpmOp(() => GE.model.scaleBpm(+d.f, gridAnchor()));
+  else if (act === "bar") gridOp(() => GE.model.moveBeatOne(+d.d));
   else if (act === "reset" && (GE.src0 === "auto" || GE.src0 === "none")) {  // rien d'enregistré : on revient juste à l'analyse
-    Object.assign(GE, {bpm: GE.auto.bpm, inizio: GE.auto.inizio, battito: GE.auto.battito, dirty: false, msg: "Grille de l'analyse rétablie"});
-    GE.cur = gridState(); GE.hist = [];
+    GE.msg = GE.model.resetToAnalysis(GE.auto);
     gridReplay();
   }
-  else if (act === "undo") gridUndo();
+  else if (act === "undo") undoGrid();
   else if (act === "reset") gridSave(true);
   else if (act === "save") gridSave(false);
 });
 gridDlg.addEventListener("change", e => {
   if (!GE) return;
-  if (e.target.id === "geBpm") { const v = parseFloat(String(e.target.value).replace(",", ".")); if (isFinite(v)) setBpm(v); else syncControls(); }
+  if (e.target.id === "geBpm") { const v = parseFloat(String(e.target.value).replace(",", ".")); if (isFinite(v)) bpmOp(() => GE.model.setBpm(v, gridAnchor())); else syncControls(); }
   if (e.target.id === "gePos") loadAt(+e.target.value);
 });
 gridDlg.addEventListener("cancel", e => { e.preventDefault(); gridClose(); });
@@ -328,11 +327,11 @@ gridDlg.addEventListener("keydown", e => {
   e.stopPropagation();  // pas de raccourcis de la page derrière (Échap fermerait la fiche, espace lancerait le lecteur)
   const typing = /INPUT|SELECT|TEXTAREA/.test(e.target.tagName);
   if (GE && e.key === " " && !typing) { e.preventDefault(); if (!e.repeat) GE.srcNode ? gridStop() : gridPlay(); return; }
-  if (GE && !typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); gridUndo(); return; }
+  if (GE && !typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undoGrid(); return; }
   if (!GE || typing || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
   e.preventDefault();
   const dlt = (e.key === "ArrowRight" ? 1 : -1) * (e.shiftKey ? 0.01 : 0.001);
-  GE.inizio += dlt; gridChanged(`Premier temps décalé de ${fmtMs(dlt)}`);
+  gridOp(() => GE.model.shift(dlt));
 });
 gridDlg.addEventListener("keyup", e => {  // Espace = écoute partout : pas de clic sur le bouton qui a le focus
   if (e.key === " " && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) e.preventDefault();
@@ -341,9 +340,9 @@ gridDlg.addEventListener("pointerdown", e => {
   if (!GE?.buf || e.target.id !== "geCv" || e.button !== 0) return;
   const r = e.target.getBoundingClientRect(), t = GE.view.a + (e.clientX - r.left) / r.width * (GE.view.b - GE.view.a);
   if (e.altKey) {  // Alt+clic sur un temps : en faire le temps 1
-    const k = beatNear(t);
-    GE.battito = ((1 - 1 - k) % 4 + 4) % 4 + 1;
-    return gridChanged(`Temps 1 placé sur la mesure ${barNum(k)}`);
+    const k = GE.model.beatNear(t);
+    GE.msg = GE.model.setBeatOneAtBeat(k);
+    return gridReplay();
   }
   snapAt(t);
 });
@@ -361,23 +360,18 @@ gridDlg.addEventListener("wheel", e => {
 new ResizeObserver(() => GE && gridDraw()).observe(gridDlg);
 
 function gridClose() {
-  if (GE?.dirty && !confirm("Fermer sans enregistrer la grille modifiée ?")) return;
+  if (GE?.model.dirty && !confirm("Fermer sans enregistrer la grille modifiée ?")) return;
   gridStop(); GE = null; gridDlg.close();
 }
 async function gridSave(reset) {
   const t = GE.t;
   let body = {id: t.id, reset: true};
-  if (!reset) {  // premier temps ramené dans la première mesure, avec son numéro de temps
-    const P = gP();
-    let k = Math.floor(GE.inizio / P), first = Math.round((GE.inizio - k * P) * 10000) / 10000;
-    if (first >= P) { k += 1; first = Math.max(0, Math.round((first - P) * 10000) / 10000); }  // arrondi tombé sur le temps suivant
-    body = {id: t.id, bpm: GE.bpm, inizio: first, battito: (((GE.battito - 1 - k) % 4) + 4) % 4 + 1};
-  }
+  if (!reset) body = {id: t.id, ...GE.model.forSave()};  // premier temps ramené dans la première mesure, battito recalculé
   $("#geSave").disabled = true;
   try {
     const r = await api("/api/grid", body);
     Object.assign(BYID.get(t.id), r.track);
-    GE.dirty = false; gridStop(); GE = null; gridDlg.close();
+    gridStop(); GE = null; gridDlg.close();
     renderSide(); renderRows(); renderTodo(); if (OPEN === t.id) renderDrawer(t.id);
     toast(reset ? "Grille : retour à celle de l'analyse" : `Grille enregistrée : ${fmtBpm(body.bpm)} BPM · envoyée à rekordbox.xml`);
     if (r.tag_error) toast(`BPM pas écrit dans le fichier (ouvert dans rekordbox ?) : ${r.tag_error}`, true);

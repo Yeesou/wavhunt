@@ -1,0 +1,131 @@
+/* Wavhunt : modèle pur de la grille d'un son (BPM, calage, temps 1), sans DOM ni Web Audio.
+   L'éditeur de grille ne fait que l'afficher et lui transmettre les gestes ; les tests le chargent dans node.
+
+   État : bpm, inizio (temps d'un temps de référence, en secondes dans le son décodé), battito (numéro 1 à 4 de ce
+   temps de référence), historique des états pour Ctrl+Z. Chaque opération qui modifie la grille pousse l'état
+   précédent dans l'historique et renvoie le message court à afficher ("" pour effacer le message courant, null quand
+   rien n'a changé et que le message doit rester tel quel, comme avant). Les limites BPM sont celles validées par
+   /api/grid : 40 à 300, premier temps dans la première mesure, battito de 1 à 4 (forSave). */
+(function (root, factory) {
+  "use strict";
+  const GridModel = factory();
+  if (typeof module === "object" && module.exports) module.exports = GridModel;
+  else root.GridModel = GridModel;
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+  const BPM_MIN = 40, BPM_MAX = 300;
+  const mod4 = n => ((n % 4) + 4) % 4;
+  const round = (x, digits) => Math.round(x * 10 ** digits) / 10 ** digits;
+  const fmtMs = s => `${s >= 0 ? "+" : "−"}${Math.abs(s * 1000).toFixed(0)} ms`;
+  const fmtBpm = b => b == null ? "" : Math.abs(b - Math.round(b)) < 0.001 ? String(Math.round(b)) : b.toFixed(2);
+
+  class GridModel {
+    constructor({bpm = 150, inizio = 0, battito = 1} = {}) {
+      this.bpm = bpm;
+      this.inizio = inizio;
+      this.battito = battito;
+      this.history = [];  // états précédents, du plus ancien au plus récent
+    }
+
+    get period() { return 60 / this.bpm; }
+    get dirty() { return this.history.length > 0; }
+    get canUndo() { return this.history.length > 0; }
+
+    snapshot() { return {bpm: this.bpm, inizio: this.inizio, battito: this.battito}; }
+
+    /* calculs de lecture */
+    beatTime(k) { return this.inizio + k * this.period; }
+    beatNear(t) { return Math.round((t - this.inizio) / this.period); }
+    beatNum(k) { return mod4(this.battito - 1 + k) + 1; }
+    firstBeat() {  // premier temps du fichier (≥ 0 s)
+      const k = Math.ceil(-this.inizio / this.period - 1e-9);
+      return k === 0 ? 0 : k;
+    }
+    barNum(k) {
+      return Math.floor((this.battito - 1 + k) / 4) - Math.floor((this.battito - 1 + this.firstBeat()) / 4) + 1;
+    }
+    beatAtOrAfter(t) {
+      const k = Math.ceil((t - this.inizio) / this.period);
+      return k === 0 ? 0 : k;
+    }
+
+    _push() { this.history.push(this.snapshot()); }
+
+    /* calage */
+    shift(seconds) {
+      this._push();
+      this.inizio += seconds;
+      return `Premier temps décalé de ${fmtMs(seconds)}`;
+    }
+    shiftHalfBeat() {
+      this._push();
+      this.inizio += this.period / 2;
+      return "Grille décalée d'un demi-temps";
+    }
+
+    /* temps 1 de la mesure */
+    moveBeatOne(steps) {  // +1 : le temps 1 arrive un temps plus tard ; -1 : un temps plus tôt
+      this._push();
+      this.battito = mod4(this.battito - 1 - steps) + 1;
+      return "Temps 1 de la mesure déplacé";
+    }
+    setBeatOneAtBeat(k) {  // Alt+clic : le temps k devient le temps 1 (même BPM)
+      this._push();
+      this.battito = mod4(-k) + 1;
+      return `Temps 1 placé sur la mesure ${this.barNum(k)}`;
+    }
+
+    /* BPM : le temps le plus proche de l'instant d'ancrage reste en place */
+    _setBpm(bpm, anchor, message) {
+      const next = round(bpm, 3);
+      if (!(next >= BPM_MIN && next <= BPM_MAX)) return `${fmtBpm(next)} BPM : hors limites (40 à 300)`;
+      if (next === this.bpm) return null;
+      const k = this.beatNear(anchor), t = this.beatTime(k);
+      this._push();
+      this.bpm = next;
+      this.inizio = t - k * this.period;
+      return message;
+    }
+    setBpm(bpm, anchor = 0) { return this._setBpm(bpm, anchor, ""); }
+    nudgeBpm(delta, anchor = 0) { return this._setBpm(this.bpm + delta, anchor, ""); }
+    roundBpm(anchor = 0) {
+      const target = Math.round(this.bpm);
+      return this._setBpm(target, anchor, `BPM arrondi à ${fmtBpm(target)}`);
+    }
+    scaleBpm(factor, anchor = 0) {
+      const target = this.bpm * factor;
+      return this._setBpm(target, anchor, `BPM ${factor > 1 ? "doublé" : "divisé par deux"} : ${fmtBpm(target)}`);
+    }
+
+    /* historique et retour à l'analyse */
+    undo() {
+      const prev = this.history.pop();
+      if (!prev) return null;
+      this.bpm = prev.bpm;
+      this.inizio = prev.inizio;
+      this.battito = prev.battito;
+      return "Modification annulée";
+    }
+    resetToAnalysis(auto) {
+      this.bpm = auto.bpm;
+      this.inizio = auto.inizio;
+      this.battito = auto.battito;
+      this.history = [];
+      return "Grille de l'analyse rétablie";
+    }
+
+    /* conversion pour /api/grid : premier temps ramené dans la première mesure, battito recalculé */
+    forSave() {
+      const P = this.period;
+      let k = Math.floor(this.inizio / P);
+      let first = Math.max(0, Math.round((this.inizio - k * P) * 10000) / 10000);
+      if (first >= P) {  // l'arrondi tombe sur le temps suivant
+        k += 1;
+        first = Math.max(0, Math.round((first - P) * 10000) / 10000);
+      }
+      return {bpm: this.bpm, inizio: first, battito: mod4(this.battito - 1 - k) + 1};
+    }
+  }
+
+  return GridModel;
+});
