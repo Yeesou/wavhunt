@@ -408,13 +408,17 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
   started; unticked, it runs to the end of the sound or stops on **Arrêter**/Space. Dragging during playback cuts the
   sound while dragging and resumes from the new position when you let go; stopping leaves the playhead where playback
   reached. On a correct grid every click lands right on the kick, otherwise you hear a "flam". Changes made during
-  playback (shift, BPM, first beat, Ctrl+Z, Revenir à l'analyse) reschedule the upcoming clicks at once. Fine-tune:
-  first beat ±1/±10 ms (arrow keys), half a beat, BPM ±0.01, round, ÷2/×2 (the beat nearest the playhead stays put),
-  which beat is the first of the bar (Alt+click a beat), Ctrl+Z to undo. **Enregistrer** writes the grid to
-  `rekordbox.xml` and the BPM to the file (when tags are written; a file locked by rekordbox keeps its old tag and
-  you get a message). The manual grid belongs to the track's main file: relinking the track to another file, or
-  **Revenir à l'analyse**, drops it; other versions (`alt_paths`) keep their own analysed grid. Saving is refused
-  while a sync runs.
+  playback (shift, BPM, first beat, Ctrl+Z, Revenir à l'analyse) reschedule the upcoming clicks at once. To place
+  the time 1 exactly on a kick, arm **Placer le temps 1** (in the *Calage* card): a line marked `1` follows the mouse
+  over the zoomed waveform and a click without dragging puts the time 1 exactly there (same BPM), then the button
+  disarms itself; dragging the waveform still works while armed, Escape disarms the button first (a second Escape
+  closes the editor), and Ctrl+Z undoes the placement. Without it armed, a plain click never changes the grid.
+  Fine-tune the *Calage*: ±1/±10 ms (arrow keys), half a beat, BPM ±0.01, round, ÷2/×2 (the beat nearest the
+  playhead stays put), which beat is the first of the bar (Alt+click a beat), Ctrl+Z to undo. **Enregistrer** writes
+  the grid to `rekordbox.xml` and the BPM to the file (when tags are written; a file locked by rekordbox keeps its
+  old tag and you get a message). The manual grid belongs to the track's main file: relinking the track to another
+  file, or **Revenir à l'analyse**, drops it; other versions (`alt_paths`) keep their own analysed grid. Saving is
+  refused while a sync runs.
 - The grid goes into `rekordbox.xml` (`TEMPO`) and the BPM into the file's `TBPM` tag. For MP3s with a gapless
   header (LAME, FFmpeg), the grid is shifted by the encoder delay (about 25 ms), which rekordbox doesn't trim.
 - A beatgrid can't travel inside an audio file, only in `rekordbox.xml`: a folder brought in with *Import Folder*

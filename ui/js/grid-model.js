@@ -4,7 +4,8 @@
    État : bpm, inizio (temps d'un temps de référence, en secondes dans le son décodé), battito (numéro 1 à 4 de ce
    temps de référence), historique des états pour Ctrl+Z. Chaque opération qui modifie la grille pousse l'état
    précédent dans l'historique et renvoie le message court à afficher ("" pour effacer le message courant, null quand
-   rien n'a changé et que le message doit rester tel quel, comme avant). Les limites BPM sont celles validées par
+   rien n'a changé et que le message doit rester tel quel, comme avant). Poser le temps 1 à un instant place un
+   temps exactement à cet instant et en fait le temps 1, sans changer le BPM. Les limites BPM sont celles validées par
    /api/grid : 40 à 300, premier temps dans la première mesure, battito de 1 à 4 (forSave).
 
    GridModel.GridMetronome : la suite des clics du métronome (positions dans le son, accent du temps 1, boucle).
@@ -78,6 +79,12 @@
       this._push();
       this.battito = mod4(-k) + 1;
       return `Temps 1 placé sur la mesure ${this.barNum(k)}`;
+    }
+    placeBeatOneAt(t) {  // bouton « Placer le temps 1 » : un temps tombe à l'instant t et il est le temps 1
+      this._push();
+      this.inizio = t;
+      this.battito = 1;
+      return `Temps 1 placé à ${round(t, 3)} s`;
     }
 
     /* BPM : le temps le plus proche de l'instant d'ancrage reste en place */
