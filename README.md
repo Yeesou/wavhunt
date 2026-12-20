@@ -609,8 +609,10 @@ ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)
 ui/js/            core.js (helpers, state, API calls) · tracks.js · drawer.js · sc-find.js · hors-sc.js · files.js
-                  settings.js · player.js · grid-model.js (beatgrid state and operations, no DOM) · grid.js
-                  (beatgrid editor) · rbimport.js · app.js (navigation, events, start-up)
+                  settings.js · player.js · grid-model.js (beatgrid state and operations, no DOM) · grid-draw.js
+                  (beatgrid editor rendering) · grid-audio.js (beatgrid editor Web Audio playback and metronome) ·
+                  grid.js (beatgrid editor state, gestures, save/close) · rbimport.js · app.js (navigation, events,
+                  start-up)
 branding/         logo sources and exports
 ```
 
