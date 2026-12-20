@@ -15,6 +15,8 @@
    Au-dessus, la vue d'ensemble montre le son entier avec la forme d'onde servie au lecteur (même rendu, tous formats ;
    un trait si elle n'est pas disponible), la tête de lecture et la zone affichée par l'onde zoomée ; un clic ou un
    glisser dedans y amène la tête de lecture (pendant la lecture, le son reprend depuis la nouvelle position).
+   Au clavier, Origine/Fin amènent au début/à la fin, Page préc./Page suiv. se déplacent d'une vue large ; pendant la
+   lecture, elle reprend à la nouvelle position (au bout du son, la lecture s'arrête).
    La grille est dans le temps du son décodé ; le décalage des MP3 « gapless » est ajouté à l'export (keys.grid).
    Les calculs, l'état et l'historique de la grille sont dans grid-model.js, le rendu dans grid-draw.js et la
    lecture Web Audio dans grid-audio.js. */
@@ -51,7 +53,7 @@ function openGrid(t) {
     <div class="dlg-head"><div><h2 id="gridDlgT">Caler la grille</h2>
       <div class="dlg-file">${ic("disc", "sm")}<b>${esc(t.artist)} - ${esc(t.title)}</b><span class="num" id="geSrc"></span></div></div>
       <button class="btn-icon" data-ge="close" aria-label="Fermer (Échap)">${ic("x")}</button></div>
-    <p class="ge-help"><b>Écouter</b> (ou <kbd>Espace</kbd>) joue depuis la tête de lecture ; l'onde défile dessous. <kbd>En boucle</kbd> reboucle sur 4 mesures (16 temps) à partir du départ, sinon la lecture va jusqu'à la fin du son. Si la grille est juste, chaque clic tombe <b>pile sur le kick</b>. <b>Glisse l'onde</b> (à gauche : avance, à droite : recule) pour te déplacer sur tout le son, même pendant la lecture : le son se coupe pendant le glisser et reprend au relâchement depuis la nouvelle position. La <b>vue d'ensemble</b>, en haut, montre le son entier : la ligne blanche est la tête de lecture, et le cadre de la zone affichée entoure la partie du son montrée en dessous. <b>Clique ou glisse dedans</b> pour y amener la tête de lecture (pendant la lecture, elle reprend depuis là). <b>Molette</b> : zoom autour de la tête de lecture, <b>Vue large</b> : ≈ 16 mesures, <b>Loupe</b> : 2 temps. Un clic sans glisser ne modifie jamais la grille, sauf avec <b>Placer le temps 1</b> armé : une ligne marquée « 1 » suit la souris sur l'onde et un clic pose le temps 1 exactement là, puis désarme le bouton (glisser l'onde reste possible ; <kbd>Échap</kbd> désarme d'abord). La carte <b>Calage</b> : <kbd>←</kbd> <kbd>→</kbd> décale la grille de 1 ms (<kbd>Maj</kbd> : 10 ms), <kbd>Alt</kbd>+clic sur un temps : en faire le temps 1, <kbd>Ctrl</kbd>+<kbd>Z</kbd> : annuler, <kbd>Échap</kbd> : désarmer ou fermer. Carte <b>BPM</b> : <b>TAP</b> ou <kbd>T</kbd> tape le tempo au rythme du son ; la moyenne des taps s'applique dès le 4e tap, arrondie au dixième et ancrée sur la tête de lecture, et la série repart après 2 s sans tap. Carte <b>Écoute</b> : les curseurs <b>Son</b> et <b>Métronome</b> règlent chacun leur volume (en %, mémorisé, indépendant du volume du lecteur), même pendant la lecture.</p>
+    <p class="ge-help"><b>Écouter</b> (ou <kbd>Espace</kbd>) joue depuis la tête de lecture ; l'onde défile dessous. <kbd>En boucle</kbd> reboucle sur 4 mesures (16 temps) à partir du départ, sinon la lecture va jusqu'à la fin du son. Si la grille est juste, chaque clic tombe <b>pile sur le kick</b>. <b>Glisse l'onde</b> (à gauche : avance, à droite : recule) pour te déplacer sur tout le son, même pendant la lecture : le son se coupe pendant le glisser et reprend au relâchement depuis la nouvelle position. La <b>vue d'ensemble</b>, en haut, montre le son entier : la ligne blanche est la tête de lecture, et le cadre de la zone affichée entoure la partie du son montrée en dessous. <b>Clique ou glisse dedans</b> pour y amener la tête de lecture (pendant la lecture, elle reprend depuis là). Au clavier, <kbd>Origine</kbd>/<kbd>Fin</kbd> vont au début/à la fin et <kbd>Page préc.</kbd>/<kbd>Page suiv.</kbd> reculent ou avancent d'une vue large (≈ 16 mesures) ; pendant la lecture, elle reprend à la nouvelle position (à la fin, la lecture s'arrête), et ces touches ne font rien dans un champ de saisie. <b>Molette</b> : zoom autour de la tête de lecture, <b>Vue large</b> : ≈ 16 mesures, <b>Loupe</b> : 2 temps. Un clic sans glisser ne modifie jamais la grille, sauf avec <b>Placer le temps 1</b> armé : une ligne marquée « 1 » suit la souris sur l'onde et un clic pose le temps 1 exactement là, puis désarme le bouton (glisser l'onde reste possible ; <kbd>Échap</kbd> désarme d'abord). La carte <b>Calage</b> : <kbd>←</kbd> <kbd>→</kbd> décale la grille de 1 ms (<kbd>Maj</kbd> : 10 ms), <kbd>Alt</kbd>+clic sur un temps : en faire le temps 1, <kbd>Ctrl</kbd>+<kbd>Z</kbd> : annuler, <kbd>Échap</kbd> : désarmer ou fermer. Carte <b>BPM</b> : <b>TAP</b> ou <kbd>T</kbd> tape le tempo au rythme du son ; la moyenne des taps s'applique dès le 4e tap, arrondie au dixième et ancrée sur la tête de lecture, et la série repart après 2 s sans tap. Carte <b>Écoute</b> : les curseurs <b>Son</b> et <b>Métronome</b> règlent chacun leur volume (en %, mémorisé, indépendant du volume du lecteur), même pendant la lecture.</p>
     <div class="ge-ov" id="geOv" title="Vue d'ensemble : clique ou glisse pour amener la tête de lecture"><canvas id="geOvCv"></canvas></div>
     <div class="ge-wave"><canvas id="geCv"></canvas><div class="ge-load" id="geLoad">Chargement du son…</div></div>
     <div class="ge-zoom"><button class="btn sm" data-ge="wide">Vue large</button><button class="btn sm" data-ge="loupe">Loupe (2 temps)</button>
@@ -166,6 +168,17 @@ function gridMoveHead(t) {
   if (!GE) return;
   GE.playhead = Math.max(0, Math.min(GE.dur || 0, t));
   gridSetSpan(GE.view ? GE.view.b - GE.view.a : GRID_WIDE_BARS * 4 * GE.model.period);
+}
+function gridMoveHeadKeyboard(t) {  // clavier : la lecture reprend à la nouvelle position, ou s'arrête à la fin
+  if (!GE) return;
+  const target = Math.max(0, Math.min(GE.dur || 0, t));
+  if (Math.abs(target - GE.playhead) < 1e-9) { gridDraw(); return; }
+  const playing = !!GE.play;
+  if (playing) gridStop();
+  GE.moved = true;
+  gridMoveHead(target);
+  if (playing && GE.playhead < GE.dur - 0.01) gridPlay();
+  else gridDraw();
 }
 
 function syncControls(force = false) {  // force : réécrit le champ BPM même s'il a le focus (validation)
@@ -311,6 +324,16 @@ gridDlg.addEventListener("keydown", e => {
   if (GE && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "t" || e.key === "T")) {
     e.preventDefault();
     if (!e.repeat) gridTap();  // touche maintenue : un seul tap
+    return;
+  }
+  if (GE && !typing && !e.ctrlKey && !e.metaKey && !e.altKey &&
+      ["Home", "End", "PageUp", "PageDown"].includes(e.key)) {
+    e.preventDefault();
+    const step = GRID_WIDE_BARS * 4 * GE.model.period;
+    const target = e.key === "Home" ? 0
+      : e.key === "End" ? GE.dur
+      : GE.playhead + (e.key === "PageDown" ? step : -step);
+    gridMoveHeadKeyboard(target);
     return;
   }
   if (!GE || typing || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
