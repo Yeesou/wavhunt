@@ -19,6 +19,20 @@ comme ceux de n'importe quel son (Fichiers non liés, nettoyage, Doublons : tout
     lien dur), ignoré ou déjà importé (cleanup.taken) ; dossier des covers introuvable ou impossible à écrire. Si
     l'import échoue (fichier ouvert dans un autre programme…), le son est retiré et sa cover effacée ; api_import ne
     laisse pas de copie à moitié faite. Noté dans le Journal.
+  - api_update : modifie la fiche d'un son hors SoundCloud (artiste, titre, genre, label, année, lien d'origine,
+    cover : l'actuelle conservée si `cover` est absent, « celle du fichier », une image du disque ou aucune). Refusé
+    pour un son SoundCloud (sa fiche vient de SoundCloud), pendant une synchro, ou si la fiche est invalide ; rien
+    n'est écrit en cas de refus (la nouvelle cover copiée est effacée si l'enregistrement échoue). Un changement
+    d'artiste ou de titre se répercute sur les noms affichés des versions, rekordbox.xml, les tags des fichiers
+    (seulement si le réglage « taguer les fichiers » est actif, et sans écraser un tag à toi) et les copies du
+    dossier AIFF (quand il est tenu à jour). Une cover changée laisse l'ancienne copie sur le disque (aucune
+    suppression). Noté dans le Journal.
+  - api_remove : « Retirer de ma liste » sur un son hors SoundCloud, en aperçu par défaut (`preview` absent ou vrai :
+    ne touche à rien, même pendant une synchro, et montre ce qui est perdu — la fiche saisie, les notes — et ce qui
+    reste : fichiers liés et autres versions qui repassent dans Fichiers non liés, cover copiée, copies AIFF). Avec
+    `preview: false`, recalculé sous le verrou et refusé pendant une synchro : le son quitte library.json (ses
+    références croisées mortes, comme les ids `twin_ok` d'autres sons, sont retirées) ; aucun fichier n'est supprimé
+    ni déplacé. Noté dans le Journal.
 
 L'image choisie comme cover (`image`, chemin donné par toi ou par le sélecteur natif) est la seule exception à
 within() : elle peut être n'importe où sur le disque, parce que c'est toi qui la désignes. Elle n'est que lue (jamais
@@ -31,14 +45,17 @@ import re
 import urllib.parse as up
 from pathlib import Path
 
-from . import cleanup, core
+from . import cleanup, core, versions
 from .core import (
-    AUDIO_EXT, IMG_EXT, LOCK, ApiError, load_config, load_lib, log, make_basename, now_iso, require_idle, save_lib,
-    unique_path, within
+    AUDIO_EXT, IMG_EXT, LOCK, ApiError, find_track, load_config, load_lib, log, make_basename, norm_path, now_iso,
+    require_idle, save_lib, unique_path, within
 )
 from .matching import split_artist_title
-from .tags import COVER_MAX, read_tags
-from .api import api_import, api_link
+from .tags import COVER_MAX, bpm_for_tag, cover_of, key_for_tag, read_tags, retag, tag_file
+from .audio import probe_audio
+from .library import derive
+from .rekordbox import aiff_folder, export_soon, mirror_taken, mirror_track
+from .api import api_import, api_link, track_view
 
 _TRACK_NO = re.compile(r"^\s*\d{1,3}\s*(?:[-._)]+|\.\s)\s*")  # « 23 - Artiste - Titre » (zips) : comme le Matcher
 _EXT_BY_MIME = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
@@ -271,3 +288,185 @@ def api_create(body: dict) -> dict:
     log(f"Son hors SoundCloud créé : {t['name']} (id {t['id']}, {how}"
         + (f", cover : {written.name}" if written else ", sans cover") + ")")
     return {"ok": True, "id": t["id"], "title": t["name"], **res}
+
+
+# ── modification et retrait ────────────────────────────────────────────────────────────────────────────────────
+_FICHE_LABELS = {"artist": "artiste", "title": "titre", "genre": "genre", "label": "label",
+                 "source_url": "lien d'origine", "release_date": "année"}
+
+
+def _cover_choice(t: dict, body: dict) -> tuple[str | None, tuple[bytes, str] | None]:
+    """Choix de cover d'une modification : (None, None) pour garder la cover actuelle (champ absent ou « keep »),
+    ("none", None) pour la retirer, ("set", (octets, extension)) pour copier celle du fichier principal ou une image
+    du disque. Refuse un choix inconnu ou un fichier sans cover intégrée lisible (même règle que la création)."""
+    if "cover" not in body or body.get("cover") in (None, "", "keep"):
+        return None, None
+    kind = body.get("cover")
+    if kind == "none":
+        return "none", None
+    if kind not in ("file", "image"):
+        raise ApiError("Cover : celle du fichier, une image ou aucune")
+    src = None
+    if kind == "file":
+        lp = t.get("local_path")
+        p = Path(lp) if lp else None
+        if p and p.is_file():
+            src = p
+    return "set", _cover({**body, "cover": kind}, src, None)
+
+
+def _propagate_fiche(cfg: dict, lib: dict, t: dict, old_versions: list[tuple[str, str]], old_artist,
+                     old_title) -> None:
+    """Répercute un changement d'artiste ou de titre d'un son hors SoundCloud sur ses tags déjà écrits (si le réglage
+    « taguer les fichiers » est actif : `retag` remplace titre, artiste et album quand ils valaient l'ancienne fiche,
+    `tag_file` complète ce qui manque) et sur les copies du dossier AIFF (quand il est tenu à jour ; un titre à toi
+    reste). Met ensuite le dossier AIFF à jour (mirror_track). Un fichier verrouillé est noté au Journal."""
+    renamed = t.get("artist") != old_artist or t.get("title") != old_title
+    new_names = {v["path"]: v["name"] for v in versions.of(t)}
+    cover, mime = cover_of(t)
+    main = norm_path(t["local_path"]) if t.get("local_path") else None
+    for path, old_vname in old_versions:
+        new_vname = new_names.get(path, old_vname)
+        p = Path(path)
+        if renamed and cfg.get("write_tags") and p.is_file() and within(p, [cfg["tracks_dir"]]):
+            try:
+                retag(p, old_vname, new_vname, old_artist, t.get("artist"))
+                tag_file(p, t, new_vname, cover, mime, key_for_tag(t, p, cfg), bpm_for_tag(p, cfg, t))
+                if main and norm_path(path) == main:  # la taille du fichier a changé
+                    t["file"] = probe_audio(p, t.get("duration"), cfg["lq_kbps"])
+            except Exception as e:
+                log(f"⚠ fiche non écrite dans {p.name} : {e}")
+        if renamed and cfg.get("aiff_enabled"):
+            copy = next((Path(c) for s, c in (t.get("mirror") or {}).items()
+                         if norm_path(s) == norm_path(path)), None)
+            if copy and copy.is_file() and within(copy, [aiff_folder(cfg)]):
+                try:
+                    retag(copy, old_vname, new_vname, old_artist, t.get("artist"))
+                except Exception as e:
+                    log(f"⚠ fiche non écrite dans {copy.name} (dossier AIFF) : {e}")
+    if cfg.get("aiff_enabled") and t.get("local_path"):
+        try:
+            mirror_track(t, cfg, mirror_taken(lib, t))
+        except Exception as e:
+            log(f"⚠ dossier AIFF non mis à jour : {e}")
+
+
+def api_update(body: dict) -> dict:
+    """{id, artist, title, genre, label, year, source_url, cover?: "keep" | "file" | "image" | "none", image?} : met
+    à jour la fiche d'un son hors SoundCloud. Un champ absent garde sa valeur actuelle ; `cover` absent ou « keep »
+    garde la cover actuelle, « none » la retire, « file » reprend celle intégrée au fichier principal, « image » copie
+    l'image du disque (mêmes contrôles que api_create). Refusé, sans rien écrire : pour un son SoundCloud (sa fiche
+    vient de SoundCloud), pendant une synchro, ou si la fiche est invalide ; en cas d'échec après la copie de la
+    nouvelle cover, celle-ci est effacée. Un changement d'artiste ou de titre se répercute sur les noms affichés des
+    versions, rekordbox.xml, les tags des fichiers (si « taguer les fichiers ») et les copies AIFF (si le dossier AIFF
+    est tenu à jour) ; l'ancienne cover copiée n'est jamais supprimée. Noté dans le Journal. Renvoie {ok, track}."""
+    require_idle()
+    cfg = load_config()
+    written, changes, unchanged = None, [], False
+    with LOCK:
+        require_idle()  # sous le verrou : une synchro ne peut pas démarrer entre ce contrôle et l'écriture
+        lib = load_lib()
+        t = find_track(lib, int(body["id"]))
+        if not t.get("hors_sc"):
+            raise ApiError("Ce son vient de SoundCloud : sa fiche ne se modifie pas ici")
+        merged = {"artist": t.get("artist") or "", "title": t.get("title") or "", "genre": t.get("genre") or "",
+                  "label": t.get("label") or "", "year": t.get("release_date") or "",
+                  "source_url": t.get("source_url") or ""}
+        for k in ("artist", "title", "genre", "label", "year", "source_url"):
+            if k in body:
+                merged[k] = body.get(k) or ""
+        f = _fiche(merged)
+        old_artist, old_title, old_cover = t.get("artist"), t.get("title"), t.get("cover_path")
+        old_versions = [(v["path"], v["name"]) for v in versions.of(t)]
+        fields = {"artist": f["artist"], "title": f["title"], "genre": f["genre"], "label": f["label"],
+                  "source_url": f["source_url"], "release_date": f["year"]}
+        changes = [f"{_FICHE_LABELS[k]} : « {t.get(k) or ''} » → « {v or ''} »"
+                   for k, v in fields.items() if t.get(k) != v]
+        kind, cover = _cover_choice(t, body)
+        cover_changed = kind == "set" or (kind == "none" and old_cover is not None)
+        if not changes and not cover_changed:
+            unchanged = True
+        else:
+            try:
+                new_cover = None
+                if kind == "set":
+                    written = _write_cover(cfg, {**t, "artist": f["artist"], "title": f["title"]}, cover)
+                    new_cover = str(written)
+                    changes.append(f"cover : {written.name}")
+                elif kind == "none" and old_cover is not None:
+                    changes.append("cover retirée")
+                t.update(fields)
+                t["name"] = label(f["artist"], f["title"])
+                if kind is not None:
+                    t["cover_path"] = new_cover
+                _propagate_fiche(cfg, lib, t, old_versions, old_artist, old_title)
+                derive(t)
+                save_lib(lib)
+            except Exception:
+                if written:  # la nouvelle cover n'est pas référencée : on l'efface
+                    try:
+                        written.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise
+    if unchanged:
+        return {"ok": True, "track": track_view(t, cfg)}
+    export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
+    log(f"Son hors SoundCloud modifié : {t['name']} (id {t['id']}) · " + " ; ".join(changes))
+    return {"ok": True, "track": track_view(t, cfg)}
+
+
+def _removal_info(t: dict) -> dict:
+    """Ce qu'un retrait de la liste perd et ce qu'il conserve, pour l'aperçu comme pour l'action réelle : la fiche
+    saisie (`lost`) et les fichiers liés (principal et autres versions), la cover copiée et les copies AIFF
+    (`remain`), tous laissés sur le disque."""
+    files = [p for p in [t.get("local_path"), *(t.get("alt_paths") or [])] if p]
+    cp = t.get("cover_path")
+    copies = list((t.get("mirror") or {}).values())
+    return {
+        "id": t["id"],
+        "name": t.get("name") or label(t.get("artist"), t.get("title")),
+        "lost": {"artist": t.get("artist"), "title": t.get("title"), "genre": t.get("genre"),
+                 "label": t.get("label"), "year": t.get("release_date"), "source_url": t.get("source_url"),
+                 "notes": t.get("notes") or ""},
+        "remain": {
+            "files": [{"path": p, "name": Path(p).name, "exists": Path(p).exists()} for p in files],
+            "cover": {"path": cp, "name": Path(cp).name, "exists": Path(cp).is_file()} if cp else None,
+            "copies": [{"path": c, "name": Path(c).name, "exists": Path(c).exists()} for c in copies],
+        },
+    }
+
+
+def api_remove(body: dict) -> dict:
+    """{id, preview?: true} : « Retirer de ma liste » sur un son hors SoundCloud. L'aperçu (défaut) ne touche à rien,
+    même pendant une synchro, et montre ce qui est perdu (`lost` : fiche saisie, notes) et ce qui reste (`remain` :
+    fichiers liés et autres versions qui repassent dans Fichiers non liés, cover copiée, copies AIFF). {preview: false}
+    recalcule sous le verrou, refusé pendant une synchro : le son quitte library.json (les références mortes à son id,
+    comme `twin_ok` sur d'autres sons, sont retirées) ; aucun fichier n'est supprimé ni déplacé. Noté dans le Journal.
+    Refusé pour un son SoundCloud. Renvoie {preview: true, …} ou {ok: true, preview: false, …}."""
+    preview = body.get("preview", True) is not False
+    if not preview:
+        require_idle()
+    with LOCK:
+        if not preview:
+            require_idle()  # sous le verrou : une synchro ne peut pas démarrer entre ce contrôle et l'écriture
+        lib = load_lib()
+        t = find_track(lib, int(body["id"]))
+        if not t.get("hors_sc"):
+            raise ApiError("Ce son n'est pas un son hors SoundCloud")
+        info = _removal_info(t)
+        if preview:
+            return {"preview": True, **info}
+        lib["tracks"] = [x for x in lib["tracks"] if x is not t]
+        for o in lib["tracks"]:  # « Pas un doublon » d'un autre son qui citait celui-ci : référence morte
+            if o.get("twin_ok"):
+                kept = [i for i in o["twin_ok"] if i != t["id"]]
+                if kept != o["twin_ok"]:
+                    o["twin_ok"] = kept
+        save_lib(lib)
+    export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
+    cover = info["remain"]["cover"]
+    log(f"Retiré de ta liste : « {info['name']} » (son hors SoundCloud : fiche saisie perdue, "
+        f"{len(info['remain']['files'])} fichier(s) conservé(s) dans le dossier de sons et repassés dans « Fichiers non "
+        f"liés »" + (f", cover conservée : {cover['name']}" if cover else "") + ")")
+    return {"ok": True, "preview": False, **info}

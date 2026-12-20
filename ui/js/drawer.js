@@ -25,6 +25,69 @@ function acquireText(t) {
     return `<p><b>Buy it</b> → store payant${p ? ` : <b>${esc(p.text)}</b>${p.what === "album" ? " pour l'album entier" : p.what === "sortie" ? " pour la sortie (WAV)" : ""}${p.from ? ", prix minimum : tu peux payer plus pour soutenir l'artiste" : ""}` : svcName(t, t.acquire_url) === "Beatport" ? " (Beatport ne donne pas ses prix aux applis)" : ""}.</p>${note}${storeLinks(t)}`; }
   return t.acquire_note ? `${note}${storeLinks(t)}` : `<p>Pas de Buy it ni de lien de DL : cherche ailleurs ou écris à l'artiste.</p>`;
 }
+/* Fiche d'un son hors SoundCloud : modifiable à tout moment (celle d'un son SoundCloud reste en lecture seule).
+   Artiste, titre, genre, label, année, lien d'origine ; cover conservée, prise au fichier, image du disque ou aucune.
+   La cover n'est copiée par le serveur qu'à l'enregistrement : un choix « image » sans chemin est refusé ici. */
+const hscInput = (id, label, v, extra = "") =>
+  `<label class="hsc-f"><span>${label}</span><input id="${id}" type="text" value="${esc(v || "")}" autocomplete="off" spellcheck="false" ${extra}></label>`;
+function hscFiche(t) {
+  const cp = t.cover_path, coverName = cp ? cp.split(/[\\/]/).pop() : "";
+  const keep = cp ? `<label class="hsc-opt"><input type="radio" name="dCover" id="dCovKeep" value="keep" checked><span>Garder la cover actuelle${coverName ? ` <span class="faint">${esc(coverName)}</span>` : ""}</span></label>` : "";
+  return `<form id="dHscForm" class="d-hsc-form">
+    <div class="hsc-grid">
+      ${hscInput("dArtist", "Artiste", t.artist, "required")}
+      ${hscInput("dTitle", "Titre", t.title, "required")}
+      ${hscInput("dGenre", "Genre", t.genre)}
+      ${hscInput("dLabel", "Label", t.label)}
+      ${hscInput("dYear", "Année", (t.release_date || "").slice(0, 4), 'inputmode="numeric" pattern="\\d{4}" maxlength="4" placeholder="AAAA" title="4 chiffres, par exemple 2021"')}
+      ${hscInput("dUrl", "Lien d'origine", t.source_url || "", 'placeholder="https://… (Bandcamp, YouTube…), facultatif"')}
+    </div>
+    <fieldset class="hsc-cover"><legend>Cover</legend>
+      ${keep}
+      <label class="hsc-opt${t.local_path ? "" : " off"}"><input type="radio" name="dCover" id="dCovFile" value="file"${t.local_path ? "" : " disabled"}><span>Celle du fichier${t.local_path ? "" : ' <span class="faint">(pas encore de fichier)</span>'}</span></label>
+      <label class="hsc-opt"><input type="radio" name="dCover" id="dCovImage" value="image"><span>Une image de mon disque</span></label>
+      <div class="hsc-img"><input id="dImg" type="text" placeholder="Chemin de l'image (JPEG, PNG, WebP)" aria-label="Chemin de l'image" spellcheck="false">
+        ${LIB.can_pick ? `<button class="btn sm" type="button" id="dPick">${ic("folder", "sm")}Parcourir…</button>` : ""}</div>
+      <label class="hsc-opt"><input type="radio" name="dCover" id="dCovNone" value="none"${cp ? "" : " checked"}><span>Aucune</span></label>
+    </fieldset>
+    <div class="hsc-act"><span class="bad" id="dErr" aria-live="polite"></span><span class="grow"></span>
+      <button class="btn btn-primary sm" type="submit" id="dSave">Enregistrer la fiche</button></div>
+  </form>
+  <div class="btns" style="margin-top:14px"><button class="btn sm" type="button" data-hsc-remove="${t.id}">${ic("x", "sm")}Retirer de ma liste</button></div>
+  <p class="set-note">La fiche est saisie à la main : la synchro ne la modifie jamais. « Retirer de ma liste » demande confirmation : la fiche saisie est perdue, les fichiers restent dans ton dossier de sons et la cover copiée est conservée.</p>`;
+}
+async function saveHsc(t, form) {
+  const val = id => ($("#" + id)?.value || "").trim();
+  const err = $("#dErr"), go = $("#dSave");
+  const cover = form.querySelector("input[name=dCover]:checked")?.value || "keep";
+  if (cover === "image" && !val("dImg")) { err.textContent = "Choisis l'image, ou une autre option de cover."; return; }
+  const body = {id: t.id, artist: val("dArtist"), title: val("dTitle"), genre: val("dGenre"), label: val("dLabel"),
+    year: val("dYear"), source_url: val("dUrl"), cover, ...(cover === "image" ? {image: val("dImg")} : {})};
+  go.disabled = true; go.textContent = "Enregistrement…"; err.textContent = "";
+  try { await api("/api/hors-sc-update", body); }
+  catch (ex) { err.textContent = ex.message; go.disabled = false; go.textContent = "Enregistrer la fiche"; return; }
+  toast("Fiche enregistrée");
+  INBOX = null;
+  try { await load(); } catch {}
+}
+/* « Retirer de ma liste » : l'aperçu du serveur d'abord (ce qui est perdu, ce qui reste), puis l'action recalculée. */
+async function removeHorsSc(t) {
+  let p;
+  try { p = await api("/api/hors-sc-remove", {id: t.id}); }
+  catch (e) { return toast(e.message, true); }
+  const l = p.lost || {};
+  const lost = [["Artiste", l.artist], ["Titre", l.title], ["Genre", l.genre], ["Label", l.label], ["Année", l.year],
+    ["Lien d'origine", l.source_url], ["Notes", l.notes]].filter(([, v]) => v).map(([k, v]) => `• ${k} : ${v}`).join("\n");
+  const files = p.remain.files.map(f => `• ${f.name}${f.exists ? "" : " (introuvable sur le disque)"}`).join("\n");
+  const cover = p.remain.cover ? `\nSa cover copiée reste dans le dossier des covers (${p.remain.cover.name}).` : "";
+  const copies = p.remain.copies?.length ? "\nSes copies du dossier AIFF restent aussi sur le disque." : "";
+  if (!confirm(`Retirer « ${p.name} » de ta liste ?\n\nLa fiche saisie est perdue :\n${lost || "• (vide)"}\n\n`
+    + `Aucun fichier n'est supprimé : ils restent dans ton dossier de sons et repassent dans « Fichiers non liés » :\n${files || "• aucun fichier lié"}${cover}${copies}`
+    + `\n\nC'est définitif : pour le retrouver dans ta liste, il faudra recréer le son ou lier le fichier.`)) return;
+  closeDrawer();
+  await act(() => api("/api/hors-sc-remove", {id: t.id, preview: false}),
+    r => `Retiré de ta liste : « ${r.name} » (fichiers et cover conservés)`);
+}
 /* path : fichier de la version à sélectionner (clic sur sa ligne) ; sans : la même version si le son est déjà ouvert,
    sinon la principale */
 function renderDrawer(id, path) {
@@ -73,22 +136,23 @@ function renderDrawer(id, path) {
     ${versionsSection(t)}
     ${(cur?.path || t.local_path) ? keySection(t, cur) : ""}
 
-    <section class="d-sec"><h3>Infos</h3>
+    ${t.hors_sc ? `<section class="d-sec"><h3>Fiche <span class="plt hsc">hors SoundCloud</span></h3>
+      <p class="muted" style="margin-top:0">Ajouté à la main le ${fmtDate(t.first_seen || t.created_at)}.</p>
+      ${hscFiche(t)}
+    </section>` : `<section class="d-sec"><h3>Infos</h3>
       <dl class="meta">
-        ${t.hors_sc ? `<dt>Ajouté</dt><dd><span class="plt hsc">hors SoundCloud</span> le ${fmtDate(t.first_seen)}</dd>
-        <dt>Lien d'origine</dt><dd>${t.page_url ? `<a ${ext(t.page_url)}>${esc(t.page_url)}</a>` : "—"}</dd>` : `
         <dt>Titre SC</dt><dd>${esc(t.name)}</dd>
-        <dt>Playlists</dt><dd>${t.playlists.map(p => esc(plTitle(p))).join(", ") || (t.manual ? '<span class="plt off">hors playlists</span>' : "—")}</dd>`}
+        <dt>Playlists</dt><dd>${t.playlists.map(p => esc(plTitle(p))).join(", ") || (t.manual ? '<span class="plt off">hors playlists</span>' : "—")}</dd>
         ${t.manual ? `<dt>Ajouté</dt><dd>à la main, le ${fmtDate(t.manual_at)}${offPl(t) ? `<div class="btns" style="margin-top:8px"><button class="btn sm" data-forget="${t.id}" title="Retire ce son de ta liste ; le fichier reste dans ton dossier de sons">${ic("x", "sm")}Retirer de ma liste</button></div>` : ""}</dd>` : ""}
         <dt>Durée</dt><dd>${fmtDur(t.duration || t.file?.duration)}</dd>
         <dt>Genre</dt><dd>${esc(t.genre || "—")}</dd>
         <dt>Label</dt><dd>${esc(t.label || "—")}</dd>
-        ${t.hors_sc ? `<dt>Année</dt><dd>${esc(t.release_date || "—")}</dd>` : `<dt>Upload</dt><dd>${fmtDate(t.created_at)}</dd>
-        <dt>Écoutes</dt><dd>${fmtNum(t.plays)} · ${fmtNum(t.likes)} likes</dd>`}
+        <dt>Upload</dt><dd>${fmtDate(t.created_at)}</dd>
+        <dt>Écoutes</dt><dd>${fmtNum(t.plays)} · ${fmtNum(t.likes)} likes</dd>
         ${t.tags ? `<dt>Tags</dt><dd>${esc(t.tags)}</dd>` : ""}
-        <dt>Cover</dt><dd>${t.cover_path ? `<a href="#" data-reveal="${esc(t.cover_path)}">${esc(t.cover_path.split(/[\\/]/).pop())}</a>` : `<span class="faint">${t.hors_sc ? "aucune" : "pas téléchargée"}</span>`}</dd>
+        <dt>Cover</dt><dd>${t.cover_path ? `<a href="#" data-reveal="${esc(t.cover_path)}">${esc(t.cover_path.split(/[\\/]/).pop())}</a>` : '<span class="faint">pas téléchargée</span>'}</dd>
       </dl>
-    </section>
+    </section>`}
 
     <section class="d-sec"><h3>Notes</h3>
       <textarea id="notes" placeholder="ex : demandé à l'artiste, acheté sur Bandcamp, version extended ailleurs…">${esc(t.notes || "")}</textarea>
@@ -102,6 +166,20 @@ function renderDrawer(id, path) {
   wirePassage(t, cur);
   $("#ign").addEventListener("change", e => update(t.id, {ignored: e.target.checked}));
   $("#want")?.addEventListener("change", e => setWanted(t.id, e.target.checked));
+  const form = $("#dHscForm");
+  if (form) {
+    form.addEventListener("submit", e => { e.preventDefault(); saveHsc(t, form); });
+    form.addEventListener("input", e => {
+      if (e.target.id === "dImg") { const r = form.querySelector('input[name=dCover][value=image]'); if (r) r.checked = true; }
+    });
+    form.addEventListener("click", async e => {
+      if (!e.target.closest("#dPick")) return;
+      try {
+        const r = await api("/api/pick-image", {});
+        if (r.path) { $("#dImg").value = r.path; form.querySelector('input[name=dCover][value=image]').checked = true; }
+      } catch (err) { toast(err.message, true); }
+    });
+  }
   $$("tr.sel").forEach(r => r.classList.remove("sel"));
   $$(`tr[data-id="${id}"]`).forEach(r => { if (r.dataset.path === undefined || r.dataset.path === openPath(t)) r.classList.add("sel"); });
 }
