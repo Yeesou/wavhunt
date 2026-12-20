@@ -416,8 +416,11 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
   with a message). To place the time 1 exactly on a kick, arm **Placer le temps 1** (in the *Calage* card): a line
   marked `1` follows the mouse over the zoomed waveform and a click without dragging puts the time 1 exactly there
   (same BPM), then the button disarms itself; dragging the waveform still works while armed, Escape disarms the
-  button first (a second Escape
-  closes the editor), and Ctrl+Z undoes the placement. Without it armed, a plain click never changes the grid.
+  button first (a second Escape closes the editor), and Ctrl+Z undoes the placement. Without it armed, a plain click
+  never changes the grid.
+  The **Son** and **Métronome** sliders in the *Écoute* card set the sound and metronome volumes separately (shown in
+  %, remembered across openings and independent of the player's volume); moving them is heard at once during
+  playback, including clicks already scheduled.
   Fine-tune the *Calage*: ±1/±10 ms (arrow keys), half a beat, BPM ±0.01, round, ÷2/×2 (the beat nearest the
   playhead stays put), which beat is the first of the bar (Alt+click a beat), Ctrl+Z to undo. **Enregistrer** writes
   the grid to `rekordbox.xml` and the BPM to the file (when tags are written; a file locked by rekordbox keeps its
