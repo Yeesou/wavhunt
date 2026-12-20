@@ -233,18 +233,7 @@ def api_segment(tid: int, start: float = 0.0, dur: float = SEGMENT_MAX_S, whole:
     else:
         dur = max(1.0, min(float(dur), SEGMENT_MAX_S))
         try:
-            with sf.SoundFile(str(p)) as f:
-                sr, frames = f.samplerate, f.frames
-                if frames < UNKNOWN_FRAMES:
-                    total = frames / sr
-                    a = max(0, min(int(float(start) * sr), frames))
-                    f.seek(a)
-                    data = f.read(int(dur * sr), dtype="int16", always_2d=True)[:, :2]
-            if frames >= UNKNOWN_FRAMES:  # FLAC sans durée dans l'en-tête : lu en entier (≈ 0,3 s), puis découpé
-                data_all, sr = sf_stream(p, "int16")
-                total = len(data_all) / sr
-                a = max(0, min(int(float(start) * sr), len(data_all)))
-                data = data_all[a:a + int(dur * sr), :2]
+            data, sr, total = _read_soundfile(p, float(start), dur)
         except Exception as e:  # m4a, aac, opus… : ffmpeg, comme l'analyse (keydetect.load_mono, 44,1 kHz)
             data, sr, total = _segment_ffmpeg(p, float(start), dur, e)
     buf = io.BytesIO()
@@ -264,17 +253,37 @@ def _stereo_int16(data):
     return np.ascontiguousarray(data, dtype="<i2")
 
 
+def _read_soundfile(p: Path, start: float | None = None, dur: float | None = None):
+    """Lit le fichier avec soundfile, en entier (`start=None`) ou une fenêtre de `dur` secondes depuis `start`.
+    Renvoie (trames int16 2D, fréquence, durée totale). Un FLAC sans longueur dans l'en-tête est lu en entier par
+    sf_stream puis découpé ; la fenêtre est tronquée à deux canaux (le mode « son entier » duplique un canal et
+    normalise les trames lui-même)."""
+    import soundfile as sf
+    with sf.SoundFile(str(p)) as f:
+        sr, frames = f.samplerate, f.frames
+        if frames < UNKNOWN_FRAMES:
+            total = frames / sr
+            if start is None:
+                data = f.read(dtype="int16", always_2d=True)
+            else:
+                a = max(0, min(int(float(start) * sr), frames))
+                f.seek(a)
+                data = f.read(int(dur * sr), dtype="int16", always_2d=True)[:, :2]
+            return data, sr, total
+    # FLAC sans durée dans l'en-tête : lu en entier (≈ 0,3 s), puis découpé
+    data, sr = sf_stream(p, "int16")
+    total = len(data) / sr
+    if start is not None:
+        a = max(0, min(int(float(start) * sr), len(data)))
+        data = data[a:a + int(dur * sr), :2]
+    return data, sr, total
+
+
 def _segment_whole(p: Path):
     """Le son entier décodé (tableau int16 trames × 2, fréquence, durée) : soundfile d'abord, y compris sans longueur
     dans l'en-tête (sf_stream), puis ffmpeg pour les formats qu'il ne lit pas. Aucune limite de durée."""
-    import soundfile as sf
     try:
-        with sf.SoundFile(str(p)) as f:
-            sr, frames = f.samplerate, f.frames
-            if frames < UNKNOWN_FRAMES:
-                data = f.read(dtype="int16", always_2d=True)
-            else:
-                data, sr = sf_stream(p, "int16")
+        data, sr, _total = _read_soundfile(p)
     except Exception as e:
         return _whole_ffmpeg(p, e)
     if not len(data):
@@ -284,46 +293,52 @@ def _segment_whole(p: Path):
     return data, sr, len(data) / sr
 
 
-def _whole_ffmpeg(p: Path, why: Exception):
+def _grid_decode_error(why: Exception) -> ApiError:
+    """Le message unique des échecs ffmpeg de l'éditeur de grille (ffmpeg absent, code de retour ou sortie vide)."""
+    return ApiError(f"Lecture du fichier impossible pour l'éditeur de grille : {why}")
+
+
+def _ffmpeg_pcm(p: Path, why: Exception, start: float | None = None, dur: float | None = None):
+    """Décode avec ffmpeg en int16 stéréo à REF_SR : tout le fichier (`start=None`) ou une fenêtre de `dur` secondes
+    depuis `start`. Une seule construction de commande et un seul contrôle d'erreur pour les deux modes."""
     import numpy as np
     from .keydetect import REF_SR
     exe = ffmpeg_exe()
     if not exe:
-        raise ApiError(f"Lecture du fichier impossible pour l'éditeur de grille : {why}")
-    cmd = [str(exe), "-v", "error", "-nostdin", "-i", str(p), "-map", "0:a:0", "-ac", "2", "-ar", str(REF_SR),
-           "-f", "s16le", "-acodec", "pcm_s16le", "-"]
+        raise _grid_decode_error(why)
+    cmd = [str(exe), "-v", "error", "-nostdin"]
+    if start is None:
+        cmd += ["-i", str(p)]
+    else:
+        # recherche rapide 2 s avant, puis coupe exacte après décodage : sans ce préchauffage, les premières trames
+        # AAC après la recherche sont fausses (vérifié : mêmes échantillons que le décodage complet de l'analyse)
+        start = max(0.0, start)
+        pre = max(0.0, start - 2.0)
+        cmd += ["-ss", f"{pre:.3f}", "-i", str(p), "-ss", f"{start - pre:.3f}", "-t", f"{dur:.3f}"]
+    cmd += ["-map", "0:a:0", "-ac", "2", "-ar", str(REF_SR), "-f", "s16le", "-acodec", "pcm_s16le", "-"]
     kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
     if r.returncode != 0 or not r.stdout:
-        raise ApiError(f"Lecture du fichier impossible pour l'éditeur de grille : {why}")
+        raise _grid_decode_error(why)
     data = np.frombuffer(r.stdout[:len(r.stdout) // 4 * 4], dtype="<i2").reshape(-1, 2)
     if not len(data):
-        raise ApiError(f"Lecture du fichier impossible pour l'éditeur de grille : {why}")
-    return data, REF_SR, len(data) / REF_SR
+        raise _grid_decode_error(why)
+    return data, REF_SR
+
+
+def _whole_ffmpeg(p: Path, why: Exception):
+    data, sr = _ffmpeg_pcm(p, why)
+    return data, sr, len(data) / sr
 
 
 def _segment_ffmpeg(p: Path, start: float, dur: float, why: Exception):
-    import numpy as np
-    from .keydetect import REF_SR
-    exe = ffmpeg_exe()
-    if not exe:
-        raise ApiError(f"Lecture du fichier impossible pour l'éditeur de grille : {why}")
-    # recherche rapide 2 s avant, puis coupe exacte après décodage : sans ce préchauffage, les premières trames AAC
-    # après la recherche sont fausses (vérifié : mêmes échantillons que le décodage complet de l'analyse)
-    start = max(0.0, start)
-    pre = max(0.0, start - 2.0)
-    cmd = [str(exe), "-v", "error", "-nostdin", "-ss", f"{pre:.3f}", "-i", str(p), "-ss", f"{start - pre:.3f}",
-           "-t", f"{dur:.3f}", "-map", "0:a:0", "-ac", "2", "-ar", str(REF_SR), "-f", "s16le", "-acodec", "pcm_s16le", "-"]
-    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
-    if r.returncode != 0 or not r.stdout:
-        raise ApiError(f"Lecture du fichier impossible pour l'éditeur de grille : {why}")
+    data, sr = _ffmpeg_pcm(p, why, start, dur)
     try:
         import mutagen
         total = float(mutagen.File(str(p)).info.length)
     except Exception:
         total = 0.0
-    return np.frombuffer(r.stdout[:len(r.stdout) // 4 * 4], dtype="<i2").reshape(-1, 2), REF_SR, total
+    return data, sr, total
 
 
 def api_grid(body: dict) -> dict:
