@@ -196,10 +196,10 @@ function gridMoveHead(t) {
   gridSetSpan(GE.view ? GE.view.b - GE.view.a : GRID_WIDE_BARS * 4 * GE.model.period);
 }
 
-function syncControls() {
+function syncControls(force = false) {  // force : réécrit le champ BPM même s'il a le focus (validation)
   if (!GE) return;
-  const m = GE.model;
-  $("#geBpm").value = (+m.bpm.toFixed(3)).toString();
+  const m = GE.model, bpmEl = $("#geBpm");
+  if (force || document.activeElement !== bpmEl) bpmEl.value = (+m.bpm.toFixed(3)).toString();
   $("#geBar").textContent = `premier temps du fichier = temps ${m.beatNum(m.firstBeat())}`;
   const unsure = GE.src0 === "auto" && !GE.t.grid.sure;
   $("#geState").innerHTML = m.dirty ? "<b>Modifiée</b> : pas encore enregistrée"
@@ -536,7 +536,11 @@ gridDlg.addEventListener("click", async e => {
 gridDlg.addEventListener("change", e => {
   if (!GE) return;
   if (e.target.id === "geLoop") { gridRestart(); return; }
-  if (e.target.id === "geBpm") { const v = parseFloat(String(e.target.value).replace(",", ".")); if (isFinite(v)) bpmOp(() => GE.model.setBpm(v, gridAnchor())); else syncControls(); }
+  if (e.target.id === "geBpm") {
+    const v = parseFloat(String(e.target.value).replace(",", "."));
+    if (isFinite(v)) bpmOp(() => GE.model.setBpm(v, gridAnchor()));
+    syncControls(true);  // BPM refusé ou champ invalidé : on réaffiche la valeur du modèle
+  }
 });
 gridDlg.addEventListener("input", e => {
   if (!GE) return;
@@ -585,8 +589,7 @@ gridDlg.addEventListener("pointerdown", e => {
   if (!r.width) return;
   if (GE.armed) GE.armX = Math.max(0, Math.min(r.width, e.clientX - r.left));
   gridDrag = {x0: e.clientX, r, span: GE.view.b - GE.view.a, head0: GE.playhead, moved: false, alt: e.altKey,
-              wasPlaying: !!GE.play, stopped: false,
-              time0: GE.view.a + (e.clientX - r.left) / r.width * (GE.view.b - GE.view.a)};
+              wasPlaying: !!GE.play, stopped: false};
   if (GE.armed) gridDraw();
   try { e.target.setPointerCapture(e.pointerId); } catch {}
 });
@@ -619,10 +622,12 @@ function gridRelease(e, lost) {
   gridDrag = null;
   if (!d || !GE?.buf) return;
   if (d.stopped) return gridPlay();  // le son reprend depuis la nouvelle position
+  if (d.ov) return;  // clic dans la vue d'ensemble : ne pose jamais le temps 1 et ne désarme pas le bouton
   if (d.moved) return gridDraw();
   if (lost) { if (GE.armed) { GE.armX = null; gridDraw(); } return; }
   if (GE.armed) {  // « Placer le temps 1 » armé : un clic sans glisser pose le temps 1 au point du clic, puis désarme
-    const t = Math.max(0, Math.min(GE.dur || 0, d.time0));
+    const span = GE.view.b - GE.view.a;  // vue courante : pendant la lecture, l'onde a défilé depuis l'appui
+    const t = Math.max(0, Math.min(GE.dur || 0, GE.view.a + (e.clientX - d.r.left) / d.r.width * span));
     GE.armed = false; GE.armX = null;
     return gridOp(() => GE.model.placeBeatOneAt(t));
   }
