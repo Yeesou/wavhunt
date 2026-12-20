@@ -204,6 +204,142 @@ test("temps 1 un temps plus tôt ou plus tard, et Alt+clic sur un temps", () => 
   same(b.history.length, 1);
 });
 
+test("tap tempo : moyenne des taps, application au 4e tap, ancrage sur la tête de lecture et série après 2 s", () => {
+  const m = new GridModel({bpm: 150, inizio: 0.25, battito: 2});
+  const anchor = 1.3, k = m.beatNear(anchor), locked = m.beatTime(k), num = m.beatNum(k);
+
+  // 1 à 3 taps : la grille ne change pas, mais la série compte les taps et calcule le BPM en cours
+  same(m.tap(1000, anchor), null);
+  same(m.bpm, 150);
+  same(m.inizio, 0.25);
+  same(m.history.length, 0);
+  same(m.tapCount, 1);
+  same(m.tapBpm, null);
+
+  m.tap(1500, anchor);
+  same(m.bpm, 150);
+  same(m.inizio, 0.25);
+  same(m.history.length, 0);
+  same(m.tapCount, 2);
+  near(m.tapBpm, 120, 1e-9, "BPM en cours après 2 taps");
+
+  m.tap(2000, anchor);
+  same(m.bpm, 150);
+  same(m.inizio, 0.25);
+  same(m.history.length, 0);
+  same(m.tapCount, 3);
+  near(m.tapBpm, 120, 1e-9, "BPM en cours après 3 taps");
+
+  // 4e tap à 500 ms d'écart : 120,0 BPM s'applique, ancré sur la tête de lecture
+  same(m.tap(2500, anchor), "BPM tapé : 120.0");
+  same(m.bpm, 120);
+  same(m.history.length, 1);
+  same(m.dirty, true);
+  near(m.beatTime(k), locked, 1e-12, "le temps sous la tête de lecture reste en place");
+  same(m.beatNum(k), num);
+  same(m.tapCount, 4);
+  near(m.tapBpm, 120, 1e-9);
+
+  // 5e tap de la même série : le BPM moyen se précise, sans nouvelle entrée d'historique
+  same(m.tap(3300, anchor), "BPM tapé : 104.3");  // 60000 × 4 / 2300 = 104,3478…
+  same(m.bpm, 104.3);
+  near(m.beatTime(k), locked, 1e-12, "toujours ancré sur la tête de lecture");
+  same(m.history.length, 1, "un seul historique pour toute la série");
+  same(m.tapCount, 5);
+  near(m.tapBpm, 104.3, 1e-9);
+
+  // intervalles irréguliers : moyenne de tous les intervalles, arrondie au dixième
+  const irr = new GridModel({bpm: 150, inizio: 0.1, battito: 1});
+  for (const ms of [0, 450, 1000, 1400]) irr.tap(ms, 1);
+  same(irr.bpm, 128.6);  // 60000 × 3 / 1400 = 128,5714…
+
+  // exactement 2 s : même série ; plus de 2 s : nouvelle série
+  const edge = new GridModel({bpm: 150, inizio: 0, battito: 1});
+  edge.tap(0, 0);
+  edge.tap(500, 0);
+  edge.tap(1000, 0);
+  same(edge.tap(3000, 0), "BPM tapé : 60.0");  // 2000 ms exactement : même série, 60000 × 3 / 3000
+  same(edge.bpm, 60);
+
+  const g = new GridModel({bpm: 150, inizio: 0, battito: 1});
+  for (const ms of [0, 500, 1000, 1500]) g.tap(ms, 1);
+  same(g.bpm, 120);
+  same(g.history.length, 1);
+  same(g.tap(3501, 1), null);  // 2001 ms sans tap : la série repart de zéro
+  same(g.tapCount, 1);
+  same(g.tapBpm, null);
+  same(g.bpm, 120);
+  same(g.history.length, 1);
+  same(g.tap(3901, 1), null);
+  same(g.tap(4301, 1), null);
+  same(g.tap(4701, 1), "BPM tapé : 150.0");
+  same(g.bpm, 150);
+  same(g.history.length, 2, "le premier BPM de la nouvelle série ajoute une entrée");
+});
+
+test("tap tempo : hors limites refusé avec message, et un seul Ctrl+Z ramène le BPM d'avant la série", () => {
+  // trop lent : 1600 ms d'écart = 37,5 BPM
+  const slow = new GridModel({bpm: 150, inizio: 0.2, battito: 3});
+  slow.tap(0, 0);
+  slow.tap(1600, 0);
+  slow.tap(3200, 0);
+  same(slow.tap(4800, 0), "37.5 BPM : hors limites (40 à 300)");
+  same(slow.bpm, 150);
+  same(slow.inizio, 0.2);
+  same(slow.battito, 3);
+  same(slow.history.length, 0);
+  same(slow.dirty, false);
+
+  // trop rapide : 100 ms d'écart = 600,0 BPM
+  const fast = new GridModel({bpm: 150, inizio: 0.2, battito: 3});
+  fast.tap(0, 0);
+  fast.tap(100, 0);
+  fast.tap(200, 0);
+  same(fast.tap(300, 0), "600.0 BPM : hors limites (40 à 300)");
+  same(fast.bpm, 150);
+  same(fast.inizio, 0.2);
+  same(fast.history.length, 0);
+  same(fast.dirty, false);
+
+  // un seul « annuler » ramène le BPM d'avant la série, même après plusieurs taps appliqués
+  const u = new GridModel({bpm: 150, inizio: 0.25, battito: 2});
+  const anchor = 1.3;
+  for (const ms of [0, 500, 1000, 1500]) u.tap(ms, anchor);
+  same(u.bpm, 120);
+  same(u.history.length, 1);
+  u.tap(2100, anchor);  // 60000 × 4 / 2100 = 114,2857… → 114,3
+  same(u.bpm, 114.3);
+  same(u.history.length, 1, "les taps suivants de la série ne poussent pas d'historique");
+  same(u.undo(), "Modification annulée");
+  same(u.bpm, 150);
+  near(u.inizio, 0.25, 1e-12);
+  same(u.battito, 2);
+  same(u.history.length, 0);
+  same(u.dirty, false);
+  same(u.tapCount, 0, "l'annulation referme la série");
+
+  // après une annulation, une nouvelle série repousse une entrée et s'annule à nouveau d'un coup
+  for (const ms of [5000, 5500, 6000, 6500]) u.tap(ms, anchor);
+  same(u.bpm, 120);
+  same(u.history.length, 1);
+  same(u.undo(), "Modification annulée");
+  same(u.bpm, 150);
+  same(u.history.length, 0);
+
+  // fin de série explicite (l'éditeur la vide après 2 s sans tap) : les taps suivants repartent de zéro
+  const c = new GridModel({bpm: 150});
+  c.tap(0, 0);
+  c.tap(500, 0);
+  same(c.tapCount, 2);
+  near(c.tapBpm, 120, 1e-9);
+  c.clearTaps();
+  same(c.tapCount, 0);
+  same(c.tapBpm, null);
+  c.tap(1000, 0);
+  same(c.tapCount, 1);
+  same(c.tapBpm, null);
+});
+
 test("placer le temps 1 à un instant : un temps tombe à cet instant, numéro 1, BPM inchangé, annulable", () => {
   const m = new GridModel({bpm: 128, inizio: 0.2, battito: 3});
   const P = m.period, t = 4.321;
