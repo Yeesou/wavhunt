@@ -39,6 +39,13 @@ test("chargement dans la page (variable globale GridModel) et dans node", () => 
   assert.equal(typeof BrowserGrid, "function");
   assert.equal(typeof BrowserGrid.GridMetronome, "function");
   assert.equal(typeof BrowserGrid.GridOverview, "function");
+  assert.equal(BrowserGrid.TAP_GAP_MS, 2000);
+  assert.equal(BrowserGrid.fmtBpm(128), "128");
+  assert.equal(BrowserGrid.fmtBpm(128.5), "128.50");
+  assert.equal(BrowserGrid.fmtBpm(128.0004), "128");
+  assert.equal(BrowserGrid.fmtBpm(null), "");
+  assert.equal(GridModel.TAP_GAP_MS, 2000);
+  assert.equal(GridModel.fmtBpm(128.456), "128.46");
   const g = new BrowserGrid({bpm: 140, inizio: 0.1, battito: 2});
   near(g.beatTime(1), 0.1 + 60 / 140);
   const index = fs.readFileSync(path.join(__dirname, "..", "ui", "index.html"), "utf8");

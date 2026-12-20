@@ -3,7 +3,7 @@
 
     node tests/test_sheet_versions.js
 
-Charge les vrais ui/js/core.js, ui/js/tracks.js et ui/js/drawer.js dans un contexte isolé (node:vm), avec une page
+Charge les vrais ui/js/core.js, ui/js/grid-model.js, ui/js/tracks.js et ui/js/drawer.js dans un contexte isolé (node:vm), avec une page
 factice : chaque élément demandé par l'interface ($("#drawer")…) garde ce qu'on y écrit. La bibliothèque est celle que
 renvoie l'API (/api/library). Les appels à l'API, la confirmation et le rechargement sont remplacés par des fonctions
 qui notent ce qu'elles reçoivent : aucun fichier n'est lu ni écrit, aucun appel réseau. Sort avec un code non nul si
@@ -45,7 +45,7 @@ const ctx = vm.createContext({
   act: async (fn, okMsg) => { CALLS.act++; const r = await fn(); CALLS.ok = typeof okMsg === "function" ? okMsg(r) : okMsg; },  // app.js
   update() {}, setWanted() {}, showPassage() {}, playTrack() {},
 });
-for (const f of ["core.js", "tracks.js", "drawer.js"]) {
+for (const f of ["grid-model.js", "core.js", "tracks.js", "drawer.js"]) {
   const file = path.join(__dirname, "..", "ui", "js", f);
   vm.runInContext(fs.readFileSync(file, "utf8"), ctx, {filename: file});
 }
