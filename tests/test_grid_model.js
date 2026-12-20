@@ -204,6 +204,26 @@ test("temps 1 un temps plus tôt ou plus tard, et Alt+clic sur un temps", () => 
   same(b.history.length, 1);
 });
 
+test("placer le temps 1 à un instant : un temps tombe à cet instant, numéro 1, BPM inchangé, annulable", () => {
+  const m = new GridModel({bpm: 128, inizio: 0.2, battito: 3});
+  const P = m.period, t = 4.321;
+  same(m.placeBeatOneAt(t), "Temps 1 placé à 4.321 s");
+  same(m.bpm, 128);
+  near(m.beatTime(0), t, 0, "un temps tombe exactement à l'instant cliqué");
+  same(m.beatNum(0), 1, "ce temps est le temps 1");
+  same(m.battito, 1);
+  for (const k of [-3, -1, 1, 4, 9]) near(m.beatTime(k), t + k * P, 1e-12, `temps ${k} espacé du BPM`);
+  same(m.history.length, 1);
+  same(m.dirty, true);
+
+  same(m.undo(), "Modification annulée");
+  same(m.bpm, 128);
+  near(m.inizio, 0.2, 0, "calage restauré");
+  same(m.battito, 3);
+  same(m.history.length, 0);
+  same(m.dirty, false);
+});
+
 test("annuler et revenir à l'analyse", () => {
   const auto = {bpm: 130, inizio: 0.15, battito: 2, sure: true, src: "auto"};
   const m = new GridModel(auto);
