@@ -602,8 +602,9 @@ tests/            scripts run on throwaway data (python tests/test_waveform.py, 
                   test_export_versions.py, test_remixes.py, test_library_versions.py, test_mix_names.py,
                   test_missing_main.py, test_hors_sc.py; node tests/test_list_rows.js for the list's rows,
                   the track sheet and Doublons, node tests/test_sheet_versions.js for the sheet's Versions
-                  section, node --test tests/test_grid_model.js for the beatgrid model), PASS/FAIL count,
-                  non-zero exit on failure
+                  section, node --test tests/test_grid_model.js for the beatgrid model, node tests/test_grid_ui.mjs
+                  for the beatgrid editor in headless Chrome), PASS/FAIL count, non-zero exit on failure
+tests/ui/         browser harness for tests/test_grid_ui.mjs: throwaway fixtures, headless Chrome, CDP client
 ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)
@@ -615,6 +616,21 @@ branding/         logo sources and exports
 
 There is no build step for the interface: `index.html` loads the scripts in order as plain `<script defer>` files that
 share one global scope, and `app.js` starts the app. A change shows up the next time the page loads.
+
+### Browser recette of the beatgrid editor
+
+`node tests/test_grid_ui.mjs` plays the beatgrid editor's key scenarios in headless Chrome: loading fixtures, the
+waveform and overview, playback and its Web Audio graph, Son/Métronome volumes, tap tempo, BPM typing during playback,
+placing beat 1, saving and closing. It requires Google Chrome (found in the usual install locations; set `CHROME_PATH`
+to `chrome.exe` if yours is elsewhere), Python with Wavhunt's dependencies (`soundfile` writes the FLAC fixture; MP3
+is generated when an encoder is available, otherwise reported as `SKIP` and never counted as a pass) and Node 22 or
+newer. There is nothing to install with npm.
+
+The script creates a throwaway folder, starts `python manager.py serve` on a free port with `WAVHUNT_DATA` pointing to
+it, generates its own WAV 44.1 kHz / 48 kHz, FLAC and optional MP3 fixtures there, and drives a temporary Chrome profile
+over the DevTools protocol with real mouse and keyboard events. The server, Chrome, profile and folder are cleaned up
+when it ends, failures included, and your real library and audio files are never read or modified. It prints a
+`N PASS, M FAIL` count and exits non-zero on any failure or when Chrome is missing.
 
 ## Building a release
 
