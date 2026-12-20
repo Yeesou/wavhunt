@@ -9,7 +9,9 @@
    entend un « flam ». Une modification de la grille pendant la lecture reprogramme les clics à venir. Dans la carte
    BPM, TAP (ou la touche T hors saisie dans un champ) tape le tempo : moyenne de la série, appliquée dès le 4e tap
    arrondie au dixième et ancrée sur la tête de lecture, série relancée après 2 s sans tap, une seule annulation par
-   série.
+   série. Le son et les clics passent chacun par leur gain (curseurs Son et Métronome de la carte Écoute,
+   mémorisés séparément dans le stockage local, indépendants du volume du lecteur) : un changement s'entend tout de
+   suite, y compris pour les clics déjà programmés.
    Au-dessus, la vue d'ensemble montre le son entier avec la forme d'onde servie au lecteur (même rendu, tous formats ;
    un trait si elle n'est pas disponible), la tête de lecture et la zone affichée par l'onde zoomée ; un clic ou un
    glisser dedans y amène la tête de lecture (pendant la lecture, le son reprend depuis la nouvelle position).
@@ -27,8 +29,14 @@ const GRID_MIN_SPAN = 0.2;   // zoom maximal : 0,2 s affichées
 const GRID_LOOP_BEATS = 16;  // « en boucle » : 4 mesures
 const GRID_CLICK_HORIZON = 1.2;  // fenêtre glissante des clics programmés (secondes d'horloge Web Audio)
 const GRID_CLICK_TICK = 250;     // période de programmation (ms)
+const GRID_VOL_DEFAULT = 0.8;    // volumes du son et du métronome dans l'éditeur (0 à 1)
+const GRID_VOL_KEYS = {sound: "gridSoundVolume", metronome: "gridMetronomeVolume"};  // clés distinctes de celles du lecteur
+const gridClampVol = v => typeof v === "number" && isFinite(v) ? Math.max(0, Math.min(1, Math.round(v * 100) / 100)) : GRID_VOL_DEFAULT;
+const GRID_VOL = {sound: gridClampVol(store.get(GRID_VOL_KEYS.sound, GRID_VOL_DEFAULT)),
+                  metronome: gridClampVol(store.get(GRID_VOL_KEYS.metronome, GRID_VOL_DEFAULT))};
 let GE = null;               // état de l'éditeur
 let gridCtx = null;          // AudioContext (réutilisé)
+let gridNodes = null;        // gains Web Audio du son et du métronome (recréés avec l'AudioContext)
 let gridDrag = null;         // glisser en cours sur l'onde
 let gridTapTimer = 0;        // fin de la série de taps après 2 s sans tap
 
@@ -46,7 +54,7 @@ function openGrid(t) {
     <div class="dlg-head"><div><h2 id="gridDlgT">Caler la grille</h2>
       <div class="dlg-file">${ic("disc", "sm")}<b>${esc(t.artist)} - ${esc(t.title)}</b><span class="num" id="geSrc"></span></div></div>
       <button class="btn-icon" data-ge="close" aria-label="Fermer (Échap)">${ic("x")}</button></div>
-    <p class="ge-help"><b>Écouter</b> (ou <kbd>Espace</kbd>) joue depuis la tête de lecture ; l'onde défile dessous. <kbd>En boucle</kbd> reboucle sur 4 mesures (16 temps) à partir du départ, sinon la lecture va jusqu'à la fin du son. Si la grille est juste, chaque clic tombe <b>pile sur le kick</b>. <b>Glisse l'onde</b> (à gauche : avance, à droite : recule) pour te déplacer sur tout le son, même pendant la lecture : le son se coupe pendant le glisser et reprend au relâchement depuis la nouvelle position. La <b>vue d'ensemble</b>, en haut, montre le son entier : la ligne blanche est la tête de lecture, et le cadre de la zone affichée entoure la partie du son montrée en dessous. <b>Clique ou glisse dedans</b> pour y amener la tête de lecture (pendant la lecture, elle reprend depuis là). <b>Molette</b> : zoom autour de la tête de lecture, <b>Vue large</b> : ≈ 16 mesures, <b>Loupe</b> : 2 temps. Un clic sans glisser ne modifie jamais la grille, sauf avec <b>Placer le temps 1</b> armé : une ligne marquée « 1 » suit la souris sur l'onde et un clic pose le temps 1 exactement là, puis désarme le bouton (glisser l'onde reste possible ; <kbd>Échap</kbd> désarme d'abord). La carte <b>Calage</b> : <kbd>←</kbd> <kbd>→</kbd> décale la grille de 1 ms (<kbd>Maj</kbd> : 10 ms), <kbd>Alt</kbd>+clic sur un temps : en faire le temps 1, <kbd>Ctrl</kbd>+<kbd>Z</kbd> : annuler, <kbd>Échap</kbd> : désarmer ou fermer. Carte <b>BPM</b> : <b>TAP</b> ou <kbd>T</kbd> tape le tempo au rythme du son ; la moyenne des taps s'applique dès le 4e tap, arrondie au dixième et ancrée sur la tête de lecture, et la série repart après 2 s sans tap.</p>
+    <p class="ge-help"><b>Écouter</b> (ou <kbd>Espace</kbd>) joue depuis la tête de lecture ; l'onde défile dessous. <kbd>En boucle</kbd> reboucle sur 4 mesures (16 temps) à partir du départ, sinon la lecture va jusqu'à la fin du son. Si la grille est juste, chaque clic tombe <b>pile sur le kick</b>. <b>Glisse l'onde</b> (à gauche : avance, à droite : recule) pour te déplacer sur tout le son, même pendant la lecture : le son se coupe pendant le glisser et reprend au relâchement depuis la nouvelle position. La <b>vue d'ensemble</b>, en haut, montre le son entier : la ligne blanche est la tête de lecture, et le cadre de la zone affichée entoure la partie du son montrée en dessous. <b>Clique ou glisse dedans</b> pour y amener la tête de lecture (pendant la lecture, elle reprend depuis là). <b>Molette</b> : zoom autour de la tête de lecture, <b>Vue large</b> : ≈ 16 mesures, <b>Loupe</b> : 2 temps. Un clic sans glisser ne modifie jamais la grille, sauf avec <b>Placer le temps 1</b> armé : une ligne marquée « 1 » suit la souris sur l'onde et un clic pose le temps 1 exactement là, puis désarme le bouton (glisser l'onde reste possible ; <kbd>Échap</kbd> désarme d'abord). La carte <b>Calage</b> : <kbd>←</kbd> <kbd>→</kbd> décale la grille de 1 ms (<kbd>Maj</kbd> : 10 ms), <kbd>Alt</kbd>+clic sur un temps : en faire le temps 1, <kbd>Ctrl</kbd>+<kbd>Z</kbd> : annuler, <kbd>Échap</kbd> : désarmer ou fermer. Carte <b>BPM</b> : <b>TAP</b> ou <kbd>T</kbd> tape le tempo au rythme du son ; la moyenne des taps s'applique dès le 4e tap, arrondie au dixième et ancrée sur la tête de lecture, et la série repart après 2 s sans tap. Carte <b>Écoute</b> : les curseurs <b>Son</b> et <b>Métronome</b> règlent chacun leur volume (en %, mémorisé, indépendant du volume du lecteur), même pendant la lecture.</p>
     <div class="ge-ov" id="geOv" title="Vue d'ensemble : clique ou glisse pour amener la tête de lecture"><canvas id="geOvCv"></canvas></div>
     <div class="ge-wave"><canvas id="geCv"></canvas><div class="ge-load" id="geLoad">Chargement du son…</div></div>
     <div class="ge-zoom"><button class="btn sm" data-ge="wide">Vue large</button><button class="btn sm" data-ge="loupe">Loupe (2 temps)</button>
@@ -56,7 +64,11 @@ function openGrid(t) {
     <div class="ge-ctl">
       <div class="ge-grp"><span class="ge-lbl">Écoute</span>
         <button class="btn btn-primary sm" data-ge="play" id="gePlay" title="Écouter depuis la tête de lecture (Espace)">${ic("play", "sm")}Écouter</button>
-        <label class="chk" title="Reboucler sur 4 mesures (16 temps) à partir du point de départ"><input type="checkbox" id="geLoop" checked> en boucle</label></div>
+        <label class="chk" title="Reboucler sur 4 mesures (16 temps) à partir du point de départ"><input type="checkbox" id="geLoop" checked> en boucle</label>
+        <div class="ge-vols">
+          <label class="ge-vol" title="Volume du son pendant l'écoute (mémorisé)"><span>Son</span><input type="range" id="geVolSound" min="0" max="100" step="1" value="80" aria-label="Volume du son"><output id="geVolSoundOut" for="geVolSound">80 %</output></label>
+          <label class="ge-vol" title="Volume du métronome pendant l'écoute (mémorisé)"><span>Métronome</span><input type="range" id="geVolMetro" min="0" max="100" step="1" value="80" aria-label="Volume du métronome"><output id="geVolMetroOut" for="geVolMetro">80 %</output></label>
+        </div></div>
       <div class="ge-grp"><span class="ge-lbl">Calage</span>
         <button class="btn sm" data-ge="n" data-d="-0.01">−10 ms</button><button class="btn sm" data-ge="n" data-d="-0.001">−1 ms</button>
         <button class="btn sm" data-ge="n" data-d="0.001">+1 ms</button><button class="btn sm" data-ge="n" data-d="0.01">+10 ms</button>
@@ -85,9 +97,44 @@ function openGrid(t) {
   if (typeof audio !== "undefined" && !audio.paused) audio.pause();  // un seul son à la fois
   gridDlg.showModal();
   $("#gePlay").focus();
+  gridSyncVol();
   syncControls();
   loadSound();
   loadOverview();
+}
+function gridGains() {  // gains du son et du métronome pour l'AudioContext courant
+  if (!gridCtx) return null;
+  if (!gridNodes || gridNodes.ctx !== gridCtx) {
+    const sound = gridCtx.createGain(), metronome = gridCtx.createGain();
+    sound.connect(gridCtx.destination);
+    metronome.connect(gridCtx.destination);
+    gridNodes = {ctx: gridCtx, sound, metronome};
+  }
+  return gridNodes;
+}
+function gridApplyVol() {  // appliqué tout de suite, y compris aux clics déjà programmés
+  const n = gridGains();
+  if (!n) return;
+  n.sound.gain.value = GRID_VOL.sound;
+  n.metronome.gain.value = GRID_VOL.metronome;
+}
+function gridSyncVol() {  // curseurs Son et Métronome de la carte Écoute
+  for (const [id, out, v] of [["geVolSound", "geVolSoundOut", GRID_VOL.sound], ["geVolMetro", "geVolMetroOut", GRID_VOL.metronome]]) {
+    const r = $("#" + id), o = $("#" + out);
+    if (!r) continue;
+    const pct = Math.round(v * 100);
+    r.value = String(pct);
+    r.style.setProperty("--v", pct + "%");
+    r.setAttribute("aria-valuetext", pct + " %");
+    if (o) o.textContent = pct + " %";
+  }
+}
+function gridSetVol(which, pct) {
+  const v = gridClampVol(Number(pct) / 100);
+  GRID_VOL[which] = v;
+  store.set(GRID_VOL_KEYS[which], v);
+  gridApplyVol();
+  gridSyncVol();
 }
 function wavRate(bytes) {  // fréquence d'échantillonnage lue dans le bloc « fmt » du WAV
   const v = new DataView(bytes);
@@ -112,6 +159,7 @@ async function loadSound() {
     if (my !== GE) return;
     // décodé à la fréquence du fichier : mêmes échantillons que l'analyse (pas de rééchantillonnage)
     if (!gridCtx || (sr && gridCtx.sampleRate !== sr)) { try { gridCtx?.close(); } catch {} gridCtx = new AudioContext(sr ? {sampleRate: sr} : {}); }
+    gridApplyVol();  // gains du son et du métronome pour cet AudioContext
     const buf = await gridCtx.decodeAudioData(bytes);
     if (my !== GE) return;
     my.buf = buf; my.sr = buf.sampleRate; my.dur = buf.duration;
@@ -299,7 +347,7 @@ function gridClick(p, when, accent) {
   g.gain.setValueAtTime(0.0001, when);
   g.gain.exponentialRampToValueAtTime(0.5, when + 0.002);
   g.gain.exponentialRampToValueAtTime(0.0001, when + 0.04);
-  o.connect(g).connect(ctx.destination);
+  o.connect(g).connect(gridGains().metronome);  // volume du métronome appliqué aussi aux clics déjà programmés
   o.start(when); o.stop(when + 0.05);
   p.clicks.push(o);
   o.onended = () => { const i = p.clicks.indexOf(o); if (i >= 0) p.clicks.splice(i, 1); };
@@ -363,7 +411,7 @@ function gridPlay() {
   if (loopLen < m.period / 4) loopLen = 0;  // pas la place de boucler 4 mesures
   const t0 = ctx.currentTime + 0.06;
   const src = ctx.createBufferSource();
-  src.buffer = g.buf; src.connect(ctx.destination);
+  src.buffer = g.buf; src.connect(gridGains().sound);
   if (loopLen > 0) { src.loop = true; src.loopStart = from; src.loopEnd = from + loopLen; }
   const p = {src, t0, start: from, anchor: from, loopLen, clicks: [], seq: null, pending: null,
              lastPos: from, nextWhen: t0, timer: 0, raf: 0};
@@ -395,7 +443,7 @@ function gridRestartSource(p, pos, loopLen, now) {  // BPM changé en boucle : n
   const ctx = gridCtx, src = ctx.createBufferSource();
   try { p.src.onended = null; p.src.stop(); } catch {}
   try { p.src.disconnect(); } catch {}
-  src.buffer = GE.buf; src.connect(ctx.destination);
+  src.buffer = GE.buf; src.connect(gridGains().sound);
   const t0 = now + 0.02;
   if (loopLen > 0) { src.loop = true; src.loopStart = p.start; src.loopEnd = p.start + loopLen; }
   src.start(t0, pos);
@@ -489,6 +537,11 @@ gridDlg.addEventListener("change", e => {
   if (!GE) return;
   if (e.target.id === "geLoop") { gridRestart(); return; }
   if (e.target.id === "geBpm") { const v = parseFloat(String(e.target.value).replace(",", ".")); if (isFinite(v)) bpmOp(() => GE.model.setBpm(v, gridAnchor())); else syncControls(); }
+});
+gridDlg.addEventListener("input", e => {
+  if (!GE) return;
+  if (e.target.id === "geVolSound") gridSetVol("sound", e.target.value);
+  else if (e.target.id === "geVolMetro") gridSetVol("metronome", e.target.value);
 });
 gridDlg.addEventListener("cancel", e => {
   e.preventDefault();
