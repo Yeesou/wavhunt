@@ -84,6 +84,7 @@ def download_track(sc: SoundCloud, t: dict, cfg: dict) -> bool:
         t["last_error"] = f"fichier non audio : {dest}"
         return False
     t["local_path"] = str(dest)
+    versions.promote(t, str(dest))  # fichier neuf : il n'hérite pas des corrections d'un ancien fichier disparu
     t["match"] = {"method": "download", "at": now_iso(), "original_filename": fname}
     log(f"  ✓ {dest.name}")
     return True
@@ -197,6 +198,7 @@ def _check_links(t: dict) -> str | None:
         else:
             log(f"  ⚠ fichier disparu : {lp} (lien retiré)")
             t.pop("missing", None)
+            versions.demote(t, lp)  # ses corrections partent avec lui (plus aucune version ne les utilise)
             t["local_path"], t["match"], t["file"] = None, None, None
     t["alt_paths"] = [p for p in t.get("alt_paths") or [] if Path(p).exists() or _folder_gone(p)]
     if t.get("replaced_files"):  # fichier remplacé disparu (supprimé, nettoyé) : la référence part avec lui
@@ -205,6 +207,7 @@ def _check_links(t: dict) -> str | None:
     if not t.get("local_path") and alts:  # plus de fichier principal : une autre version encore là le remplace
         t["local_path"] = alts[0]
         t["alt_paths"] = [a for a in t["alt_paths"] if a != alts[0]]
+        versions.promote(t, alts[0])  # ses corrections (grille, tonalité) deviennent celles de la principale
         t["match"] = {"method": "promoted", "at": now_iso()}
         log(f"  {Path(alts[0]).name} devient le fichier principal de « {t.get('title')} » (l'ancien a disparu)")
         state = "present"
@@ -257,6 +260,7 @@ def reconcile_local(entries: list[dict], cfg: dict, ignored=()) -> tuple[int, in
         idx[tid].pop("missing", None)
         idx[tid]["local_path"] = f["path"]
         idx[tid]["match"] = {"method": "auto", "score": s, "at": now_iso()}
+        versions.promote(idx[tid], f["path"])  # le nouveau fichier n'hérite pas des corrections de l'ancien
         versions.prune(idx[tid])  # son « grace » : le nom de mix du principal disparu qu'il remplace part maintenant
         states[tid] = "present"
         linked.add(norm_path(f["path"]))

@@ -109,11 +109,12 @@ class Handler(BaseHTTPRequestHandler):
                       and within(p, [cfg["tracks_dir"], *cfg["inbox_dirs"]]))
                 return self._json({"peaks": waveform(p) if ok else None})
             if u.path == "/api/key-passages":
-                return self._json(api_key_passages(int(q["id"][0])))
+                return self._json(api_key_passages(int(q["id"][0]), q.get("path", [""])[0] or None))
             if u.path == "/api/segment":  # extrait audio (ou son entier) pour l'éditeur de grille (+ durée totale du fichier)
                 whole = q.get("whole", ["0"])[0] in ("1", "true", "oui")
                 wav, total = api_segment(int(q["id"][0]), float(q.get("start", ["0"])[0]),
-                                         float(q.get("dur", ["24"])[0]), whole=whole)
+                                         float(q.get("dur", ["24"])[0]), whole=whole,
+                                         path=q.get("path", [""])[0] or None)
                 return self._send(200, wav, "audio/wav", {"X-Duration": f"{total:.3f}"})
             if u.path == "/api/candidates":
                 return self._json(api_candidates(int(q["id"][0])))

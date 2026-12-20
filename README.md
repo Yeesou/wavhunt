@@ -169,8 +169,9 @@ Then **Créer le son**:
   count as one.
 - A row's play button plays its version, and the player shows its name. Clicking a row opens the track's sheet with
   that version selected: its file comes first in *Fichier local*, and its row is highlighted in *Versions*.
-- The key correction in the sheet and the grid editor still work on the main file: an other version's BPM is shown
-  in the list but doesn't open the grid editor yet.
+- The key correction and the grid editor work per version: click an other version's row (or its BPM in the list) and
+  key and grid changes apply to that version's file only. Each version has its own manual grid and key, its own tags
+  and its own AIFF copy; they follow the file when it becomes the main one or is renamed.
 
 **The Versions section of the sheet.** As soon as a track has a choice to make (two versions or more, or other
 versions left without a main file), its sheet has a *Versions* section, one row per file, the main one first:
@@ -371,7 +372,8 @@ and when it ends.
 
 - The key appears in the *Clé* column and in the track sheet, in the notation you pick in *Paramètres* → *rekordbox*
   (Camelot `8A`, classic `Am`, Open Key `1m`). A **?** means the model hesitated (confidence under 40 %): check it by
-  ear, the sheet shows its second choice. Pick another key in the sheet to correct it.
+  ear, the sheet shows its second choice. Pick another key in the sheet (or on a version's row) to correct it; the
+  correction is kept for that file and follows it if it becomes the main file or is renamed.
 - It goes into `rekordbox.xml` (*Tonality*) and, with **Écrire les tags** or for every new file, into the file's
   `TKEY` tag (classic notation; `initialkey` in M4A), which rekordbox, Serato and Traktor read. A key already in the file (from the label
   or another tool) is never overwritten, unless you correct the key by hand; the sheet shows it if it differs.
@@ -427,9 +429,10 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
   Fine-tune the *Calage*: ±1/±10 ms (arrow keys), half a beat, BPM ±0.01, round, ÷2/×2 (the beat nearest the
   playhead stays put), which beat is the first of the bar (Alt+click a beat), Ctrl+Z to undo. **Enregistrer** writes
   the grid to `rekordbox.xml` and the BPM to the file (when tags are written; a file locked by rekordbox keeps its
-  old tag and you get a message). The manual grid belongs to the track's main file: relinking the track to another
-  file, or **Revenir à l'analyse**, drops it; other versions (`alt_paths`) keep their own analysed grid. Saving is
-  refused while a sync runs.
+  old tag and you get a message). The manual grid belongs to the version's file it was set on (the main one, or the
+  version selected in the sheet; the editor shows its name): relinking that track to another file, or **Revenir à
+  l'analyse**, drops that file's grid; the other versions keep their own manual or analysed grid. Saving is refused
+  while a sync runs.
 - The grid goes into `rekordbox.xml` (`TEMPO`) and the BPM into the file's `TBPM` tag. For MP3s with a gapless
   header (LAME, FFmpeg), the grid is shifted by the encoder delay (about 25 ms), which rekordbox doesn't trim.
 - A grid can't travel inside an audio file, only in `rekordbox.xml`: a folder brought in with *Import Folder*
@@ -578,7 +581,8 @@ wavhunt/          the Python side, one module per job; each one only imports the
   core.py           app folders, settings, log, library file, SoundCloud token, paths
   matching.py       title clean-up, matching files to tracks
   versions.py       a track's versions: order, mix name guessed from the file name or typed (version_data, kept per
-                    file), name shown in rekordbox and tags, remixes filed as versions
+                    file), hand-set grid and corrected key per version, name shown in rekordbox and tags, remixes filed
+                    as versions
   audio.py          file format and quality, decoding (soundfile, then ffmpeg), waveform, WAV → AIFF
   keydetect.py      key of an audio file (OpenKeyScan's model with numpy + onnxruntime; ffmpeg for m4a/aac/opus)
   beatgrid.py       BPM and grid of an audio file, placed on the kick's attack (numpy)
@@ -604,9 +608,9 @@ wavhunt/          the Python side, one module per job; each one only imports the
 tools/keymodel/   export_onnx.py (PyTorch → ONNX) and parity.py (checks Wavhunt's keys against OpenKeyScan's)
 tests/            scripts run on throwaway data (python tests/test_waveform.py, test_segment_whole.py, test_versions.py,
                   test_export_versions.py, test_remixes.py, test_library_versions.py, test_mix_names.py,
-                  test_missing_main.py, test_hors_sc.py; node tests/test_list_rows.js for the list's rows,
-                  the track sheet and Doublons, node tests/test_sheet_versions.js for the sheet's Versions
-                  section, node --test tests/test_grid_model.js for the grid model, node tests/test_grid_ui.mjs
+                  test_version_settings.py, test_missing_main.py, test_hors_sc.py…; node tests/test_list_rows.js for
+                  the list's rows, the track sheet and Doublons, node tests/test_sheet_versions.js for the sheet's
+                  Versions section, node --test tests/test_grid_model.js for the grid model, node tests/test_grid_ui.mjs
                   for the grid editor in headless Chrome), PASS/FAIL count, non-zero exit on failure
 tests/ui/         browser harness for tests/test_grid_ui.mjs: harness.mjs (throwaway folder, server, Chrome),
                   fixtures.mjs and fixtures.py (throwaway fixtures), cdp.mjs (Chrome DevTools client)

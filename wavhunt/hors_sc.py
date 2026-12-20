@@ -213,7 +213,7 @@ def new_entry(tid: int, f: dict) -> dict:
         "local_path": None, "match": None, "file": None, "cover_path": None,
         "notes": "", "ignored": False, "wanted": False, "alt_paths": [], "alt_rejected": [], "liked_at": None,
         "first_seen": now, "manual": False, "manual_at": None, "key_manual": None, "grid_manual": None,
-        "replaced_files": [], "not_dup": [], "twin_ok": [], "removed": False, "sc_unavailable": False,
+        "version_data": {}, "replaced_files": [], "not_dup": [], "twin_ok": [], "removed": False, "sc_unavailable": False,
     }
 
 

@@ -207,8 +207,8 @@ def file_url(p: Path) -> str:
 
 
 def _grid(t: dict, p: Path, cfg: dict) -> dict | None:
-    """Grille à donner à rekordbox : celle calée à la main dans l'éditeur (fichier principal), sinon celle de
-    l'analyse si elle est sûre (kick régulier) ; seulement si l'option est active."""
+    """Grille à donner à rekordbox : celle calée à la main pour ce fichier, sinon celle de l'analyse si elle est sûre
+    (kick régulier) ; seulement si l'option est active."""
     if not (cfg.get("detect_keys", True) and cfg.get("export_grid", True)):
         return None
     g = keys.grid(p, keys.manual_grid(t, p))

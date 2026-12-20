@@ -47,7 +47,7 @@ from .core import (
     AUDIO_EXT, CONFIG_PATH, LOCK, MUSIC_DIR, ApiError, load_config, load_lib, log, norm_path, read_json, require_idle,
     save_lib, scan_files, unique_path, within, write_json, xml_path
 )
-from . import keys
+from . import keys, versions
 from .rekordbox import aiff_folder, export_now, mirror_taken, mirror_track
 from .tags import bpm_text, write_key_bpm
 
@@ -427,8 +427,9 @@ def apply_plan(plan: dict, accept: set, cfg: dict) -> dict:
                 continue
             p = Path(g["file"])
             keys.rb_update(p, grid=g["markers"])
-            if g["role"] == "main" and t.get("grid_manual"):
+            if g["role"] == "main":
                 t["grid_manual"] = None  # la grille réglée dans rekordbox est la plus récente
+            versions.set_grid(t, p, None)  # idem pour une autre version : sa grille calée à la main est remplacée
             if cfg.get("write_tags") and within(p, [tracks_dir]):
                 try:
                     write_key_bpm(p, t, bpm=bpm_text(float(g["markers"][0]["bpm"])))
@@ -448,6 +449,7 @@ def apply_plan(plan: dict, accept: set, cfg: dict) -> dict:
                 _set_key(lib, cfg, t, k["camelot"])  # écrit aussi le tag ; la copie AIFF suit
             else:
                 keys.rb_update(p, key=k["camelot"])
+                versions.set_key(t, p, None)  # la tonalité réglée dans rekordbox remplace une correction à la main
                 if cfg.get("write_tags") and within(p, [tracks_dir]):
                     try:
                         write_key_bpm(p, t, key=keys.classic(k["camelot"]))

@@ -6,11 +6,12 @@ fond qui analyse la bibliothèque est dans analysis. Ici :
     et une empreinte du son : quand Wavhunt (ou rekordbox, Mp3tag…) réécrit seulement les tags, il reste valable.
     Pendant une analyse, il est écrit au plus toutes les SAVE_EVERY secondes (flush à la fin et à la fermeture). Un
     échec garde les décodeurs du moment (« dec ») : il n'est réessayé que s'ils changent ;
-  - la tonalité d'un fichier (key_of) : pour le fichier principal, celle corrigée à la main s'il y en a une ; sinon
-    (et pour une autre version) celle reprise de rekordbox, sinon celle de l'analyse du fichier ;
-  - sa grille = celle calée à la main dans l'éditeur (library.json, grid_manual, valable seulement pour le fichier
-    principal où elle a été calée), sinon celle de l'analyse. Les grilles sont dans le temps du son décodé ; grid()
-    ajoute le décalage des MP3 « gapless » pour l'export rekordbox.
+  - la tonalité d'un fichier (key_of) : celle corrigée à la main pour ce fichier s'il y en a une (la principale dans
+    key_manual, une autre version dans version_data) ; sinon celle reprise de rekordbox, sinon celle de l'analyse du
+    fichier ;
+  - sa grille = celle calée à la main dans l'éditeur pour ce fichier (library.json : grid_manual pour la principale,
+    version_data pour une autre version), sinon celle reprise de rekordbox, sinon celle de l'analyse. Les grilles sont
+    dans le temps du son décodé ; grid() ajoute le décalage des MP3 « gapless » pour l'export rekordbox.
   - rekordbox_reprise.json garde, par fichier, ce qui est repris de rekordbox (rbimport) : grille (tous ses
     marqueurs, dans le temps de rekordbox), tonalité, repères. Priorité : calée/corrigée dans Wavhunt, puis reprise
     de rekordbox, puis l'analyse.
@@ -28,7 +29,7 @@ import time
 from pathlib import Path
 
 from .core import DATA, norm_path, now_iso, read_json, write_json
-from . import beatgrid, keydetect
+from . import beatgrid, keydetect, versions
 
 KEYS_PATH = DATA / "keys.json"
 MODEL = "openkeyscan3"
@@ -248,12 +249,16 @@ def cached(path) -> dict | None:
 
 
 def manual_grid(t: dict | None, path) -> dict | None:
-    """Grille calée à la main dans l'éditeur (library.json, « grid_manual »), si elle concerne bien ce fichier : elle
-    est attachée au fichier principal du moment. Si le son est relié à un autre fichier, elle ne s'applique plus."""
-    g = (t or {}).get("grid_manual")
-    if not g or not t.get("local_path") or norm_path(path) != norm_path(t["local_path"]):
+    """Grille calée à la main pour ce fichier du son `t` : celle de la principale (library.json, « grid_manual »),
+    ou celle d'une autre version (version_data, même écrit autrement : casse, chemin relatif). Elle est attachée au
+    fichier : si le son est relié à un autre fichier, elle ne s'applique plus à lui."""
+    if not t or not path:
         return None
-    return g if g.get("file") == norm_path(path) else None
+    k = norm_path(path)
+    if t.get("local_path") and k == norm_path(t["local_path"]):
+        g = t.get("grid_manual")
+        return g if g and g.get("file") == k else None
+    return versions.typed_grid(t, k)
 
 
 # ── réglages repris de rekordbox, par fichier ───────────────────────────────────────────────────────────────────
@@ -453,15 +458,18 @@ def can_analyze(p) -> bool:
 def key_of(t: dict, path) -> dict | None:
     """Tonalité d'un des fichiers du son `t` (None : le principal, même s'il n'y en a pas encore) :
     {'camelot', 'src': 'manual'|'rekordbox'|'auto', 'conf', 'second', 'auto', 'tag'} ; {'error'} ; None = pas encore
-    analysé. Le fichier principal suit la correction à la main (key_manual) ; une autre version a la sienne : reprise
-    de rekordbox, sinon son analyse."""
+    analysé. Chaque fichier suit sa correction à la main : celle de la principale (key_manual), ou celle d'une autre
+    version (version_data) ; sinon reprise de rekordbox, sinon son analyse."""
     main = not path or bool(t.get("local_path")) and norm_path(path) == norm_path(t["local_path"])
     e = cached(path) if path else None
     base = {"auto": e.get("camelot"), "conf": e.get("conf"), "second": e.get("second"), "tag": e.get("tag")} if e else {}
-    if main and t.get("key_manual") in CAMELOT:
-        return {"camelot": t["key_manual"], "src": "manual", **base}
+    manual = t.get("key_manual") if main else None
+    if manual not in CAMELOT and path:
+        manual = versions.typed_key(t, path)  # une autre version, ou une principale à qui sa correction n'a pas été reportée
+    if manual in CAMELOT:
+        return {"camelot": manual, "src": "manual", **base}
     rbk = (rb_entry(path) or {}).get("key") if path else None
-    if rbk in CAMELOT:  # reprise de rekordbox (fichier lié après la reprise, sinon c'est key_manual)
+    if rbk in CAMELOT:  # reprise de rekordbox (fichier lié après la reprise, sinon c'est une correction à la main)
         return {"camelot": rbk, "src": "rekordbox", **base}
     if e and e.get("camelot"):
         return {"camelot": e["camelot"], "src": "auto", **base}
@@ -474,6 +482,6 @@ def key_of(t: dict, path) -> dict | None:
 
 
 def file_key(t: dict, path) -> str | None:
-    """Tonalité (Camelot) d'un des fichiers d'un son : le principal suit la correction à la main, les autres versions
-    ont leur propre tonalité (reprise de rekordbox, sinon leur analyse)."""
+    """Tonalité (Camelot) d'un des fichiers d'un son : chaque fichier suit sa correction à la main (principale ou
+    autre version), sinon la reprise de rekordbox, sinon son analyse."""
     return (key_of(t, path) or {}).get("camelot")
