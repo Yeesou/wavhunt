@@ -46,8 +46,8 @@ which ones are nowhere to be found quickly turns into a spreadsheet nightmare. W
 - **Handles files that aren't on your playlists.** Search SoundCloud or paste a track link: the track joins your
   library tagged *hors playlists* (off-playlist) and keeps syncing. Add it to a playlist later and the tag goes away.
 - **Handles tracks that aren't on SoundCloud at all.** A track bought on Bandcamp or sent by a friend gets its own
-  sheet, filled in from the file's tags, tagged *hors SoundCloud*: it lives like the others and the sync never touches
-  it.
+  sheet, filled in from the file's tags, or created beforehand without a file from its origin link, tagged *hors
+  SoundCloud*: it lives like the others and the sync never touches it.
 - And more: a player with a waveform for every format (WAV, AIFF, FLAC, MP3, OGG; M4A, AAC and Opus with ffmpeg),
   covers, notes, *to buy* and *nowhere to be found* lists, duplicate detection, alternate versions (extended, radio
   edit…), 8 accent colours.
@@ -152,6 +152,15 @@ Then **Créer le son**:
   half-made copy in your sounds folder (this goes for every import). If the import fails, the track and its copied
   cover are removed again. The creation is written to the *Journal*.
 
+  You can also create a track you don't have yet, with no file: click **Nouveau son hors SoundCloud** at the top of
+  the *Sons* view. It opens the same sheet (no file cover option: an image from your disk or none). Its status comes
+  from its origin link, through the same analysis and cache as SoundCloud *Buy it* links: a store (Bandcamp,
+  Beatport…) gives *À acheter*, a download gate *Free DL*, anything else or no link *Aucun DL*. It appears in *À
+  acheter* or *Introuvables* according to that status with their filters, and changing its link in the sheet
+  recomputes it. When a matching file arrives in the *Inbox*, the Inbox offers it and it's imported like a SoundCloud
+  track's file; a file dropped in your sounds folder is attached automatically by the next sync, with the same
+  threshold as for a SoundCloud track. Its creation is written to the *Journal*.
+
   A track that isn't on SoundCloud keeps an editable sheet: change its artist, title, genre, label, year, link or cover
   whenever you want (artist and title still required). Its cover can be kept, taken from its main file, picked as an
   image from anywhere on your disk or removed; the new cover is copied into your covers folder and the previous copy
@@ -160,10 +169,10 @@ Then **Créer le son**:
   tag you put yourself) and its AIFF-folder copies (when that folder is kept up to date). The change is refused while
   a sync is running, and written to the *Journal*. SoundCloud tracks keep a read-only sheet. **Retirer de ma liste** in
   the same sheet removes the track only after a confirmation: the server first shows an overview of what is lost (the
-  typed sheet, its notes) and what stays (the linked files and other versions, which go back to *Fichiers non liés*, the
-  copied cover, the AIFF copies). Once confirmed, the list is checked again (refused while a sync is running), the
-  track leaves your list and `rekordbox.xml`, and no file is deleted or moved; the removal is written to the
-  *Journal*. It's final: to get the track back, create it again or link its file.
+  typed sheet, its notes) and what stays (the linked files and other versions, if any, which go back to *Fichiers non
+  liés*, the copied cover, the AIFF copies). Once confirmed, the list is checked again (refused while a sync is
+  running), the track leaves your list and `rekordbox.xml`, and no file is deleted or moved; the removal is written to
+  the *Journal*. It's final: to get the track back, create it again or link its file.
 
 **Versions in the list.** Each version of a track (its main file and its *other versions*) has its own row in
 *Sons*, under the name it gets everywhere (see *How a track's versions are named* below): `HOMICIDE` and
@@ -540,7 +549,7 @@ then only within the same drive: a file on a USB stick or another drive is copie
 closed, nothing is watched; when you open it again, the Inbox still finds everything.
 
 The only network requests go to SoundCloud (playlists, likes, search, covers) and to the *Buy it* links of the tracks
-you don't have yet (to see where they lead).
+you don't have yet and the origin links of tracks that aren't on SoundCloud without a file (to see where they lead).
 
 ## Command line
 
@@ -611,7 +620,7 @@ wavhunt/          the Python side, one module per job; each one only imports the
   cleanup.py        unlinked and duplicate files: preview, safe deletion, cache purge
   api.py            what the interface does to the library
   adopt.py          tracks added by hand (not in your playlists)
-  hors_sc.py        tracks that aren't on SoundCloud, described by hand from a file
+  hors_sc.py        tracks that aren't on SoundCloud, described by hand from a file or without a file
   rbimport.py       bringing back what you set in rekordbox (its collection XML export)
   settings.py       settings and token
   server.py         local web server (interface, API, audio)

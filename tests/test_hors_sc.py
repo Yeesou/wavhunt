@@ -1,5 +1,5 @@
-"""Sons hors SoundCloud créés depuis un fichier : pré-remplissage, création, synchro, rekordbox.xml et protections,
-sur des données jetables.
+"""Sons hors SoundCloud créés depuis un fichier ou sans fichier : pré-remplissage, création, synchro, rekordbox.xml et
+protections, sur des données jetables.
 
     python tests/test_hors_sc.py
 
@@ -20,6 +20,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse as up
 import urllib.request
@@ -43,7 +44,7 @@ from wavhunt import core  # noqa: E402
 if Path(core.DATA).resolve() != (TMP / "data").resolve():
     sys.exit(f"Arrêt : les données de l'app ne sont pas dans le dossier jetable ({core.DATA})")
 
-from wavhunt import api, hors_sc, inbox, keys, rekordbox, server, sync, tags  # noqa: E402
+from wavhunt import api, hors_sc, inbox, keys, links, rekordbox, server, sync, tags  # noqa: E402
 
 RESULTS = {"PASS": 0, "FAIL": 0}
 SONS, INBOX, COVERS, AILLEURS = TMP / "sons", TMP / "inbox", TMP / "covers", TMP / "ailleurs"
@@ -309,8 +310,6 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
         ("une « image » qui n'en est pas une", {**base, "cover": "image", "image": str(libre), "path": str(libre),
                                                 "mode": "link"},
          "Image illisible : choisis un fichier JPEG, PNG ou WebP (10 Mo au plus)"),
-        ("sans fichier (pas encore possible)", {**base, "mode": "link"},
-         "Choisis le fichier de ce son (un son hors SoundCloud sans fichier n'est pas encore possible)"),
     ]
     before, content, covers_before = lib_bytes(), lib_content(), sorted(x.name for x in COVERS.iterdir())
     for name, body, msg in cases:
@@ -710,6 +709,124 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     tw = api.api_dedupe_versions({})["twins"]
     check("Doublons : la paire dit lequel des deux sons est hors SoundCloud",
           [sorted((x[k]["track_id"], x[k]["hors_sc"]) for k in ("a", "b")) for x in tw], [[(zid, True), (500, False)]])
+
+    # ── 09 : son hors SoundCloud sans fichier (statut du lien, Inbox, synchro) ──────────────────────────────────
+    BUY_URL = "https://shop.bandcamp.com/track/boutique"
+    GATE_URL = "https://hypeddit.com/acheter/free"
+    cache = core.read_json(core.LINKS_PATH, {})
+    cache[GATE_URL] = {"ts": time.time(), "v": links.LINK_VERSION, "kind": "gate", "alive": True,
+                       "services": [{"name": "Hypeddit", "url": GATE_URL, "kind": "gate"}]}
+    core.write_json(core.LINKS_PATH, cache)
+
+    class NoNetwork:
+        """Session de secours : note tout appel réseau (le cache doit suffire pour ce banc)."""
+        calls = []
+
+        def __init__(self):
+            self.headers = {}
+
+        def get(self, url, **kwargs):
+            NoNetwork.calls.append(url)
+            raise RuntimeError("appel réseau inattendu")
+
+    old_session = hors_sc.requests.Session
+    hors_sc.requests.Session = NoNetwork
+    try:
+        check("09 : un son sans fichier ne peut pas prendre la cover « du fichier »",
+              refused(hors_sc.api_create, {"artist": "Cover", "title": "Fichier", "cover": "file"}),
+              "Ce son n'a pas encore de fichier : choisis une image ou aucune cover")
+        core.LOG.clear()
+        bid = hors_sc.api_create({"artist": "Acheter", "title": "Boutique", "source_url": BUY_URL, "cover": "image",
+                                  "image": str(image)})["id"]
+        b = by_id(bid)
+        check("09 : création sans fichier avec un lien de boutique : À acheter, aucun fichier",
+              {k: b.get(k) for k in ("hors_sc", "local_path", "source_url", "acquire", "acquire_url", "link_alive",
+                                     "duration")},
+              {"hors_sc": True, "local_path": None, "source_url": BUY_URL, "acquire": "buy", "acquire_url": BUY_URL,
+               "link_alive": None, "duration": None})
+        check("09 : la cover choisie sans fichier est copiée dans le dossier des covers",
+              (Path(b["cover_path"]).parent == COVERS, Path(b["cover_path"]).name,
+               Path(b["cover_path"]).read_bytes() == image.read_bytes()),
+              (True, "Acheter - Boutique.png", True))
+        check("09 : la création sans fichier est notée dans le Journal",
+              sum("Son hors SoundCloud créé : Acheter - Boutique" in line and "sans fichier" in line for line in core.LOG),
+              1)
+        view = {x["id"]: x for x in api.api_library()["tracks"]}
+        check("09 : il apparaît dans ta liste avec le statut À acheter (pas un like à trier)",
+              (view[bid]["status"], view[bid]["triage"], view[bid]["removed"]), ("buy", False, False))
+
+        gid = hors_sc.api_create({"artist": "Gate", "title": "Libre", "source_url": GATE_URL, "cover": "none"})["id"]
+        g = by_id(gid)
+        check("09 : un lien de gate déjà dans le cache donne Free DL, sans réseau",
+              (g["acquire"], g["acquire_url"], g["link_alive"], [(s["name"], s["kind"]) for s in g["stores"]],
+               NoNetwork.calls),
+              ("free_gate", GATE_URL, True, [("Hypeddit", "gate")], []))
+
+        nid = hors_sc.api_create({"artist": "Sans", "title": "Souhait", "cover": "none"})["id"]
+        n = by_id(nid)
+        check("09 : sans lien d'origine : Aucun DL, ni store ni gate",
+              (n["acquire"], n["acquire_url"], n["acquire_note"], n["stores"], n["link_alive"]),
+              ("none", None, None, [], None))
+
+        hors_sc.api_update({"id": nid, "source_url": BUY_URL})
+        n = by_id(nid)
+        check("09 : changer le lien recalcule le statut (boutique : À acheter)",
+              (n["acquire"], n["acquire_url"], [(s["name"], s["kind"]) for s in n["stores"]]),
+              ("buy", BUY_URL, [("Bandcamp", "store")]))
+        hors_sc.api_update({"id": nid, "source_url": GATE_URL})
+        n = by_id(nid)
+        check("09 : changer le lien recalcule le statut (gate : Free DL)",
+              (n["acquire"], n["acquire_url"], n["link_alive"]), ("free_gate", GATE_URL, True))
+        hors_sc.api_update({"id": nid, "source_url": ""})
+        n = by_id(nid)
+        check("09 : retirer le lien remet Aucun DL et efface le store",
+              (n["acquire"], n["acquire_url"], n["acquire_note"], n["stores"], n["link_alive"]),
+              ("none", None, None, [], None))
+        check("09 : les créations et changements de lien n'ont fait aucun appel réseau", NoNetwork.calls, [])
+    finally:
+        hors_sc.requests.Session = old_session
+
+    inbox_file = audio(INBOX / "Boite - Recue.wav", 4)
+    iid = hors_sc.api_create({"artist": "Boite", "title": "Recue", "cover": "none"})["id"]
+    items = inbox.api_inbox()["files"]
+    found = next((f for f in items if f["path"] == str(inbox_file)), None)
+    check("09 : l'Inbox propose un fichier qui ressemble à un son hors SoundCloud sans fichier",
+          (found is not None, [s["id"] for s in (found or {}).get("suggestions", [])][:1]), (True, [iid]))
+    res = api.api_import({"id": iid, "path": str(inbox_file)})
+    imported = by_id(iid)
+    check("09 : l'import depuis l'Inbox se passe comme pour un son SoundCloud",
+          (res["dest"], imported["local_path"], imported["status"], imported["match"]["method"],
+           Path(imported["local_path"]).is_file(), inbox_file.exists()),
+          (str(SONS / "Boite - Recue.wav"), str(SONS / "Boite - Recue.wav"), "local", "import", True, False))
+    check("09 : après l'import, l'Inbox ne propose plus ce fichier",
+          [f["path"] for f in inbox.api_inbox()["files"] if f["path"] == str(inbox_file)], [])
+
+    sync_file = audio(SONS / "Sync - Attente.wav", 5)
+    sid = hors_sc.api_create({"artist": "Sync", "title": "Attente", "cover": "none"})["id"]
+    cache = core.read_json(core.LINKS_PATH, {})
+    cache["price:" + BUY_URL] = {"ts": time.time(), "v": links.PRICE_VERSION, "price": None}
+    core.write_json(core.LINKS_PATH, cache)
+    summary = sync.sync(download=False, covers=False)
+    synced = by_id(sid)
+    check("09 : la synchro associe automatiquement un fichier du dossier de sons au son sans fichier",
+          (synced["local_path"], synced["match"]["method"], synced["status"], synced["hors_sc"]),
+          (str(sync_file), "auto", "local", True))
+    view = {x["id"]: x for x in api.api_library()["tracks"]}
+    check("09 : les autres sons sans fichier gardent leur statut et ne sont pas « retirés »",
+          ((view[bid]["status"], view[gid]["status"], view[nid]["status"], view[bid]["removed"], view[gid]["removed"]),
+           view[nid]["removed"]),
+          (("buy", "free_gate", "none", False, False), False))
+    check("09 : la synchro ne devine pas de cover pour un son hors SoundCloud sans fichier",
+          (view[gid]["cover_path"], view[nid]["cover_path"]), (None, None))
+    check("09 : le résumé de la synchro compte le son associé", summary["auto_matched"] >= 1, True)
+
+    preview = hors_sc.api_remove({"id": nid})
+    check("09 : retirer un son sans fichier : l'aperçu ne perd que la fiche, aucun fichier à conserver",
+          (preview["preview"], preview["lost"]["artist"], preview["lost"]["title"], preview["remain"]["files"]),
+          (True, "Sans", "Souhait", []))
+    done = hors_sc.api_remove({"id": nid, "preview": False})
+    check("09 : le retrait réel d'un son sans fichier ne supprime rien et le sort de la liste",
+          (done["ok"], [x["id"] for x in core.load_lib()["tracks"] if x["id"] == nid]), (True, []))
 finally:
     rekordbox.flush_export()  # un export demandé par une action ou la synchro, avant d'effacer le dossier jetable
     shutil.rmtree(TMP, ignore_errors=True)

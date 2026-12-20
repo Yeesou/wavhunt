@@ -1,32 +1,40 @@
-"""Sons hors SoundCloud : des sons qui n'ont pas de page SoundCloud (Bandcamp, YouTube, un ami…), décrits à la main
-depuis un fichier (bouton « Sans SoundCloud… » de Fichiers non liés et de l'Inbox).
+"""Sons hors SoundCloud : des sons qui n'ont pas de page SoundCloud (Bandcamp, YouTube, un ami…), créés depuis un
+fichier (bouton « Sans SoundCloud… » de Fichiers non liés et de l'Inbox) ou sans fichier (bouton « Nouveau son hors
+SoundCloud » de la vue Sons).
 
 Un son hors SoundCloud a un id entier négatif (le plus petit id moins 1, ids cités par « Pas un doublon » compris),
 le marqueur `hors_sc`, ni lien (`url`), ni compteurs, ni durée SoundCloud ; il garde son lien d'origine (`source_url`)
-et son année (`release_date`, AAAA). Il fait toujours partie de ta liste (library.in_scope). La synchro ne le demande
-jamais à SoundCloud, ne le reconstruit pas et ne le marque jamais « retiré » ; elle suit ses fichiers déplacés ou
-renommés, et ne lui donne jamais une cover devinée. rekordbox.xml et les tags reçoivent son lien d'origine
-(library.page_url) ; rekordbox.xml le range aussi dans la playlist « hors SoundCloud ». Ses fichiers sont protégés
-comme ceux de n'importe quel son (Fichiers non liés, nettoyage, Doublons : tout passe par library.json).
+et son année (`release_date`, AAAA). Il fait toujours partie de ta liste (library.in_scope). Sans fichier, son statut
+vient de son lien d'origine : la même analyse que les « Buy it » SoundCloud (links.classify / inspect_link, cache
+links.json) donne boutique « À acheter », gate « Free DL », sinon « Aucun DL » ; il est recalculé quand le lien
+change. Avec un fichier, il est « En local ». La synchro ne le demande jamais à SoundCloud, ne le reconstruit pas et
+ne le marque jamais « retiré » ; elle suit ses fichiers déplacés ou renommés, associe un fichier du dossier de sons
+qui lui correspond (même sans durée SoundCloud) et ne lui donne jamais une cover devinée. rekordbox.xml et les tags
+reçoivent son lien d'origine (library.page_url) ; rekordbox.xml le range aussi dans la playlist « hors SoundCloud ».
+Ses fichiers sont protégés comme ceux de n'importe quel son (Fichiers non liés, nettoyage, Doublons : tout passe par
+library.json).
 
   - api_prefill : la fiche pré-remplie depuis les tags du fichier, sinon son nom. Lecture seule. Refuse d'emblée un
     fichier que la création refuserait (pris par un son, ignoré, déjà importé, caché).
-  - api_create : crée le son ; le fichier est lié sur place (dossier de sons) ou importé (Inbox, membre de zip
-    compris) avec les règles et les contrôles `within` d'api_link / api_import ; la cover choisie (celle du fichier,
-    une image du disque, ou aucune) est copiée dans le dossier des covers. Refusé sans rien écrire : pendant une
-    synchro ; fiche invalide (artiste et titre obligatoires : ils nomment le fichier importé et la cover) ; fichier
-    hors du dossier permis, caché (nom en « . », attribut caché), déjà lié à un son (même écrit autrement ou par un
-    lien dur), ignoré ou déjà importé (cleanup.taken) ; dossier des covers introuvable ou impossible à écrire. Si
+  - api_create : crée le son depuis un fichier ou sans fichier. Avec un fichier, il est lié sur place (dossier de
+    sons) ou importé (Inbox, membre de zip compris) avec les règles et les contrôles `within` d'api_link /
+    api_import. Sans fichier (`path` absent), le son rejoint ta liste avec le statut de son lien d'origine ; sa cover
+    ne peut être qu'une image du disque ou aucune. Dans les deux cas, la cover choisie (celle du fichier, une image
+    du disque, ou aucune) est copiée dans le dossier des covers. Refusé sans rien écrire : pendant une synchro ;
+    fiche invalide (artiste et titre obligatoires : ils nomment le fichier importé et la cover) ; fichier hors du
+    dossier permis, caché (nom en « . », attribut caché), déjà lié à un son (même écrit autrement ou par un lien
+    dur), ignoré ou déjà importé (cleanup.taken) ; dossier des covers introuvable ou impossible à écrire. Si
     l'import échoue (fichier ouvert dans un autre programme…), le son est retiré et sa cover effacée ; api_import ne
     laisse pas de copie à moitié faite. Noté dans le Journal.
   - api_update : modifie la fiche d'un son hors SoundCloud (artiste, titre, genre, label, année, lien d'origine,
-    cover : l'actuelle conservée si `cover` est absent, « celle du fichier », une image du disque ou aucune). Refusé
-    pour un son SoundCloud (sa fiche vient de SoundCloud), pendant une synchro, ou si la fiche est invalide ; rien
-    n'est écrit en cas de refus (la nouvelle cover copiée est effacée si l'enregistrement échoue). Un changement
-    d'artiste ou de titre se répercute sur les noms affichés des versions, rekordbox.xml, les tags des fichiers
-    (seulement si le réglage « taguer les fichiers » est actif, et sans écraser un tag à toi) et les copies du
-    dossier AIFF (quand il est tenu à jour). Une cover changée laisse l'ancienne copie sur le disque (aucune
-    suppression). Noté dans le Journal.
+    cover : l'actuelle conservée si `cover` est absent, « celle du fichier », une image du disque ou aucune). Un
+    changement de lien recalcule le statut d'un son sans fichier (même analyse, même cache). Refusé pour un son
+    SoundCloud (sa fiche vient de SoundCloud), pendant une synchro, ou si la fiche est invalide ; rien n'est écrit en
+    cas de refus (la nouvelle cover copiée est effacée si l'enregistrement échoue). Un changement d'artiste ou de
+    titre se répercute sur les noms affichés des versions, rekordbox.xml, les tags des fichiers (seulement si le
+    réglage « taguer les fichiers » est actif, et sans écraser un tag à toi) et les copies du dossier AIFF (quand il
+    est tenu à jour). Une cover changée laisse l'ancienne copie sur le disque (aucune suppression). Noté dans le
+    Journal.
   - api_remove : « Retirer de ma liste » sur un son hors SoundCloud, en aperçu par défaut (`preview` absent ou vrai :
     ne touche à rien, même pendant une synchro, et montre ce qui est perdu — la fiche saisie, les notes — et ce qui
     reste : fichiers liés et autres versions qui repassent dans Fichiers non liés, cover copiée, copies AIFF). Avec
@@ -45,11 +53,14 @@ import re
 import urllib.parse as up
 from pathlib import Path
 
+import requests
+
 from . import cleanup, core, versions
 from .core import (
-    AUDIO_EXT, IMG_EXT, LOCK, ApiError, find_track, load_config, load_lib, log, make_basename, norm_path, now_iso,
-    require_idle, save_lib, unique_path, within
+    AUDIO_EXT, IMG_EXT, LINKS_PATH, LOCK, UA, ApiError, find_track, load_config, load_lib, log, make_basename,
+    norm_path, now_iso, read_json, require_idle, save_lib, unique_path, within, write_json
 )
+from .links import classify, inspect_link
 from .matching import split_artist_title
 from .tags import COVER_MAX, bpm_for_tag, cover_of, key_for_tag, read_tags, retag, tag_file
 from .audio import probe_audio
@@ -147,6 +158,8 @@ def _cover(body: dict, src: Path | None, member: str | None) -> tuple[bytes, str
     if kind == "none":
         return None
     if kind == "file":
+        if src is None:
+            raise ApiError("Ce son n'a pas encore de fichier : choisis une image ou aucune cover")
         c = read_tags(src, member)["cover"] if src else None
         if not c or not image_mime(c[0]):
             raise ApiError("Ce fichier n'a pas de cover intégrée lisible : choisis une image ou aucune cover")
@@ -215,11 +228,39 @@ def next_id(lib: dict) -> int:
     return min([0, *(i for i in ids if isinstance(i, int))]) - 1
 
 
-def new_entry(tid: int, f: dict) -> dict:
+_STATUS_LABELS = {"buy": "À acheter", "free_gate": "Free DL", "none": "Aucun DL"}
+_ACQ_FIELDS = ("acquire", "acquire_url", "acquire_note", "stores", "link_alive")
+
+
+def _no_acq() -> dict:
+    """Statut d'un son sans fichier et sans lien d'origine : « Aucun DL »."""
+    return {"acquire": "none", "acquire_url": None, "acquire_note": None, "stores": [], "link_alive": None}
+
+
+def _link_acq(url: str | None) -> dict:
+    """Champs d'acquisition d'un son hors SoundCloud sans fichier : son lien d'origine passe par la même analyse que
+    les « Buy it » SoundCloud (links.classify / inspect_link, cache links.json) — boutique « À acheter », gate
+    « Free DL », sinon « Aucun DL ». Le réseau n'est ouvert que si le lien n'est pas déjà dans le cache (ou s'il
+    s'agit d'une gate, comme pour un Buy it) ; le cache est réécrit s'il a changé."""
+    if not url:
+        return _no_acq()
+    cache = read_json(LINKS_PATH, {})
+    before = dict(cache)
+    s = requests.Session()
+    s.headers["User-Agent"] = UA
+    out = classify({"purchase_url": url, "purchase_title": None},
+                   lambda u: inspect_link(u, cache, s))
+    if cache != before:
+        write_json(LINKS_PATH, cache)
+    return {k: out.get(k) for k in _ACQ_FIELDS}
+
+
+def new_entry(tid: int, f: dict, acq: dict | None = None) -> dict:
     """Fiche d'un son hors SoundCloud : mêmes champs qu'un son construit depuis SoundCloud (library.build_entry),
-    sans lien, compteurs ni durée SoundCloud ; statut « Aucun DL » tant qu'il n'a pas de fichier."""
+    sans lien, compteurs ni durée SoundCloud ; `acq` porte les champs du statut (lien d'origine analysé, ou « Aucun
+    DL » par défaut), le statut restant « En local » dès qu'un fichier est lié."""
     now = now_iso()
-    return {
+    e = {
         "id": tid, "hors_sc": True, "url": None, "source_url": f["source_url"],
         "name": label(f["artist"], f["title"]), "artist": f["artist"],
         "title": f["title"], "uploader": None, "uploader_url": None, "playlists": [], "duration": None,
@@ -232,14 +273,19 @@ def new_entry(tid: int, f: dict) -> dict:
         "first_seen": now, "manual": False, "manual_at": None, "key_manual": None, "grid_manual": None,
         "version_data": {}, "replaced_files": [], "not_dup": [], "twin_ok": [], "removed": False, "sc_unavailable": False,
     }
+    if acq:
+        e.update({k: acq.get(k) for k in _ACQ_FIELDS})
+    return e
 
 
 def api_create(body: dict) -> dict:
-    """{artist, title, genre, label, year, source_url, cover: "file" | "image" | "none", image?, path, member?,
-    mode: "link" | "import"} : crée un son hors SoundCloud depuis un fichier.
+    """{artist, title, genre, label, year, source_url, cover: "file" | "image" | "none", image?, path?, member?,
+    mode?: "link" | "import" | "none"} : crée un son hors SoundCloud depuis un fichier ou sans fichier.
       - mode link (Fichiers non liés) : le fichier, dans le dossier de sons, est lié sur place (api.api_link) ;
       - mode import (Inbox) : le fichier ou le membre de zip, dans un dossier surveillé, est importé (api.api_import :
-        déplacé, copié ou extrait, renommé selon le modèle de nom).
+        déplacé, copié ou extrait, renommé selon le modèle de nom) ;
+      - sans `path` : le son rejoint ta liste sans fichier, avec le statut donné par son lien d'origine (boutique
+        « À acheter », gate « Free DL », sinon « Aucun DL ») ; sa cover ne peut être qu'une image ou aucune.
     Refusé, sans rien écrire : pendant une synchro ; fiche invalide ; fichier introuvable, pas audio, hors du dossier
     permis, caché, déjà lié à un son (même écrit autrement ou par un lien dur), ignoré ou déjà importé ; dossier des
     covers introuvable ou impossible à écrire. Si la liaison ou l'import échoue ensuite, le son est retiré et la cover
@@ -247,23 +293,30 @@ def api_create(body: dict) -> dict:
     require_idle()
     cfg = load_config()
     f = _fiche(body)
-    mode = body.get("mode")
-    if not body.get("path"):
-        raise ApiError("Choisis le fichier de ce son (un son hors SoundCloud sans fichier n'est pas encore possible)")
-    if mode == "link":
-        if body.get("member"):
-            raise ApiError("Un fichier dans un zip s'importe depuis l'Inbox")
-        src, member = _source(body, [cfg["tracks_dir"]], "ton dossier de sons")
-    elif mode == "import":
-        src, member = _source(body, cfg["inbox_dirs"], "un dossier surveillé (Inbox)")
+    src = member = None
+    if body.get("path"):
+        mode = body.get("mode")
+        if mode == "link":
+            if body.get("member"):
+                raise ApiError("Un fichier dans un zip s'importe depuis l'Inbox")
+            src, member = _source(body, [cfg["tracks_dir"]], "ton dossier de sons")
+        elif mode == "import":
+            src, member = _source(body, cfg["inbox_dirs"], "un dossier surveillé (Inbox)")
+        else:
+            raise ApiError("Lier (dossier de sons) ou importer (Inbox) : mode inconnu")
     else:
-        raise ApiError("Lier (dossier de sons) ou importer (Inbox) : mode inconnu")
+        mode = "none"
+        if body.get("member"):
+            raise ApiError("Fichier introuvable")
     cover = _cover(body, src, member)
+    acq = _link_acq(f["source_url"])  # hors du verrou : réseau éventuel (gate, raccourci)
     with LOCK:
         require_idle()  # sous le verrou : une synchro ne peut pas démarrer entre ce contrôle et l'écriture
         lib = load_lib()
-        _refuse_taken(lib, src, member)
-        t = new_entry(next_id(lib), f)
+        if src is not None:
+            _refuse_taken(lib, src, member)
+        t = new_entry(next_id(lib), f, acq)
+        derive(t)
         written = None
         try:
             if cover:  # avant la liaison : les tags du fichier (réglage « taguer ») reçoivent la cover
@@ -273,8 +326,10 @@ def api_create(body: dict) -> dict:
             save_lib(lib)
             if mode == "import":
                 res = api_import({"id": t["id"], "path": str(src), "member": member})
-            else:
+            elif mode == "link":
                 api_link({"id": t["id"], "path": str(src)})
+                res = {}
+            else:
                 res = {}
         except Exception:  # retour arrière : ni son à moitié créé, ni cover orpheline (api_import remet le fichier)
             lib = load_lib()
@@ -284,10 +339,16 @@ def api_create(body: dict) -> dict:
             if written:
                 written.unlink(missing_ok=True)
             raise
-    how = f"fichier importé : {Path(res['dest']).name}" if mode == "import" else f"fichier lié sur place : {src.name}"
+    if mode == "import":
+        how = f"fichier importé : {Path(res['dest']).name}"
+    elif mode == "link":
+        how = f"fichier lié sur place : {src.name}"
+    else:
+        how = f"sans fichier, statut : {_STATUS_LABELS.get(t.get('status'), t.get('status'))}"
     log(f"Son hors SoundCloud créé : {t['name']} (id {t['id']}, {how}"
         + (f", cover : {written.name}" if written else ", sans cover") + ")")
-    return {"ok": True, "id": t["id"], "title": t["name"], **res}
+    return {"ok": True, "id": t["id"], "title": t["name"], "status": "local" if src is not None else t.get("status"),
+            **res}
 
 
 # ── modification et retrait ────────────────────────────────────────────────────────────────────────────────────
@@ -351,17 +412,38 @@ def _propagate_fiche(cfg: dict, lib: dict, t: dict, old_versions: list[tuple[str
             log(f"⚠ dossier AIFF non mis à jour : {e}")
 
 
+def _merged_fiche(t: dict, body: dict) -> dict:
+    """La fiche d'un son hors SoundCloud après une modification : les champs présents dans `body` remplacent les
+    valeurs actuelles, les autres sont gardés ; le tout passe par `_fiche` (mêmes contrôles qu'à la création)."""
+    merged = {"artist": t.get("artist") or "", "title": t.get("title") or "", "genre": t.get("genre") or "",
+              "label": t.get("label") or "", "year": t.get("release_date") or "",
+              "source_url": t.get("source_url") or ""}
+    for k in ("artist", "title", "genre", "label", "year", "source_url"):
+        if k in body:
+            merged[k] = body.get(k) or ""
+    return _fiche(merged)
+
+
 def api_update(body: dict) -> dict:
     """{id, artist, title, genre, label, year, source_url, cover?: "keep" | "file" | "image" | "none", image?} : met
     à jour la fiche d'un son hors SoundCloud. Un champ absent garde sa valeur actuelle ; `cover` absent ou « keep »
     garde la cover actuelle, « none » la retire, « file » reprend celle intégrée au fichier principal, « image » copie
-    l'image du disque (mêmes contrôles que api_create). Refusé, sans rien écrire : pour un son SoundCloud (sa fiche
-    vient de SoundCloud), pendant une synchro, ou si la fiche est invalide ; en cas d'échec après la copie de la
-    nouvelle cover, celle-ci est effacée. Un changement d'artiste ou de titre se répercute sur les noms affichés des
-    versions, rekordbox.xml, les tags des fichiers (si « taguer les fichiers ») et les copies AIFF (si le dossier AIFF
-    est tenu à jour) ; l'ancienne cover copiée n'est jamais supprimée. Noté dans le Journal. Renvoie {ok, track}."""
+    l'image du disque (mêmes contrôles que api_create). Un changement de lien recalcule le statut d'un son sans
+    fichier (même analyse et même cache que la création), hors du verrou. Refusé, sans rien écrire : pour un son
+    SoundCloud (sa fiche vient de SoundCloud), pendant une synchro, ou si la fiche est invalide ; en cas d'échec après
+    la copie de la nouvelle cover, celle-ci est effacée. Un changement d'artiste ou de titre se répercute sur les noms
+    affichés des versions, rekordbox.xml, les tags des fichiers (si « taguer les fichiers ») et les copies AIFF (si le
+    dossier AIFF est tenu à jour) ; l'ancienne cover copiée n'est jamais supprimée. Noté dans le Journal. Renvoie
+    {ok, track}."""
     require_idle()
     cfg = load_config()
+    with LOCK:
+        t0 = find_track(load_lib(), int(body["id"]))
+        if not t0.get("hors_sc"):
+            raise ApiError("Ce son vient de SoundCloud : sa fiche ne se modifie pas ici")
+        f0 = _merged_fiche(t0, body)
+        need_acq = f0["source_url"] != t0.get("source_url")
+    acq = _link_acq(f0["source_url"]) if need_acq else None  # hors du verrou : réseau éventuel (gate, raccourci)
     written, changes, unchanged = None, [], False
     with LOCK:
         require_idle()  # sous le verrou : une synchro ne peut pas démarrer entre ce contrôle et l'écriture
@@ -369,19 +451,20 @@ def api_update(body: dict) -> dict:
         t = find_track(lib, int(body["id"]))
         if not t.get("hors_sc"):
             raise ApiError("Ce son vient de SoundCloud : sa fiche ne se modifie pas ici")
-        merged = {"artist": t.get("artist") or "", "title": t.get("title") or "", "genre": t.get("genre") or "",
-                  "label": t.get("label") or "", "year": t.get("release_date") or "",
-                  "source_url": t.get("source_url") or ""}
-        for k in ("artist", "title", "genre", "label", "year", "source_url"):
-            if k in body:
-                merged[k] = body.get(k) or ""
-        f = _fiche(merged)
+        f = _merged_fiche(t, body)
         old_artist, old_title, old_cover = t.get("artist"), t.get("title"), t.get("cover_path")
         old_versions = [(v["path"], v["name"]) for v in versions.of(t)]
+        if f["source_url"] != t.get("source_url"):
+            if not need_acq or f["source_url"] != f0["source_url"]:
+                acq = _link_acq(f["source_url"])  # rare : le lien a changé entre les deux lectures
+        else:
+            acq = None
         fields = {"artist": f["artist"], "title": f["title"], "genre": f["genre"], "label": f["label"],
                   "source_url": f["source_url"], "release_date": f["year"]}
         changes = [f"{_FICHE_LABELS[k]} : « {t.get(k) or ''} » → « {v or ''} »"
                    for k, v in fields.items() if t.get(k) != v]
+        if acq is not None:
+            fields.update(acq)
         kind, cover = _cover_choice(t, body)
         cover_changed = kind == "set" or (kind == "none" and old_cover is not None)
         if not changes and not cover_changed:

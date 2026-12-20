@@ -210,9 +210,29 @@ show({q: "abelardo", playlist: null});
 check("recherche : trouvés comme les autres", names(), ["Y Que Fue"]);
 
 run(`S.todoPl = HORS_SC`);  // ancien réglage : le filtre « Hors SoundCloud » d'À acheter / Introuvables n'existe plus
-check("À acheter / Introuvables : pas de filtre « Hors SoundCloud » (les sons sans fichier, c'est pour plus tard)",
+check("À acheter / Introuvables : pas de filtre « Hors SoundCloud » (ces sons y sont par leur statut)",
   run("LIB.tracks.filter(t => t.hors_sc).filter(inTodoPl).length"), 0);
 run(`S.todoPl = ""`);
+
+/* un son hors SoundCloud sans fichier : dans À acheter / Introuvables selon le statut de son lien d'origine */
+const wishBuy = son(-3, "Wishlist", "Bandcamp Thing", "buy", [],
+  {hors_sc: true, playlists: [], url: null, page_url: "https://shop.bandcamp.com/track/thing",
+   source_url: "https://shop.bandcamp.com/track/thing", created_at: null, duration: null,
+   acquire_url: "https://shop.bandcamp.com/track/thing",
+   stores: [{name: "Bandcamp", url: "https://shop.bandcamp.com/track/thing", kind: "store"}]});
+const wishNone = son(-4, "Wishlist", "Nowhere", "none", [],
+  {hors_sc: true, playlists: [], url: null, page_url: null, source_url: null, created_at: null, duration: null});
+run(`LIB.tracks.push(...${JSON.stringify([wishBuy, wishNone])}); BYID = new Map(LIB.tracks.map(t => [t.id, t]));`);
+show({});
+run("renderBuy(); renderNone();");
+const buyHtml = el("#buyList").innerHTML, noneHtml = el("#noneList").innerHTML;
+check("son hors SoundCloud sans fichier, lien de boutique : dans À acheter, avec son tag et le bouton Acheter",
+  [txt(buyHtml).includes("Bandcamp ThingWishlist"), buyHtml.includes("Acheter"), buyHtml.includes("hors SoundCloud")],
+  [true, true, true]);
+check("son hors SoundCloud sans fichier, aucun lien : dans Introuvables, pas dans À acheter",
+  [txt(noneHtml).includes("NowhereWishlist"), txt(buyHtml).includes("NowhereWishlist"), noneHtml.includes("hors SoundCloud")],
+  [true, false, true]);
+run(`LIB.tracks = LIB.tracks.filter(t => t.id !== -3 && t.id !== -4); BYID = new Map(LIB.tracks.map(t => [t.id, t]));`);
 
 /* ── fiche (drawer.js) ────────────────────────────────── */
 const fiche = id => { run(`renderDrawer(${id})`); return el("#drawer").innerHTML; };
