@@ -197,7 +197,7 @@ function startPolling() {
 
 /* ── événements ─────────────────────────────────────────── */
 document.addEventListener("click", async e => {
-  const el = e.target.closest("[data-pl-remove],#plNew,#plCancel,#menuBtn,#scrim,[data-status],[data-nav],[data-sort],[data-lsort],[data-tab],[data-play],[data-prev],[data-reveal],[data-link],[data-alt-link],[data-alt-main],[data-alt-remove],[data-want],[data-ignore],[data-copy],[data-import],[data-import-row],[data-det-import],[data-det-skip],[data-open],[data-close],[data-unlink],[data-find],[data-sc-orph],[data-sc-dl],[data-hsc-orph],[data-hsc-dl],[data-orph-del],#orphDupDel,#remixUnfile,[data-ign-file],[data-unign-file],[data-forget],[data-hsc-remove],[data-key-use],[data-check-only],[data-grid],#rows tr[data-id],#likesRows tr[data-id],#buyList tr[data-id],#noneList tr[data-id]");
+  const el = e.target.closest("[data-pl-remove],#plNew,#plCancel,#menuBtn,#scrim,[data-status],[data-nav],[data-sort],[data-lsort],[data-tab],[data-play],[data-prev],[data-reveal],[data-link],[data-alt-link],[data-alt-main],[data-alt-remove],[data-want],[data-ignore],[data-copy],[data-import],[data-import-row],[data-det-import],[data-det-skip],[data-open],[data-close],[data-unlink],[data-find],[data-sc-orph],[data-sc-dl],[data-hsc-orph],[data-hsc-dl],[data-orph-del],#orphDupDel,#remixUnfile,[data-ign-file],[data-unign-file],[data-forget],[data-hsc-link],[data-hsc-remove],[data-key-use],[data-check-only],[data-grid],#rows tr[data-id],#likesRows tr[data-id],#buyList tr[data-id],#noneList tr[data-id]");
   if (!el) return;
   const link = e.target.closest("a[href]");
   if (link && !link.hasAttribute("data-open") && !link.hasAttribute("data-reveal") && !link.hasAttribute("data-tab")) return;
@@ -266,6 +266,7 @@ document.addEventListener("click", async e => {
     if (t && confirm(`Retirer « ${t.title} » de ta liste ?\n\nLe fichier reste dans ton dossier de sons (il repasse dans « Fichiers non liés »).`)) {
       closeDrawer(); act(() => api("/api/track", {id: t.id, forget: true}), "Retiré de ta liste (fichier conservé)");
     }
+  } else if ("hscLink" in d) { const t = BYID.get(+d.hscLink); if (t) openScLink(t);
   } else if ("hscRemove" in d) { const t = BYID.get(+d.hscRemove); if (t) removeHorsSc(t);
   } else if ("keyUse" in d) { setKey(+d.id, d.keyUse, d.path || null);
   } else if ("grid" in d) { const t = BYID.get(+d.grid); if (t) openGrid(t, d.gridPath || null);

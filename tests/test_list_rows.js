@@ -241,8 +241,8 @@ const dlinks = h => txt((h.match(/<div class="d-links">([\s\S]*?)<\/div>/) || []
 const iv = (h, id) => unesc((h.match(new RegExp(`<input id="${id}"[^>]*value="([^"]*)"`)) || [])[1]);
 const fsc = fiche(3);
 check("fiche d'un son SoundCloud : en lecture seule (pas de formulaire de fiche, couverture « pas téléchargée »)",
-  [fsc.includes('id="dHscForm"'), fsc.includes("data-hsc-remove"), dd(fsc, "Cover")],
-  [false, false, "pas téléchargée"]);
+  [fsc.includes('id="dHscForm"'), fsc.includes("data-hsc-remove"), fsc.includes("data-hsc-link"), dd(fsc, "Cover")],
+  [false, false, false, "pas téléchargée"]);
 const fy = fiche(-1);
 check("fiche hors SoundCloud : artiste, titre, genre, label, année et lien d'origine modifiables",
   ["dArtist", "dTitle", "dGenre", "dLabel", "dYear", "dUrl"].map(id => fy.includes(`id="${id}"`))
@@ -252,6 +252,8 @@ check("fiche hors SoundCloud : cover (fichier, image du disque, aucune), enregis
   [fy.includes('id="dCovFile"'), fy.includes('id="dImg"'), /id="dCovNone"[^>]*checked/.test(fy), fy.includes('id="dCovKeep"'),
    fy.includes('id="dSave"'), fy.includes('data-hsc-remove="-1"'), fy.includes("Retirer de ma liste")],
   [true, true, true, false, true, true, true]);
+check("fiche hors SoundCloud : bouton « Lier à SoundCloud… » (aperçu puis confirmation)",
+  [fy.includes('data-hsc-link="-1"'), fy.includes("Lier à SoundCloud…")], [true, true]);
 const fn = fiche(-2);
 check("fiche hors SoundCloud sans lien d'origine : champ vide, ni lien dans l'en-tête, ni « SoundCloud »",
   [iv(fn, "dUrl"), dlinks(fn), /SoundCloud/.test((fn.match(/<div class="d-links">[\s\S]*?<\/div>/) || [""])[0])],

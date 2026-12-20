@@ -41,6 +41,31 @@ library.json).
     `preview: false`, recalculé sous le verrou et refusé pendant une synchro : le son quitte library.json (ses
     références croisées mortes, comme les ids `twin_ok` d'autres sons, sont retirées) ; aucun fichier n'est supprimé
     ni déplacé. Noté dans le Journal.
+  - api_link_sc : lie un son hors SoundCloud à un son SoundCloud (id ou lien de sa page), en aperçu par défaut
+    (`preview` absent ou vrai : ne touche à rien, même pendant une synchro ; ni library.json, ni links.json, ni aucun
+    fichier). L'aperçu dit lequel des deux cas s'applique - `case` : « absent » (le son SoundCloud n'est pas dans la
+    bibliothèque) ou « merge » (il y est déjà : playlist, like, ajout à la main) -, la fiche avant et après, ce qui
+    change et ce qui est gardé. Avec `preview: false`, la résolution SoundCloud et l'analyse des liens de la fiche
+    (même cache links.json que les « Buy it », écrit seulement s'il a changé) se font hors du verrou, puis tout est
+    recalculé sous `LOCK` et `require_idle()` (refusé pendant une synchro, ou si `id` n'est pas un son hors
+    SoundCloud, si le son SoundCloud est introuvable ou si le lien n'est pas celui d'un son). Noté dans le Journal.
+    Absent : le son prend l'id et la fiche SoundCloud et devient un son ajouté à la main (`manual`, plus de marqueur
+    `hors_sc` ; « hors playlists » tant qu'il n'est dans aucune playlist) ; il garde ses fichiers, versions et leurs
+    données, corrections, notes, et sa cover copiée si SoundCloud n'en fournit pas (sinon l'artwork SoundCloud est
+    utilisé et l'ancienne copie reste sur le disque) ; les autres sons qui citaient son id dans `twin_ok` citent le
+    nouvel id. Fusion : la fiche du son SoundCloud est reconstruite, ses playlists, son like, son état « retiré » et
+    sa fiche d'ajout à la main sont gardés ; sans fichier il reçoit la version principale et les autres versions du
+    son hors SoundCloud, sinon il garde sa principale, ses corrections et ses versions et les fichiers du son hors
+    SoundCloud deviennent ses autres versions (sauf ceux qu'il cite déjà : principale, autres versions, fichiers
+    écartés ou remplacés) ; les données de version et les corrections (grille, tonalité) suivent leurs fichiers,
+    reprises par le son SoundCloud en cas de collision ; les notes sont mises bout à bout ; `alt_rejected`,
+    `replaced_files`, `not_dup` et `twin_ok` sont unis (sans le son hors SoundCloud) ; les correspondances AIFF
+    (`mirror`) des fichiers repris suivent, puis le dossier AIFF est mis à jour si le réglage est actif ; la cover
+    du son hors SoundCloud n'est reprise que si la cible n'a ni cover ni artwork ; le son hors SoundCloud quitte
+    library.json et les autres sons qui le citaient dans `twin_ok` citent l'id SoundCloud ; le même mix dans deux
+    fichiers est ensuite proposé par l'écran Doublons. La synchro suivante traite le son comme n'importe quel son
+    SoundCloud (ajouté à la main ou dans ses playlists). L'aperçu et l'action partagent la même fonction de
+    construction (`_link_entry`).
 
 L'image choisie comme cover (`image`, chemin donné par toi ou par le sélecteur natif) est la seule exception à
 within() : elle peut être n'importe où sur le disque, parce que c'est toi qui la désignes. Elle n'est que lue (jamais
@@ -49,13 +74,14 @@ c'est une copie qui va dans le dossier des covers."""
 from __future__ import annotations
 
 import base64
+import copy
 import re
 import urllib.parse as up
 from pathlib import Path
 
 import requests
 
-from . import cleanup, core, versions
+from . import analysis, cleanup, core, versions
 from .core import (
     AUDIO_EXT, IMG_EXT, LINKS_PATH, LOCK, UA, ApiError, find_track, load_config, load_lib, log, make_basename,
     norm_path, now_iso, read_json, require_idle, save_lib, unique_path, within, write_json
@@ -64,9 +90,11 @@ from .links import classify, inspect_link
 from .matching import split_artist_title
 from .tags import COVER_MAX, bpm_for_tag, cover_of, key_for_tag, read_tags, retag, tag_file
 from .audio import probe_audio
-from .library import derive
+from .library import build_entry, derive
+from .soundcloud import SoundCloud
+from .adopt import _resolve_track
 from .rekordbox import aiff_folder, export_soon, mirror_taken, mirror_track
-from .api import api_import, api_link, track_view
+from .api import _after_change, api_import, api_link, track_view
 
 _TRACK_NO = re.compile(r"^\s*\d{1,3}\s*(?:[-._)]+|\.\s)\s*")  # « 23 - Artiste - Titre » (zips) : comme le Matcher
 _EXT_BY_MIME = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
@@ -553,3 +581,288 @@ def api_remove(body: dict) -> dict:
         f"{len(info['remain']['files'])} fichier(s) conservé(s) dans le dossier de sons et repassés dans « Fichiers non "
         f"liés »" + (f", cover conservée : {cover['name']}" if cover else "") + ")")
     return {"ok": True, "preview": False, **info}
+
+
+# ── liaison à SoundCloud ────────────────────────────────────────────────────────────────────────────────────────
+def _display(t: dict) -> str:
+    """Nom d'un son pour les messages : son nom (ou « Artiste - Titre »)."""
+    return t.get("name") or label(t.get("artist"), t.get("title"))
+
+
+def _union_paths(a, b) -> list[str]:
+    """Chemins de `a` puis ceux de `b`, sans doublon (norm_path), dans l'ordre."""
+    out, seen = [], set()
+    for p in [*(a or []), *(b or [])]:
+        n = norm_path(p)
+        if n not in seen:
+            seen.add(n)
+            out.append(p)
+    return out
+
+
+def _mirror_paths(e: dict, mirror: dict | None, paths: list[str]) -> None:
+    """Reporte dans `e.mirror` les correspondances AIFF de `mirror` pour les fichiers `paths` (par norm_path), sans
+    écraser une correspondance déjà présente pour ce fichier."""
+    m = dict(e.get("mirror") or {})
+    seen = {norm_path(p) for p in m}
+    wanted = {norm_path(p) for p in paths}
+    for p, c in (mirror or {}).items():
+        n = norm_path(p)
+        if n in wanted and n not in seen:
+            m[p] = c
+            seen.add(n)
+    e["mirror"] = m
+
+
+def _link_entry(raw: dict, src: dict, dst: dict | None, cfg: dict, link_info) -> dict:
+    """Fiche résultante d'une liaison d'un son hors SoundCloud `src` à un son SoundCloud `raw` : fiche SoundCloud
+    (library.build_entry), corrigée de ce que le son hors SoundCloud garde ou apporte. `dst` : le son SoundCloud déjà
+    dans la bibliothèque, ou None s'il est absent. N'écrit rien et ne modifie ni `src` ni `dst` (copies internes).
+
+      - absent : le son prend l'id et la fiche SoundCloud ; fichiers, versions et leurs données, corrections, notes et
+        cover sont repris par build_entry ; il devient un son ajouté à la main, la cover copiée est abandonnée si
+        SoundCloud fournit un artwork (la copie reste sur le disque) ; les correspondances AIFF suivent.
+      - fusion : playlists, like et état « retiré » du son SoundCloud sont gardés ; sans fichier il reçoit la
+        principale, les autres versions et les corrections du son hors SoundCloud ; avec un fichier il garde sa
+        principale, ses corrections et ses versions, et les fichiers du son hors SoundCloud deviennent ses autres
+        versions sauf ceux déjà cités, leurs données de version et corrections (versions.give, après demote de la
+        principale du hors-sc) suivant leurs fichiers ; notes mises bout à bout ; listes unies ; cover du hors-sc
+        reprise seulement si la cible n'a ni cover ni artwork."""
+    s = copy.deepcopy(src)
+    d = copy.deepcopy(dst) if dst is not None else None
+    if d is None:
+        e = build_entry(raw, s, cfg, link_info)
+        e.pop("hors_sc", None)
+        e.pop("source_url", None)
+        e["id"] = raw["id"]
+        if "title" not in raw:  # son SoundCloud indisponible : il prend quand même son id et son statut
+            e.update(_no_acq(), name=f"(indisponible) #{raw['id']}", artist="", title=f"(indisponible) #{raw['id']}",
+                     url=raw.get("permalink_url"))
+        e["manual"], e["manual_at"] = True, s.get("manual_at") or now_iso()
+        e["removed"] = False
+        if e.get("artwork_url"):
+            e["cover_path"] = None
+        e["mirror"] = dict(s.get("mirror") or {})
+        e["twin_ok"] = [i for i in dict.fromkeys(e.get("twin_ok") or []) if i not in (s["id"], e["id"])]
+        versions.prune(e)
+        return e
+    e = build_entry(raw, d, cfg, link_info)
+    e.pop("hors_sc", None)
+    e.pop("source_url", None)
+    e["playlists"] = list(d.get("playlists") or [])
+    e["liked_at"] = d.get("liked_at")
+    e["removed"] = d.get("removed", False)
+    e["mirror"] = dict(d.get("mirror") or {})
+    src_main = s.get("local_path")
+    src_files = [p for p in [src_main, *(s.get("alt_paths") or [])] if p]
+    if not d.get("local_path"):
+        if src_main:
+            e["local_path"], e["match"], e["file"] = src_main, s.get("match"), s.get("file")
+        e["alt_paths"] = _union_paths(e.get("alt_paths"), s.get("alt_paths"))
+        for p in src_files:
+            versions.give(s, e, p)
+        data = ((e.get("version_data") or {}).get(norm_path(src_main)) or {}) if src_main else {}
+        if src_main and (data.get("grid") or data.get("key")):
+            versions.promote(e, src_main)
+        elif src_main:
+            e["key_manual"], e["grid_manual"] = s.get("key_manual"), s.get("grid_manual")
+        _mirror_paths(e, s.get("mirror"), src_files)
+    else:
+        versions.demote(s, src_main)  # les corrections de la principale du hors-sc passent dans sa fiche de version
+        cited = {norm_path(p) for p in [d.get("local_path"), *(d.get("alt_paths") or []),
+                                        *(d.get("alt_rejected") or []), *(d.get("replaced_files") or [])] if p}
+        added = []
+        for p in src_files:
+            if norm_path(p) in cited or any(norm_path(a) == norm_path(p) for a in added):
+                continue
+            added.append(p)
+        e["alt_paths"] = [*(e.get("alt_paths") or []), *added]
+        for p in added:
+            versions.give(s, e, p)
+        _mirror_paths(e, s.get("mirror"), added)
+    a, b = e.get("notes") or "", s.get("notes") or ""
+    e["notes"] = "\n\n".join(x for x in (a, b) if x)
+    for k in ("alt_rejected", "replaced_files", "not_dup"):
+        e[k] = _union_paths(e.get(k), s.get(k))
+    e["twin_ok"] = [i for i in dict.fromkeys([*(e.get("twin_ok") or []), *(s.get("twin_ok") or [])])
+                    if i not in (s["id"], e["id"])]
+    if not e.get("cover_path") and not e.get("artwork_url") and s.get("cover_path"):
+        e["cover_path"] = s["cover_path"]
+    versions.prune(e)
+    return e
+
+
+def _remap_twins(lib: dict, old_id: int, new_id: int) -> None:
+    """Les « Pas un doublon » (`twin_ok`) des autres sons qui citaient `old_id` citent désormais `new_id`, sans
+    doublon (ordre gardé)."""
+    for o in lib["tracks"]:
+        ids = o.get("twin_ok") or []
+        if old_id not in ids:
+            continue
+        out = []
+        for i in ids:
+            j = new_id if i == old_id else i
+            if j not in out:
+                out.append(j)
+        o["twin_ok"] = out
+
+
+def _link_info(src: dict, dst: dict | None, entry: dict) -> dict:
+    """Ce que l'aperçu (et la réponse de l'action) dit d'une liaison : cas (« absent » ou « fusion »), noms avant et
+    après, fichiers et versions résultants, ce qui change et ce qui est gardé (listes de phrases, pour l'interface)."""
+    src_name, entry_name = _display(src), _display(entry)
+    dst_name = _display(dst) if dst is not None else None
+    files = [p for p in [entry.get("local_path"), *(entry.get("alt_paths") or [])] if p]
+    vers = versions.of(entry) if entry.get("local_path") else versions.others(entry)
+    changes, kept = [], []
+    if dst is None:
+        changes.append(f"id : {src['id']} → {entry['id']}")
+        changes.append(f"fiche : « {src_name} » → « {entry_name} » (vient de SoundCloud)")
+        changes.append("le tag « hors SoundCloud » disparaît : ajouté à la main"
+                       + (" (hors playlists)" if not entry.get("playlists")
+                          else f" (playlists : {', '.join(entry['playlists'])})"))
+        if src.get("source_url"):
+            changes.append(f"lien : page SoundCloud à la place du lien d'origine ({src['source_url']})")
+        if src_files := [p for p in [src.get("local_path"), *(src.get("alt_paths") or [])] if p]:
+            kept.append(f"fichiers et versions : {len(src_files)} ({', '.join(Path(p).name for p in src_files)})")
+        if entry.get("version_data") or entry.get("key_manual") or entry.get("grid_manual"):
+            kept.append("noms de mix, grilles et tonalités corrigés")
+        if entry.get("notes"):
+            kept.append(f"notes : {entry['notes']}")
+        if src.get("cover_path"):
+            if entry.get("cover_path") and norm_path(entry["cover_path"]) == norm_path(src["cover_path"]):
+                kept.append(f"cover : {Path(entry['cover_path']).name}")
+            elif entry.get("artwork_url"):
+                changes.append("cover : artwork SoundCloud à la place de la copie (l'ancienne copie reste sur le disque)")
+    else:
+        changes.append(f"fusion : « {src_name} » (id {src['id']}) dans « {dst_name} » (id {entry['id']}) ; "
+                       "le son hors SoundCloud quitte ta liste")
+        changes.append(f"fiche : celle de SoundCloud (« {entry_name} »)")
+        dst_main, src_main = dst.get("local_path"), src.get("local_path")
+        dst_files = {norm_path(p) for p in [dst_main, *(dst.get("alt_paths") or [])] if p}
+        if dst_main:
+            kept.append(f"fichier principal du son SoundCloud gardé : {Path(dst_main).name}")
+        elif src_main:
+            changes.append(f"fichier principal : {Path(src_main).name} repris du son hors SoundCloud")
+        added = [p for p in (entry.get("alt_paths") or []) if norm_path(p) not in dst_files]
+        if added:
+            changes.append(f"autres versions ajoutées : {len(added)} ({', '.join(Path(p).name for p in added)})")
+        skipped = [p for p in [src_main, *(src.get("alt_paths") or [])] if p and norm_path(p) in dst_files]
+        if skipped:
+            kept.append(f"fichiers déjà cités par le son SoundCloud : {', '.join(Path(p).name for p in skipped)}")
+        if src.get("notes"):
+            changes.append("notes : celles du son hors SoundCloud ajoutées à la suite" if dst.get("notes")
+                           else "notes : reprises du son hors SoundCloud")
+        if entry.get("notes") and (src.get("notes") or dst.get("notes")):
+            kept.append(f"notes : {entry['notes']}")
+        if dst.get("cover_path") and entry.get("cover_path") and norm_path(entry["cover_path"]) == norm_path(dst["cover_path"]):
+            kept.append(f"cover du son SoundCloud gardée : {Path(entry['cover_path']).name}")
+        elif entry.get("cover_path") and src.get("cover_path") and norm_path(entry["cover_path"]) == norm_path(src["cover_path"]):
+            changes.append(f"cover : {Path(entry['cover_path']).name} reprise du son hors SoundCloud "
+                           "(SoundCloud n'en fournit pas)")
+        elif src.get("cover_path") and not dst.get("cover_path") and entry.get("artwork_url"):
+            changes.append("cover : artwork SoundCloud (la cover copiée du son hors SoundCloud n'est pas reprise et "
+                           "reste sur le disque)")
+        if files:
+            kept.append(f"fichiers après fusion : {len(files)} ({', '.join(Path(p).name for p in files)})")
+        if entry.get("version_data") or entry.get("key_manual") or entry.get("grid_manual"):
+            kept.append("noms de mix, grilles et tonalités corrigés rattachés à leurs fichiers")
+    return {
+        "case": "absent" if dst is None else "merge",
+        "id": src["id"],
+        "new_id": entry["id"],
+        "from": {"id": src["id"], "artist": src.get("artist"), "title": src.get("title"), "name": src_name,
+                 "source_url": src.get("source_url")},
+        "into": None if dst is None else {"id": dst["id"], "artist": dst.get("artist"), "title": dst.get("title"),
+                                          "name": dst_name},
+        "to": {"id": entry["id"], "artist": entry.get("artist"), "title": entry.get("title"), "name": entry_name,
+               "url": entry.get("url"), "playlists": list(entry.get("playlists") or []),
+               "manual": bool(entry.get("manual")), "artwork_url": entry.get("artwork_url")},
+        "notes": entry.get("notes") or "",
+        "cover_path": entry.get("cover_path"),
+        "files": [{"path": p, "name": Path(p).name} for p in files],
+        "versions": [{"path": v["path"], "name": v["name"], "main": v["main"]} for v in vers],
+        "changes": changes,
+        "kept": kept,
+    }
+
+
+def api_link_sc(body: dict) -> dict:
+    """{id, sc_id? | url?, preview?: true} : lie un son hors SoundCloud à un son SoundCloud (son SoundCloud donné par
+    son id `sc_id` ou par le lien `url` de sa page). L'aperçu (défaut) ne touche à rien — ni library.json, ni
+    links.json, ni aucun fichier — même pendant une synchro : il dit lequel des deux cas s'applique (« absent » : le
+    son SoundCloud n'est pas dans la bibliothèque ; « fusion » : il y est déjà), la fiche avant et après, ce qui
+    change et ce qui est gardé. {preview: false} recalcule tout sous le verrou, refusé pendant une synchro ou si le
+    son n'est pas un son hors SoundCloud, si le son SoundCloud est introuvable ou si le lien n'est pas celui d'un
+    son ; le son SoundCloud et l'analyse des liens de sa fiche (cache links.json, écrit seulement s'il a changé) sont
+    lus hors du verrou. Le Journal note la liaison. Renvoie {preview: true, …} ou {ok: true, preview: false, case,
+    from, into, to, files, versions, notes, changes, kept, track} (`track` : track_view du son lié). Voir le
+    docstring du module pour ce qui est gardé, fusionné ou refusé."""
+    preview = body.get("preview", True) is not False
+    if not preview:
+        require_idle()
+    try:
+        src_id = int(body["id"])
+    except (KeyError, TypeError, ValueError):
+        raise ApiError("Son hors SoundCloud invalide")
+    with LOCK:
+        src0 = find_track(load_lib(), src_id)
+        if not src0.get("hors_sc"):
+            raise ApiError("Ce son n'est pas un son hors SoundCloud")
+    cfg = load_config()
+    sc = SoundCloud()
+    if body.get("url"):
+        raw = _resolve_track(sc, str(body["url"]))
+    elif body.get("sc_id") is not None:
+        try:
+            sid = int(body["sc_id"])
+        except (TypeError, ValueError):
+            raise ApiError("Son SoundCloud invalide")
+        r = sc.get("/tracks", ids=str(sid))
+        r.raise_for_status()
+        data = r.json()
+        raw = next((x for x in (data if isinstance(data, list) else [data])
+                    if isinstance(x, dict) and x.get("id") == sid), None)
+        if not raw:
+            raise ApiError("Son introuvable sur SoundCloud")
+    else:
+        raise ApiError("Choisis un son SoundCloud, ou colle son lien")
+    with LOCK:
+        lib0 = load_lib()
+        src0 = find_track(lib0, src_id)
+        if not src0.get("hors_sc"):
+            raise ApiError("Ce son n'est pas un son hors SoundCloud")
+        dst0 = next((x for x in lib0["tracks"] if x["id"] == raw["id"]), None)
+    cache = read_json(LINKS_PATH, {})
+    cache_before = copy.deepcopy(cache)
+    link_info = lambda u: inspect_link(u, cache, sc.s)  # noqa: E731
+    if preview:
+        entry0 = _link_entry(raw, src0, dst0, cfg, link_info)  # hors du verrou : réseau éventuel de la fiche
+        return {"preview": True, **_link_info(src0, dst0, entry0)}
+    _link_entry(raw, src0, dst0, cfg, link_info)  # remplit le cache des liens hors du verrou
+    with LOCK:
+        require_idle()  # sous le verrou : une synchro ne peut pas démarrer entre ce contrôle et l'écriture
+        lib = load_lib()
+        src = find_track(lib, src_id)
+        if not src.get("hors_sc"):
+            raise ApiError("Ce son n'est pas un son hors SoundCloud")
+        dst = next((x for x in lib["tracks"] if x["id"] == raw["id"]), None)
+        entry = _link_entry(raw, src, dst, cfg, link_info)  # recalculé sur la bibliothèque du moment
+        info = _link_info(src, dst, entry)
+        if dst is None:
+            lib["tracks"] = [entry if x is src else x for x in lib["tracks"]]
+        else:
+            lib["tracks"] = [entry if x is dst else x for x in lib["tracks"] if x is not src]
+        _remap_twins(lib, src_id, entry["id"])
+        _after_change(lib, cfg, entry)  # tags, dossier AIFF, derive, enregistrement, rekordbox.xml, analyse
+    if cache != cache_before:
+        write_json(LINKS_PATH, cache)
+    files = [p for p in [entry.get("local_path"), *(entry.get("alt_paths") or [])] if p]
+    if info["case"] == "absent":
+        log(f"Son hors SoundCloud lié à SoundCloud : « {info['from']['name']} » (id {src_id} → {entry['id']}, fiche "
+            f"SoundCloud, ajouté à la main" + (f", {len(files)} fichier(s) conservé(s)" if files else "") + ")")
+    else:
+        log(f"Son hors SoundCloud lié à SoundCloud : « {info['from']['name']} » (id {src_id}) fusionné dans « "
+            f"{info['to']['name']} » (id {entry['id']}" + (f", {len(files)} fichier(s) au total" if files else "") + ")")
+    view = track_view(entry, cfg)  # enregistré : hors du verrou
+    return {"ok": True, "preview": False, "track": view, **info}

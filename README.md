@@ -174,6 +174,25 @@ Then **Créer le son**:
   running), the track leaves your list and `rekordbox.xml`, and no file is deleted or moved; the removal is written to
   the *Journal*. It's final: to get the track back, create it again or link its file.
 
+  When the track turns up on SoundCloud, click **Lier à SoundCloud…** in its sheet: search SoundCloud or paste the
+  track's link (the same search as *Trouver sur SoundCloud*), pick the track, then check the overview and confirm.
+  The overview says which case applies, what changes in the sheet and what is kept; nothing is written before you
+  confirm, and the overview itself never writes anything (it also works during a sync). The real action is refused
+  while a sync is running, and the server checks everything again at that moment (an overview can have gone stale):
+
+- if the SoundCloud track isn't in your library yet, your track takes its SoundCloud id and sheet, built like a
+  SoundCloud track added by hand (it becomes a track added by hand, *hors playlists* when it's in none of your
+  playlists), and loses the *hors SoundCloud* tag and its origin link. It keeps its files, versions, mix names,
+  manual grids and keys, notes, and its copied cover unless SoundCloud provides artwork (the old copy stays on disk);
+- if the SoundCloud track is already in your library, the two merge into it and the *hors SoundCloud* track leaves
+  the list. If the SoundCloud track had no file, it gets the main file and other versions of your track; if it
+  already had one, it keeps it and your files become other versions, except those it already cites. Version data and
+  corrections follow their files, notes are joined end to end, and the lists (*Pas un doublon*, rejected and replaced
+  files, twin references) are merged; your copied cover is kept only when the SoundCloud track has neither its own
+  cover nor artwork. Two files of the same mix are then offered by the *Doublons* screen like any others.
+  No file is deleted or moved: files, the old copied cover and the AIFF copies stay on disk. The next sync treats
+  the linked track as any SoundCloud track (added by hand, or in its playlists). The link is written to the *Journal*.
+
 **Versions in the list.** Each version of a track (its main file and its *other versions*) has its own row in
 *Sons*, under the name it gets everywhere (see *How a track's versions are named* below): `HOMICIDE` and
 `HOMICIDE (Extended Mix)` are two rows. A track with a single version keeps a single row, as before.
@@ -620,7 +639,7 @@ wavhunt/          the Python side, one module per job; each one only imports the
   cleanup.py        unlinked and duplicate files: preview, safe deletion, cache purge
   api.py            what the interface does to the library
   adopt.py          tracks added by hand (not in your playlists)
-  hors_sc.py        tracks that aren't on SoundCloud, described by hand from a file or without a file
+  hors_sc.py        tracks that aren't on SoundCloud, described by hand from a file or without a file, and linked to SoundCloud
   rbimport.py       bringing back what you set in rekordbox (its collection XML export)
   settings.py       settings and token
   server.py         local web server (interface, API, audio)

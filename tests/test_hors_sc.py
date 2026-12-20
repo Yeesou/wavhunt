@@ -827,6 +827,430 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     done = hors_sc.api_remove({"id": nid, "preview": False})
     check("09 : le retrait réel d'un son sans fichier ne supprime rien et le sort de la liste",
           (done["ok"], [x["id"] for x in core.load_lib()["tracks"] if x["id"] == nid]), (True, []))
+
+    # ── 10 : lier un son hors SoundCloud à SoundCloud (absent, fusion, aperçu, synchro) ──────────────
+
+    class FakeResp:
+        def __init__(self, data, status=200):
+            self._data, self.status_code = data, status
+
+        def json(self):
+            return self._data
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class FakePage:
+        def __init__(self, url, status=200, text=""):
+            self.url, self.status_code, self.text = url, status, text
+
+    class LinkSession:
+        """Session du faux SoundCloud : répond aux liens à inspecter (gates) sans réseau."""
+        calls = []
+
+        def __init__(self):
+            self.headers = {}
+
+        def get(self, url, timeout=20, allow_redirects=True, **kw):
+            LinkSession.calls.append(url)
+            return FakePage(url, 200, "<html>gate</html>")
+
+    class FakeSC10:
+        TRACKS, RESOLVE, CALLS = {}, {}, []
+
+        def __init__(self, token=None):
+            self.token, self.s = token, LinkSession()
+
+        def playlist(self, url):
+            return ({"id": 10, "title": "Hardstyle", "permalink": "hardstyle", "permalink_url": url},
+                    list(FakeSoundCloud.RAWS))
+
+        def likes(self, url):
+            return []
+
+        def download_url(self, tid):
+            return None, "pas de téléchargement dans le banc"
+
+        def get(self, path, **params):
+            FakeSC10.CALLS.append((path, dict(params)))
+            if path == "/tracks":
+                ids = [int(x) for x in str(params.get("ids", "")).split(",") if x]
+                return FakeResp([FakeSC10.TRACKS[i] for i in ids if i in FakeSC10.TRACKS])
+            if path == "/resolve":
+                v = FakeSC10.RESOLVE.get(params.get("url"))
+                if v is None:
+                    return FakeResp({}, 404)
+                return FakeResp(v) if isinstance(v, dict) else FakeResp({}, v)
+            raise AssertionError(f"appel réseau inattendu : {path} {params}")
+
+    def sc_raw(tid, title, seconds, **kw):
+        return {"kind": "track", **raw(tid, title, seconds), **kw}
+
+    GATE_NOVA = "https://hypeddit.com/nova/free"
+    FakeSC10.TRACKS = {
+        500: sc_raw(500, "Zeta - Horizon", 5, genre="Hardstyle", permalink_url="https://soundcloud.com/x/500"),
+        601: sc_raw(601, "Nova - Liberation", 4, genre="Trance", label_name="Nouveau Label",
+                    release_date="2026-01-15", artwork_url="https://i1.sndcdn.com/artworks-601-large.jpg",
+                    purchase_url=GATE_NOVA, permalink_url="https://soundcloud.com/nova/liberation",
+                    playback_count=1234, likes_count=56),
+        602: sc_raw(602, "Vega - Horizonte", 4, genre="House",
+                    permalink_url="https://soundcloud.com/vega/horizonte"),
+        603: sc_raw(603, "Veteran - Fusion", 5, genre="Hardstyle",
+                    permalink_url="https://soundcloud.com/veteran/fusion"),
+        605: sc_raw(605, "Helios - Route", 3, genre="Techno", permalink_url="https://soundcloud.com/helios/route"),
+        606: sc_raw(606, "Lune - Tardive", 3, genre="Ambient", permalink_url="https://soundcloud.com/lune/tardive"),
+    }
+    FakeSC10.RESOLVE = {
+        "https://soundcloud.com/vega/horizonte": FakeSC10.TRACKS[602],
+        "https://soundcloud.com/x/profil": {"kind": "user", "id": 7},
+    }
+    old_hsc_sc, old_sync_sc = hors_sc.SoundCloud, sync.SoundCloud
+    hors_sc.SoundCloud = FakeSC10
+    try:
+        # ── 10a : liaison vers un son SoundCloud absent de la bibliothèque ───────────────────────────
+        nova_main = audio(SONS / "Nova - Liberation.wav", 4)
+        nova_alt = audio(SONS / "Nova - Liberation (Extended Mix).wav", 6)
+        nid_a = hors_sc.api_create({"artist": "Nova", "title": "Liberation", "genre": "Ancien Genre",
+                                    "label": "Ancien Label", "year": "2019",
+                                    "source_url": "https://nova.bandcamp.com/liberation", "cover": "image",
+                                    "image": str(image), "path": str(nova_main), "mode": "link"})["id"]
+        api.api_link({"id": nid_a, "path": str(nova_alt), "alt": True})
+        api.api_track({"id": nid_a, "notes": "Note du hors-sc"})
+        api.api_grid({"id": nid_a, "bpm": 140, "inizio": 0, "battito": 1})
+        api.api_track({"id": nid_a, "key": "8A"})
+        api.api_grid({"id": nid_a, "path": str(nova_alt), "bpm": 128, "inizio": 0.1, "battito": 3})
+        api.api_track({"id": nid_a, "key": "9B", "path": str(nova_alt)})
+        src_a = by_id(nid_a)
+        cov_a = src_a["cover_path"]
+        lib = core.load_lib()
+        next(x for x in lib["tracks"] if x["id"] == nid_a)["twin_ok"] = [601, 500]
+        next(x for x in lib["tracks"] if x["id"] == -2)["twin_ok"] = [nid_a]
+        core.save_lib(lib)
+
+        lib_b, links_b, log_n = lib_bytes(), core.LINKS_PATH.read_bytes(), len(core.LOG)
+        files_b = {p: digest(p) for p in (nova_main, nova_alt, Path(cov_a))}
+        pv = hors_sc.api_link_sc({"id": nid_a, "sc_id": 601})
+        check("10 : aperçu absent par défaut (id, fiche SoundCloud, ajouté à la main, fichiers et cover à jour)",
+              (pv.get("preview"), pv.get("case"), pv.get("id"), pv.get("new_id"), pv.get("to", {}).get("name"),
+               pv.get("to", {}).get("manual"), pv.get("to", {}).get("playlists"),
+               [f["name"] for f in pv.get("files", [])], pv.get("cover_path")),
+              (True, "absent", nid_a, 601, "Nova - Liberation", True, [],
+               ["Nova - Liberation.wav", "Nova - Liberation (Extended Mix).wav"], None))
+        check("10 : aperçu absent : ce qui change (id, fiche, artwork, lien) et ce qui est gardé (fichiers, corrections, notes)",
+              (any(str(nid_a) in x and "601" in x for x in pv["changes"]),
+               any("fiche" in x and "vient de SoundCloud" in x for x in pv["changes"]),
+               any("cover" in x and "artwork" in x for x in pv["changes"]),
+               any(str(src_a["source_url"]) in x for x in pv["changes"]),
+               any("fichiers et versions" in x and "2" in x for x in pv["kept"]),
+               any("noms de mix, grilles et tonalités" in x for x in pv["kept"]),
+               any("Note du hors-sc" in x for x in pv["kept"])),
+              (True, True, True, True, True, True, True))
+        check("10 : l'aperçu n'écrit rien (library.json, links.json malgré la gate analysée, fichiers, cover, Journal)",
+              (lib_bytes() == lib_b, core.LINKS_PATH.read_bytes() == links_b,
+               all(digest(p) == d for p, d in files_b.items()), len(core.LOG) == log_n,
+               GATE_NOVA in LinkSession.calls, GATE_NOVA in core.read_json(core.LINKS_PATH, {})),
+              (True, True, True, True, True, False))
+        core.SYNC_STATE["running"] = True
+        try:
+            pv_sync = hors_sc.api_link_sc({"id": nid_a, "sc_id": 601})
+            blocked = refused(hors_sc.api_link_sc, {"id": nid_a, "sc_id": 601, "preview": False})
+        finally:
+            core.SYNC_STATE["running"] = False
+        check("10 : l'aperçu marche pendant une synchro ; l'action réelle est refusée, rien n'est écrit",
+              (pv_sync.get("preview"), pv_sync.get("case"), blocked, lib_bytes() == lib_b),
+              (True, "absent", "Synchro en cours, réessaie dans un instant", True))
+
+        core.LOG.clear()
+        r = hors_sc.api_link_sc({"id": nid_a, "sc_id": 601, "preview": False})
+        t601 = by_id(601)
+        check("10 : liaison réelle (absent) : id SoundCloud, fiche du faux client, ajouté à la main, plus hors SoundCloud",
+              (r.get("ok"), r.get("preview"), r.get("case"), r.get("new_id"), r["track"]["id"],
+               [x["id"] for x in core.load_lib()["tracks"] if x["id"] == nid_a],
+               t601.get("hors_sc"), t601.get("source_url"), t601.get("manual"), bool(t601.get("manual_at")),
+               t601.get("name"), t601.get("artist"), t601.get("title"), t601.get("genre"), t601.get("label"),
+               t601.get("release_date"), t601.get("url"), t601.get("playlists"), t601.get("removed"),
+               t601.get("plays"), t601.get("likes"), bool(t601.get("artwork_url"))),
+              (True, False, "absent", 601, 601, [], None, None, True, True,
+               "Nova - Liberation", "Nova", "Liberation", "Trance", "Nouveau Label", "2026-01-15",
+               "https://soundcloud.com/nova/liberation", [], False, 1234, 56, True))
+        check("10 : liaison absente : fichiers, versions, grilles, tonalités et notes gardés ; cover abandonnée car artwork",
+              (t601.get("local_path"), t601.get("alt_paths"), t601.get("key_manual"),
+               (t601.get("grid_manual") or {}).get("bpm"), (t601.get("grid_manual") or {}).get("file"),
+               ((t601.get("version_data") or {}).get(core.norm_path(str(nova_alt))) or {}).get("key"),
+               (((t601.get("version_data") or {}).get(core.norm_path(str(nova_alt))) or {}).get("grid") or {}).get("bpm"),
+               t601.get("notes"), t601.get("cover_path"), Path(cov_a).is_file(),
+               [v["name"] for v in r["track"]["versions"]]),
+              (str(nova_main), [str(nova_alt)], "8A", 140, core.norm_path(str(nova_main)), "9B", 128,
+               "Note du hors-sc", None, True, ["Liberation", "Liberation (Extended Mix)"]))
+        check("10 : liaison absente : twin_ok ne cite plus le son lui-même, les autres citent le nouvel id",
+              (t601.get("twin_ok"), by_id(-2)["twin_ok"]), ([500], [601]))
+        check("10 : liaison absente : links.json reçoit la gate analysée, le Journal note la liaison",
+              (GATE_NOVA in core.read_json(core.LINKS_PATH, {}),
+               sum("Son hors SoundCloud lié à SoundCloud" in l and "Nova - Liberation" in l
+                   and f"id {nid_a}" in l and "601" in l and "ajouté à la main" in l for l in core.LOG)),
+              (True, 1))
+
+        # liaison par lien collé (mobile, ?si) vers un son absent sans artwork : la cover copiée est gardée
+        vega = audio(SONS / "Vega - Horizonte.wav", 4)
+        vid = hors_sc.api_create({"artist": "Vega", "title": "Horizonte", "cover": "image", "image": str(image),
+                                  "source_url": "https://vega.bandcamp.com/horizonte", "path": str(vega),
+                                  "mode": "link"})["id"]
+        vcov = by_id(vid)["cover_path"]
+        pv = hors_sc.api_link_sc({"id": vid, "url": "https://m.soundcloud.com/vega/horizonte/?si=abc"})
+        check("10 : aperçu par lien collé (mobile, ?si) : cas absent, cover copiée gardée sans artwork",
+              (pv.get("preview"), pv.get("case"), pv.get("new_id"), pv.get("cover_path"), pv.get("to", {}).get("name")),
+              (True, "absent", 602, vcov, "Vega - Horizonte"))
+        r = hors_sc.api_link_sc({"id": vid, "url": "https://m.soundcloud.com/vega/horizonte/?si=abc", "preview": False})
+        t602 = by_id(602)
+        check("10 : liaison absente par lien : cover gardée quand SoundCloud n'a pas d'artwork, fiche et fichier repris",
+              (r.get("ok"), r.get("case"), t602.get("local_path"), t602.get("cover_path"), Path(vcov).is_file(),
+               t602.get("source_url"), t602.get("manual"), t602.get("url"), t602.get("name")),
+              (True, "absent", str(vega), vcov, True, None, True, "https://soundcloud.com/vega/horizonte",
+               "Vega - Horizonte"))
+
+        # ── 10b : fusion dans un son SoundCloud déjà présent, sans fichier ───────────────────────────
+        FakeSoundCloud.RAWS = [raw(500, "Zeta - Horizon", 5), raw(603, "Veteran - Fusion", 5)]
+        sync.SoundCloud = FakeSC10
+        sync.sync(download=False, covers=False)
+        t603 = by_id(603)
+        check("10 préparation : le son SoundCloud 603 est dans la bibliothèque (playlist, sans fichier)",
+              (t603.get("playlists"), t603.get("local_path"), t603.get("manual")), (["hardstyle"], None, False))
+        api.api_track({"id": 603, "notes": "Note SoundCloud"})
+
+        b1_main = audio(SONS / "Solaire - Fusion.wav", 4)
+        b1_alt = audio(SONS / "Solaire - Fusion (Alternate).wav", 4)  # même durée : même mix
+        b1id = hors_sc.api_create({"artist": "Solaire", "title": "Fusion", "genre": "House",
+                                   "label": "Solaire Rec", "year": "2024",
+                                   "source_url": "https://solaire.bandcamp.com/fusion", "cover": "image",
+                                   "image": str(image), "path": str(b1_main), "mode": "link"})["id"]
+        api.api_link({"id": b1id, "path": str(b1_alt), "alt": True})
+        api.api_track({"id": b1id, "notes": "Note hors-sc"})
+        api.api_version_mix({"id": b1id, "path": str(b1_alt), "mix": "Club Mix"})
+        api.api_grid({"id": b1id, "bpm": 138, "inizio": 0, "battito": 2})
+        api.api_track({"id": b1id, "key": "9A"})
+        api.api_grid({"id": b1id, "path": str(b1_alt), "bpm": 132, "inizio": 0, "battito": 1})
+        api.api_track({"id": b1id, "key": "10B", "path": str(b1_alt)})
+        bcov = by_id(b1id)["cover_path"]
+        lib = core.load_lib()
+        sb = next(x for x in lib["tracks"] if x["id"] == b1id)
+        sb["mirror"] = {core.norm_path(str(b1_main)): str(TMP / "aiff" / "Solaire - Fusion.aiff")}
+        sb["alt_rejected"] = [str(AILLEURS / "Solaire - rejete.wav")]
+        sb["not_dup"] = [str(AILLEURS / "Solaire - pasdoublon.wav")]
+        sb["twin_ok"] = [500, 603, b1id]
+        next(x for x in lib["tracks"] if x["id"] == 603)["twin_ok"] = [-3]
+        next(x for x in lib["tracks"] if x["id"] == -2)["twin_ok"] = [b1id]
+        core.save_lib(lib)
+
+        lib_b, links_b, log_n = lib_bytes(), core.LINKS_PATH.read_bytes(), len(core.LOG)
+        pv = hors_sc.api_link_sc({"id": b1id, "sc_id": 603})
+        check("10 : aperçu fusion (cible sans fichier) : cas merge, fichiers du hors-sc repris, rien n'est écrit",
+              (pv.get("preview"), pv.get("case"), pv.get("id"), pv.get("new_id"), pv.get("into", {}).get("id"),
+               pv.get("to", {}).get("name"), pv.get("to", {}).get("playlists"), [f["name"] for f in pv.get("files", [])],
+               pv.get("cover_path"), lib_bytes() == lib_b, core.LINKS_PATH.read_bytes() == links_b,
+               len(core.LOG) == log_n, [x["id"] for x in core.load_lib()["tracks"] if x["id"] == b1id]),
+              (True, "merge", b1id, 603, 603, "Veteran - Fusion", ["hardstyle"],
+               ["Solaire - Fusion.wav", "Solaire - Fusion (Alternate).wav"], bcov,
+               True, True, True, [b1id]))
+        core.LOG.clear()
+        r = hors_sc.api_link_sc({"id": b1id, "sc_id": 603, "preview": False})
+        t603 = by_id(603)
+        vd = t603.get("version_data") or {}
+        v_alt = vd.get(core.norm_path(str(b1_alt))) or {}
+        check("10 : fusion (cible sans fichier) : elle reçoit principale et autres versions du hors-sc qui disparaît",
+              (r.get("ok"), r.get("case"), [x["id"] for x in core.load_lib()["tracks"] if x["id"] == b1id],
+               t603.get("local_path"), t603.get("alt_paths"), [v["name"] for v in r["track"]["versions"]],
+               t603.get("hors_sc"), t603.get("source_url"), t603.get("playlists"), t603.get("manual"),
+               t603.get("removed")),
+              (True, "merge", [], str(b1_main), [str(b1_alt)], ["Fusion", "Fusion (Club Mix)"],
+               None, None, ["hardstyle"], False, False))
+        check("10 : fusion sans fichier : grilles, tonalités et noms de mix suivent leurs fichiers",
+              (t603.get("key_manual"), (t603.get("grid_manual") or {}).get("bpm"),
+               (t603.get("grid_manual") or {}).get("file"), v_alt.get("mix"), v_alt.get("key"),
+               (v_alt.get("grid") or {}).get("bpm"), core.norm_path(str(b1_main)) not in vd),
+              ("9A", 138, core.norm_path(str(b1_main)), "Club Mix", "10B", 132, True))
+        check("10 : fusion sans fichier : notes bout à bout, cover du hors-sc reprise, listes et miroir unis, twin_ok remappé",
+              (t603.get("notes"), t603.get("cover_path"), Path(bcov).is_file(),
+               t603.get("alt_rejected"), t603.get("not_dup"),
+               (t603.get("mirror") or {}).get(core.norm_path(str(b1_main))), t603.get("twin_ok"),
+               by_id(-2)["twin_ok"]),
+              ("Note SoundCloud\n\nNote hors-sc", bcov, True,
+               [str(AILLEURS / "Solaire - rejete.wav")], [str(AILLEURS / "Solaire - pasdoublon.wav")],
+               str(TMP / "aiff" / "Solaire - Fusion.aiff"), [-3, 500], [603]))
+        groups = [g for g in api.api_dedupe_versions({})["groups"] if g["track_id"] == 603]
+        check("10 : après fusion sans fichier, le même mix dans deux fichiers est proposé par l'écran Doublons",
+              [(Path(g["keep"]["path"]).name, [Path(x["path"]).name for x in g["gone"]]) for g in groups],
+              [("Solaire - Fusion.wav", ["Solaire - Fusion (Alternate).wav"])])
+        check("10 : la fusion sans fichier est notée dans le Journal",
+              sum("fusionné dans" in l and "Solaire - Fusion" in l and "Veteran - Fusion" in l for l in core.LOG), 1)
+
+        # ── 10c : fusion dans un son SoundCloud déjà présent, avec un fichier ────────────────────────
+        c_main = audio(SONS / "Astra - Melange.wav", 7)
+        c_alt = audio(SONS / "Astra - Melange (Club Mix).wav", 5)
+        c_cited = audio(SONS / "Astra - Melange (Radio).wav", 8)
+        cid = hors_sc.api_create({"artist": "Astra", "title": "Melange", "cover": "image", "image": str(image),
+                                  "source_url": "https://astra.bandcamp.com/melange", "path": str(c_main),
+                                  "mode": "link"})["id"]
+        api.api_link({"id": cid, "path": str(c_alt), "alt": True})
+        api.api_link({"id": cid, "path": str(c_cited), "alt": True})
+        api.api_track({"id": cid, "notes": "Note Astra"})
+        api.api_grid({"id": cid, "bpm": 150, "inizio": 0, "battito": 1})
+        api.api_track({"id": cid, "key": "7A"})
+        api.api_grid({"id": cid, "path": str(c_alt), "bpm": 125, "inizio": 0, "battito": 4})
+        api.api_track({"id": cid, "key": "11B", "path": str(c_alt)})
+        ccov = by_id(cid)["cover_path"]
+        lib = core.load_lib()
+        t500 = next(x for x in lib["tracks"] if x["id"] == 500)
+        t500["alt_paths"] = [p for p in (t500.get("alt_paths") or []) if core.norm_path(p) != core.norm_path(str(c_cited))]
+        t500["alt_paths"].append(str(c_cited))  # le son SoundCloud cite déjà ce fichier
+        t500["notes"] = "Note Zeta"
+        core.save_lib(lib)
+
+        lib_b = lib_bytes()
+        pv = hors_sc.api_link_sc({"id": cid, "sc_id": 500})
+        check("10 : aperçu fusion avec fichier : principale du son SoundCloud gardée, fichiers du hors-sc en autres versions (sauf déjà cité)",
+              (pv.get("preview"), pv.get("case"), pv.get("new_id"), pv.get("cover_path"),
+               any("fichier principal du son SoundCloud gardé" in x and "Zeta - Horizon.wav" in x
+                   for x in pv.get("kept", [])),
+               any("autres versions ajoutées : 2" in x and "Astra - Melange.wav" in x
+                   for x in pv.get("changes", [])),
+               any("déjà cités" in x and "Astra - Melange (Radio).wav" in x for x in pv.get("kept", [])),
+               lib_bytes() == lib_b),
+              (True, "merge", 500, ccov, True, True, True, True))
+        core.LOG.clear()
+        r = hors_sc.api_link_sc({"id": cid, "sc_id": 500, "preview": False})
+        t500 = by_id(500)
+        vd = t500.get("version_data") or {}
+        vc_main = vd.get(core.norm_path(str(c_main))) or {}
+        vc_alt = vd.get(core.norm_path(str(c_alt))) or {}
+        check("10 : fusion avec fichier : principale du son SoundCloud gardée, fichiers du hors-sc ajoutés en autres versions sauf celui déjà cité",
+              (r.get("ok"), r.get("case"), t500.get("local_path"), t500.get("alt_paths"),
+               [x["id"] for x in core.load_lib()["tracks"] if x["id"] == cid],
+               t500.get("playlists"), t500.get("manual"), t500.get("removed"), t500.get("notes"),
+               t500.get("cover_path"), t500.get("hors_sc")),
+              (True, "merge", str(sc_file), [str(c_cited), str(c_main), str(c_alt)], [],
+               ["hardstyle"], False, False, "Note Zeta\n\nNote Astra", ccov, None))
+        check("10 : fusion avec fichier : grilles et tonalités du hors-sc rattachées à leurs fichiers",
+              (vc_main.get("key"), (vc_main.get("grid") or {}).get("bpm"), (vc_main.get("grid") or {}).get("file"),
+               vc_alt.get("key"), (vc_alt.get("grid") or {}).get("bpm"),
+               core.norm_path(str(c_main)) in vd, core.norm_path(str(c_alt)) in vd),
+              ("7A", 150, core.norm_path(str(c_main)), "11B", 125, True, True))
+        groups = [g for g in api.api_dedupe_versions({})["groups"] if g["track_id"] == 500]
+        check("10 : après fusion avec fichier, le même mix (même durée) dans un autre fichier est proposé par l'écran Doublons",
+              [(Path(g["keep"]["path"]).name, [Path(x["path"]).name for x in g["gone"]]) for g in groups],
+              [("Zeta - Horizon.wav", ["Astra - Melange (Club Mix).wav"])])
+        check("10 : la fusion avec fichier est notée dans le Journal",
+              sum("fusionné dans" in l and "Astra - Melange" in l and "Zeta - Horizon" in l for l in core.LOG), 1)
+
+        # ── 10d : refus (rien n'est écrit) ─────────────────────────────────────────────────────────
+        lib_b, links_b, log_n = lib_bytes(), core.LINKS_PATH.read_bytes(), len(core.LOG)
+        cases_refus = [
+            ("id invalide", {"id": "abc", "sc_id": 601}, "Son hors SoundCloud invalide"),
+            ("id absent", {"sc_id": 601}, "Son hors SoundCloud invalide"),
+            ("son SoundCloud (pas hors SoundCloud)", {"id": 500, "sc_id": 601},
+             "Ce son n'est pas un son hors SoundCloud"),
+            ("ni son SoundCloud ni lien", {"id": -2}, "Choisis un son SoundCloud, ou colle son lien"),
+            ("sc_id qui n'est pas un entier", {"id": -2, "sc_id": "x"}, "Son SoundCloud invalide"),
+            ("son SoundCloud inconnu", {"id": -2, "sc_id": 99999}, "Son introuvable sur SoundCloud"),
+            ("lien qui n'est pas SoundCloud", {"id": -2, "url": "https://example.com/son"},
+             "Ce n'est pas un lien SoundCloud"),
+            ("lien de playlist", {"id": -2, "url": "https://soundcloud.com/x/sets/playlist"},
+             "C'est le lien d'une playlist : colle le lien du son lui-même"),
+            ("lien SoundCloud introuvable", {"id": -2, "url": "https://soundcloud.com/x/absent"},
+             "Son introuvable sur SoundCloud (supprimé, privé, ou lien incomplet)"),
+            ("lien vers un profil", {"id": -2, "url": "https://soundcloud.com/x/profil"},
+             "Ce lien n'est pas celui d'un son (profil ou playlist ?)"),
+        ]
+        for name, body, msg in cases_refus:
+            check(f"10 refus (aperçu) : {name}", refused(hors_sc.api_link_sc, body), msg)
+            check(f"10 refus (action réelle) : {name}", refused(hors_sc.api_link_sc, {**body, "preview": False}), msg)
+        check("10 : après les refus, library.json, links.json et le Journal n'ont pas bougé",
+              (lib_bytes() == lib_b, core.LINKS_PATH.read_bytes() == links_b, len(core.LOG) == log_n),
+              (True, True, True))
+
+        # ── 10e : la synchro suivante traite les sons liés comme des sons SoundCloud ────────────────
+        FakeSC10.TRACKS[601] = {**FakeSC10.TRACKS[601], "genre": "Uplifting Trance"}
+        FakeSoundCloud.RAWS = [raw(500, "Zeta - Horizon", 5), raw(603, "Veteran - Fusion", 5)]
+        FakeSC10.CALLS.clear()
+        sync.SoundCloud = FakeSC10
+        sync.sync(download=False, covers=False)
+        t601, t602, t603, t500 = by_id(601), by_id(602), by_id(603), by_id(500)
+        check("10 : la synchro suivante relit le son lié absent comme un son ajouté à la main, fichiers, versions et corrections gardés",
+              (t601.get("genre"), t601.get("manual"), t601.get("removed"), t601.get("sc_unavailable"),
+               t601.get("local_path"), t601.get("alt_paths"), t601.get("key_manual"),
+               (t601.get("grid_manual") or {}).get("bpm"), t601.get("notes"), t601.get("playlists"),
+               any(c[0] == "/tracks" for c in FakeSC10.CALLS)),
+              ("Uplifting Trance", True, False, False, str(nova_main), [str(nova_alt)], "8A", 140,
+               "Note du hors-sc", [], True))
+        check("10 : la synchro suivante garde aussi le son lié par lien et sa cover reprise",
+              (t602.get("name"), t602.get("local_path"), t602.get("cover_path"), t602.get("manual"),
+               t602.get("removed"), t602.get("hors_sc")),
+              ("Vega - Horizonte", str(vega), vcov, True, False, None))
+        check("10 : la synchro suivante garde le son fusionné dans une playlist (fichiers, corrections, notes, cover)",
+              (t603.get("playlists"), t603.get("local_path"), t603.get("alt_paths"), t603.get("key_manual"),
+               (t603.get("grid_manual") or {}).get("bpm"), t603.get("notes"), t603.get("cover_path"),
+               t603.get("manual"), t603.get("removed")),
+              (["hardstyle"], str(b1_main), [str(b1_alt)], "9A", 138, "Note SoundCloud\n\nNote hors-sc",
+               bcov, False, False))
+        check("10 : la synchro suivante garde la fusion avec fichier",
+              (t500.get("playlists"), t500.get("local_path"), t500.get("alt_paths"), t500.get("notes"),
+               core.norm_path(str(c_main)) in (t500.get("version_data") or {})),
+              (["hardstyle"], str(sc_file), [str(c_cited), str(c_main), str(c_alt)],
+               "Note Zeta\n\nNote Astra", True))
+
+        # ── 10e-bis : l'action réelle recalcule tout (un aperçu peut avoir vieilli) ──────────────────
+        tard = audio(SONS / "Lune - Tardive.wav", 3)
+        lid = hors_sc.api_create({"artist": "Lune", "title": "Tardive", "cover": "none", "path": str(tard),
+                                  "mode": "link"})["id"]
+        pv = hors_sc.api_link_sc({"id": lid, "sc_id": 606})
+        FakeSoundCloud.RAWS = [raw(500, "Zeta - Horizon", 5), raw(603, "Veteran - Fusion", 5),
+                               raw(606, "Lune - Tardive", 3)]
+        sync.SoundCloud = FakeSC10
+        sync.sync(download=False, covers=False)
+        r = hors_sc.api_link_sc({"id": lid, "sc_id": 606, "preview": False})
+        check("10 : l'action réelle recalcule tout (aperçu « absent » vieilli : le son SoundCloud est arrivé entre-temps, fusion)",
+              (pv.get("case"), r.get("case"), r.get("new_id"),
+               [x["id"] for x in core.load_lib()["tracks"] if x["id"] == lid], by_id(606)["local_path"]),
+              ("absent", "merge", 606, [], str(tard)))
+
+        # ── 10f : route HTTP POST /api/hors-sc-link ───────────────────────────────────────────────
+        route_file = audio(SONS / "Helios - Route.wav", 3)
+        rid = hors_sc.api_create({"artist": "Helios", "title": "Route", "cover": "none", "path": str(route_file),
+                                  "mode": "link"})["id"]
+        httpd = server.Server(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            def post10(route, body):
+                req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}{route}",
+                                             json.dumps(body).encode(),
+                                             {"X-HQ": "1", "Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=20) as rr:
+                        return rr.status, json.loads(rr.read())
+                except urllib.error.HTTPError as e:
+                    data = e.read()
+                    return (e.code, json.loads(data) if e.headers.get_content_type() == "application/json" else {})
+
+            avant = lib_bytes()
+            code, pv = post10("/api/hors-sc-link", {"id": rid, "sc_id": 605})
+            check("POST /api/hors-sc-link : aperçu par défaut, library.json inchangé",
+                  (code, pv.get("preview"), pv.get("case"), pv.get("new_id"), lib_bytes() == avant),
+                  (200, True, "absent", 605, True))
+            code, rr = post10("/api/hors-sc-link", {"id": rid, "sc_id": 605, "preview": False})
+            check("POST /api/hors-sc-link : l'action réelle lie le son (id 605) et retire le son hors SoundCloud",
+                  (code, rr.get("ok"), rr.get("preview"), rr.get("case"), rr.get("track", {}).get("id"),
+                   [x["id"] for x in core.load_lib()["tracks"] if x["id"] == rid], by_id(605)["local_path"]),
+                  (200, True, False, "absent", 605, [], str(route_file)))
+            code, er = post10("/api/hors-sc-link", {"id": 500, "sc_id": 605})
+            check("POST /api/hors-sc-link : un refus revient en erreur 400 avec son message",
+                  (code, er), (400, {"error": "Ce son n'est pas un son hors SoundCloud"}))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+    finally:
+        hors_sc.SoundCloud = old_hsc_sc
+        sync.SoundCloud = old_sync_sc
+        core.SYNC_STATE["running"] = False
 finally:
     rekordbox.flush_export()  # un export demandé par une action ou la synchro, avant d'effacer le dossier jetable
     shutil.rmtree(TMP, ignore_errors=True)
