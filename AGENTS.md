@@ -29,7 +29,7 @@ manager.py          entrée en ligne de commande ; Wavhunt.pyw = lanceur double-
 
 - Données : `%APPDATA%\Wavhunt\` (`library.json`, `config.json`, `keys.json`, `app.log`).
 - Lancer : `python manager.py serve` (navigateur, http://127.0.0.1:8765), ou `Wavhunt.pyw`.
-- Vérifier : `python -m py_compile <fichiers>` et `node --check ui/js/<fichier>.js`.
+- Vérifier : `python -m py_compile <fichiers>` et `node --check ui/js/<fichier>.js` ; banc principal sur données jetables : `python tests/test_hors_sc.py` (faux SoundCloud, compteur PASS/FAIL, code de sortie non nul) ; les autres bancs sont listés dans `README.md` (`tests/`).
 - L'interface et les messages destinés à l'utilisateur sont **en français**.
 
 Invariants à respecter :
