@@ -92,7 +92,8 @@ const keyWords = t => t.key?.camelot ? `${t.key.camelot} ${keyClassic(t.key.came
 const keyUnsure = k => !!k && k.src === "auto" && k.conf != null && k.conf < KEY_UNSURE;
 // à vérifier à l'oreille : tonalité incertaine, ou kick pas assez régulier (rekordbox garde sa grille)
 const needsCheck = t => !!t.local_path && !t.triage && !t.removed && (keyUnsure(t.key) || (!!t.grid && !t.grid.sure));
-const fmtBpm = b => b == null ? "" : Math.abs(b - Math.round(b)) < 0.001 ? String(Math.round(b)) : b.toFixed(2);
+/* formatage BPM : une seule définition, dans grid-model.js (disponible seul dans node et dans la page) */
+const fmtBpm = b => GridModel.fmtBpm(b);
 /* BPM de la version `v` du son `t` (une ligne de la liste, son fichier est là) : un clic ouvre l'éditeur de grille, qui
    ne cale encore que le fichier principal (le BPM d'une autre version est seulement affiché) */
 function bpmCell(t, v) {

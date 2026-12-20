@@ -10,12 +10,20 @@ références croisées, suit la méthode ci-dessous.
 ```
 wavhunt/            côté Python, un module par travail ; chaque module n'importe que ceux au-dessus de lui
   core.py           dossiers, réglages, journal, library.json, token, chemins (norm_path, within, scan_files)
+  audio.py          formats et qualité, décodage (soundfile, puis ffmpeg), forme d'onde, WAV → AIFF
+  beatgrid.py       BPM et grille d'un fichier audio, calée sur l'attaque du kick (numpy)
   keys.py           notations de tonalité, cache d'analyse par fichier (keys.json)
   analysis.py       analyse tonalité/BPM en tâche de fond
+  cleanup.py        nettoyage sûr des fichiers non liés et des doublons (aperçu, suppression, purge des caches)
   rekordbox.py      export rekordbox.xml, dossier AIFF (correspondances « mirror »)
   api.py            actions de l'interface (routes /api/*)
   server.py         serveur HTTP local (port 8765)
-ui/                 interface (HTML/CSS/JS, sans build) ; ui/js/settings.js = vue Paramètres
+ui/                 interface (HTML/CSS/JS, sans build)
+  js/settings.js    vue Paramètres
+  js/grid-model.js  grille : état et opérations (sans DOM)
+  js/grid-draw.js   rendu de l'éditeur de grille
+  js/grid-audio.js  lecture Web Audio de l'éditeur de grille
+  js/grid.js        éditeur de grille : état, gestes, sauvegarde/fermeture
 manager.py          entrée en ligne de commande ; Wavhunt.pyw = lanceur double-clic
 ```
 

@@ -137,7 +137,7 @@ Then **Créer le son**:
 - a file from your sounds folder (*Fichiers non liés*) is linked where it is; a file from the *Inbox* (or a file in
   one of its zips) is imported like any other: moved, copied or extracted, and renamed `Artist - Title`;
 - the track joins your list with the *hors SoundCloud* tag and has an entry of its own in the sidebar, next to
-  *Hors playlists*. It is *En local* and gets its versions, beatgrid, key, tags, AIFF copy and place in
+  *Hors playlists*. It is *En local* and gets its versions, grid, key, tags, AIFF copy and place in
   `rekordbox.xml`, like a SoundCloud track. Its link icon (and its sheet) opens its own page instead of SoundCloud,
   or shows nothing if it has no link;
 - the sync never asks SoundCloud about it, never rewrites its sheet, never marks it as removed and never guesses a
@@ -381,7 +381,7 @@ and when it ends.
 - In rekordbox, untick **KEY** in *Preferences* → *Analysis* so that rekordbox keeps these keys instead of computing
   its own.
 
-### BPM and beatgrid
+### BPM and grid
 
 On hard techno, rekordbox's own analysis often locks onto the offbeat (the distorted tail of the kick and the bass
 rise about 100 ms after the beat), so the grid and the phrases are half a beat off; it also sometimes reads 80
@@ -392,19 +392,47 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
 - The BPM shows up in the *BPM* column and in the track sheet; a **?** means the kick isn't regular enough (tempo
   changes, long parts without a kick): rekordbox keeps its own grid for that track.
 - **Fix a grid by ear:** click the BPM (or **Vérifier la grille à l'écoute** in the track sheet; the button is
-  highlighted, **Caler la grille à l'écoute**, when the analysis isn't sure). The editor plays a 24-second
-  excerpt with a metronome on the same audio clock: on a correct grid every click lands right on the kick, otherwise
-  you hear a "flam". **Click a kick** in the waveform and the grid snaps onto it (the kick is located the same way as
-  the analysis, over the 16 beats around the click, so a hi-hat or a break can't fool it). Then fine-tune: first
-  beat ±1/±10 ms (arrow keys), half a beat, BPM ±0.01, round, ÷2/×2 (the beat in the middle of the view stays put),
-  which beat is the first of the bar (Alt+click a beat), Ctrl+Z to undo, Space to listen. **Enregistrer** writes the grid to
-  `rekordbox.xml` and the BPM to the file (when tags are written; a file locked by rekordbox keeps its old tag and you
-  get a message). The manual grid belongs to the track's main file: relinking the track to another file, or
-  **Revenir à l'analyse**, drops it; other versions (`alt_paths`) keep their own analysed grid. Saving is refused
-  while a sync runs.
+  highlighted, **Caler la grille à l'écoute**, when the analysis isn't sure). The editor loads the whole sound once.
+  The playhead is the fixed line in the middle of the zoomed waveform (near the first third of the sound when the
+  editor opens): **drag the waveform** to move through the whole sound (drag left to go forward, right to go back;
+  a plain click never changes the grid), use the mouse wheel to zoom around the playhead, **Vue large** for about
+  16 bars and **Loupe** for 2 beats. Above it, the **overview** shows the whole sound with the player's waveform
+  (same look, every format): the white line is the playhead and the outlined *zone affichée* is the part shown in the
+  zoomed waveform, both following dragging, zooming and playback (no *zone affichée* until the sound is decoded).
+  Click or drag in the overview to bring the playhead there, to jump straight to the drop or the outro (during
+  playback, the sound resumes from the new position; while the sound loads, the playhead stays where you put it
+  instead of the first third); without a waveform (unreadable file) it shows a flat line and stays clickable.
+  At the keyboard, **Home**/**End** jump to the start/end of the sound and **PageUp**/**PageDown** move by one
+  wide view (about 16 bars); during playback the sound resumes from the new position (at the end, playback stops).
+  These keys do nothing while typing in a field.
+  **Écouter** (or Space) plays from the playhead while the waveform scrolls under it; the metronome clicks are
+  scheduled on the same Web Audio clock in sliding windows of about one second, so they stay on the beat for the
+  whole sound (even several minutes). With **en boucle** ticked, playback loops over 16 beats (4 bars) from where it
+  started; unticked, it runs to the end of the sound or stops on **Arrêter**/Space. Dragging during playback cuts the
+  sound while dragging and resumes from the new position when you let go; stopping leaves the playhead where playback
+  reached. On a correct grid every click lands right on the kick, otherwise you hear a "flam". Changes made during
+  playback (shift, BPM, first beat, Ctrl+Z, Revenir à l'analyse) reschedule the upcoming clicks at once. In the
+  *BPM* card, **TAP** or the <kbd>T</kbd> key (except while typing in a field; a held key taps once) gives the tempo
+  by tapping along with the sound: the BPM is the average of the whole series, applied live from the 4th tap rounded
+  to a tenth and anchored on the beat nearest the playhead, and more than 2 s without a tap starts a new series; the
+  card shows the tap count and running BPM, and one Ctrl+Z undoes the whole series (a BPM out of 40–300 is refused
+  with a message). To place the time 1 exactly on a kick, arm **Placer le temps 1** (in the *Calage* card): a line
+  marked `1` follows the mouse over the zoomed waveform and a click without dragging puts the time 1 exactly there
+  (same BPM), then the button disarms itself; dragging the waveform still works while armed, Escape disarms the
+  button first (a second Escape closes the editor), and Ctrl+Z undoes the placement. Without it armed, a plain click
+  never changes the grid.
+  The **Son** and **Métronome** sliders in the *Écoute* card set the sound and metronome volumes separately (shown in
+  %, remembered across openings and independent of the player's volume); moving them is heard at once during
+  playback, including clicks already scheduled.
+  Fine-tune the *Calage*: ±1/±10 ms (arrow keys), half a beat, BPM ±0.01, round, ÷2/×2 (the beat nearest the
+  playhead stays put), which beat is the first of the bar (Alt+click a beat), Ctrl+Z to undo. **Enregistrer** writes
+  the grid to `rekordbox.xml` and the BPM to the file (when tags are written; a file locked by rekordbox keeps its
+  old tag and you get a message). The manual grid belongs to the track's main file: relinking the track to another
+  file, or **Revenir à l'analyse**, drops it; other versions (`alt_paths`) keep their own analysed grid. Saving is
+  refused while a sync runs.
 - The grid goes into `rekordbox.xml` (`TEMPO`) and the BPM into the file's `TBPM` tag. For MP3s with a gapless
   header (LAME, FFmpeg), the grid is shifted by the encoder delay (about 25 ms), which rekordbox doesn't trim.
-- A beatgrid can't travel inside an audio file, only in `rekordbox.xml`: a folder brought in with *Import Folder*
+- A grid can't travel inside an audio file, only in `rekordbox.xml`: a folder brought in with *Import Folder*
   has no grid, so rekordbox has to compute one (that's why its **BPM/Grid** box can't be unticked then). Instead,
   in the *rekordbox xml* node, right-click a playlist → **Import To Collection** (this also replaces the data of
   tracks already in your collection), untick **KEY** (and **BPM/Grid** if rekordbox lets you) in *Preferences* →
@@ -528,8 +556,8 @@ Everything is editable in *Paramètres*, and stored in `config.json`:
 | `sync_on_start` | `false` | sync when the app opens |
 | `aiff_enabled`, `aiff_dir` | `false`, `""` | keep an AIFF copy of your library up to date for rekordbox (empty folder = `<music folder> AIFF`) |
 | `write_tags` | `true` | fill in title/artist/key/cover in new WAV/AIFF/MP3/M4A files (import, link, download) |
-| `detect_keys`, `key_notation` | `true`, `camelot` | analyse the key, BPM and beatgrid of your files in the background; key notation shown (`camelot`, `classic`, `openkey`) |
-| `export_grid` | `true` | write BPM and beatgrid into `rekordbox.xml` |
+| `detect_keys`, `key_notation` | `true`, `camelot` | analyse the key, BPM and grid of your files in the background; key notation shown (`camelot`, `classic`, `openkey`) |
+| `export_grid` | `true` | write BPM and grid into `rekordbox.xml` |
 | `ui_accent`, `ui_density` | `acid`, `comfortable` | accent colour and list density |
 
 ## Troubleshooting
@@ -553,16 +581,17 @@ wavhunt/          the Python side, one module per job; each one only imports the
                     file), name shown in rekordbox and tags, remixes filed as versions
   audio.py          file format and quality, decoding (soundfile, then ffmpeg), waveform, WAV → AIFF
   keydetect.py      key of an audio file (OpenKeyScan's model with numpy + onnxruntime; ffmpeg for m4a/aac/opus)
-  beatgrid.py       BPM and beatgrid of an audio file, placed on the kick's attack (numpy)
+  beatgrid.py       BPM and grid of an audio file, placed on the kick's attack (numpy)
   keys.py           key notations, per-file analysis cache (key + grid), settings brought back from rekordbox, a track's key
   soundcloud.py     SoundCloud API client
   links.py          "Buy it" links (gates, stores)
   library.py        a track's entry and status
   tags.py           tags inside the files (title, artist, key, cover)
   rekordbox.py      AIFF folder, rekordbox.xml
-  analysis.py       background key and beatgrid analysis
+  analysis.py       background key and grid analysis
   sync.py           SoundCloud sync
   inbox.py          downloaded files waiting to be sorted
+  cleanup.py        unlinked and duplicate files: preview, safe deletion, cache purge
   api.py            what the interface does to the library
   adopt.py          tracks added by hand (not in your playlists)
   hors_sc.py        tracks that aren't on SoundCloud, described by hand from a file
@@ -573,21 +602,42 @@ wavhunt/          the Python side, one module per job; each one only imports the
   cli.py            command line
   models/           the key model (openkeyscan.onnx) and its licence
 tools/keymodel/   export_onnx.py (PyTorch → ONNX) and parity.py (checks Wavhunt's keys against OpenKeyScan's)
-tests/            scripts run on throwaway data (python tests/test_waveform.py, test_versions.py,
+tests/            scripts run on throwaway data (python tests/test_waveform.py, test_segment_whole.py, test_versions.py,
                   test_export_versions.py, test_remixes.py, test_library_versions.py, test_mix_names.py,
                   test_missing_main.py, test_hors_sc.py; node tests/test_list_rows.js for the list's rows,
                   the track sheet and Doublons, node tests/test_sheet_versions.js for the sheet's Versions
-                  section), PASS/FAIL count, non-zero exit on failure
+                  section, node --test tests/test_grid_model.js for the grid model, node tests/test_grid_ui.mjs
+                  for the grid editor in headless Chrome), PASS/FAIL count, non-zero exit on failure
+tests/ui/         browser harness for tests/test_grid_ui.mjs: harness.mjs (throwaway folder, server, Chrome),
+                  fixtures.mjs and fixtures.py (throwaway fixtures), cdp.mjs (Chrome DevTools client)
 ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)
 ui/js/            core.js (helpers, state, API calls) · tracks.js · drawer.js · sc-find.js · hors-sc.js · files.js
-                  settings.js · player.js · grid.js (beatgrid editor) · rbimport.js · app.js (navigation, events, start-up)
+                  settings.js · player.js · grid-model.js (grid state and operations, no DOM) · grid-draw.js
+                  (grid editor rendering) · grid-audio.js (grid editor Web Audio playback and metronome) ·
+                  grid.js (grid editor state, gestures, save/close) · rbimport.js · app.js (navigation, events,
+                  start-up)
 branding/         logo sources and exports
 ```
 
 There is no build step for the interface: `index.html` loads the scripts in order as plain `<script defer>` files that
 share one global scope, and `app.js` starts the app. A change shows up the next time the page loads.
+
+### Browser recette of the grid editor
+
+`node tests/test_grid_ui.mjs` plays the grid editor's key scenarios in headless Chrome: loading fixtures, the
+waveform and overview, keyboard playhead movement, playback and its Web Audio graph, Son/Métronome volumes,
+tap tempo, BPM typing during playback, placing beat 1, saving and closing. It requires Google Chrome (found in the
+usual install locations; set `CHROME_PATH` to `chrome.exe` if yours is elsewhere), Python with Wavhunt's dependencies
+(`soundfile` writes the FLAC fixture; MP3 is generated when an encoder is available, otherwise reported as `SKIP` and
+never counted as a pass) and Node 22 or newer. There is nothing to install with npm.
+
+The script creates a throwaway folder, starts `python manager.py serve` on a free port with `WAVHUNT_DATA` pointing to
+it, generates its own WAV 44.1 kHz / 48 kHz, FLAC and optional MP3 fixtures there, and drives a temporary Chrome profile
+over the DevTools protocol with real mouse and keyboard events. The server, Chrome, profile and folder are cleaned up
+when it ends, failures included, and your real library and audio files are never read or modified. It prints a
+`N PASS, M FAIL` count and exits non-zero on any failure or when Chrome is missing.
 
 ## Building a release
 
