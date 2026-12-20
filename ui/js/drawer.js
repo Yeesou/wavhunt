@@ -53,7 +53,7 @@ function hscFiche(t) {
     <div class="hsc-act"><span class="bad" id="dErr" aria-live="polite"></span><span class="grow"></span>
       <button class="btn btn-primary sm" type="submit" id="dSave">Enregistrer la fiche</button></div>
   </form>
-  <div class="btns" style="margin-top:14px"><button class="btn sm" type="button" data-hsc-remove="${t.id}">${ic("x", "sm")}Retirer de ma liste</button></div>
+  <div class="btns" style="margin-top:14px"><button class="btn sm" type="button" data-hsc-link="${t.id}">${ic("link", "sm")}Lier à SoundCloud…</button><button class="btn sm" type="button" data-hsc-remove="${t.id}">${ic("x", "sm")}Retirer de ma liste</button></div>
   <p class="set-note">La fiche est saisie à la main : la synchro ne la modifie jamais. « Retirer de ma liste » demande confirmation : la fiche saisie est perdue, les fichiers restent dans ton dossier de sons et la cover copiée est conservée.</p>`;
 }
 async function saveHsc(t, form) {

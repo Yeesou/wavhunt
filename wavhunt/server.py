@@ -29,8 +29,9 @@ from .api import (
     api_dedupe_versions, api_dup_distinct, api_unfile_remixes, api_version_mix, api_not_version
 )
 from .adopt import api_adopt, api_sc_search
-from .hors_sc import (api_create as api_hors_sc_create, api_prefill as api_hors_sc_prefill,
-                      api_remove as api_hors_sc_remove, api_update as api_hors_sc_update)
+from .hors_sc import (api_create as api_hors_sc_create, api_link_sc as api_hors_sc_link,
+                      api_prefill as api_hors_sc_prefill, api_remove as api_hors_sc_remove,
+                      api_update as api_hors_sc_update)
 from .rbimport import api_rekordbox_import
 from .settings import api_pick_folder, api_pick_image, api_settings_get, api_settings_save, api_token
 
@@ -155,7 +156,7 @@ class Handler(BaseHTTPRequestHandler):
                       "/api/version-mix": api_version_mix, "/api/not-version": api_not_version,
                       "/api/hors-sc-prefill": api_hors_sc_prefill, "/api/hors-sc": api_hors_sc_create,
                       "/api/hors-sc-update": api_hors_sc_update, "/api/hors-sc-remove": api_hors_sc_remove,
-                      "/api/pick-image": api_pick_image}
+                      "/api/hors-sc-link": api_hors_sc_link, "/api/pick-image": api_pick_image}
             if u.path == "/api/playlists":  # modifie config.json puis relance une synchro
                 res = api_playlists(body)
                 start_sync(bool(body.get("download", True)))
