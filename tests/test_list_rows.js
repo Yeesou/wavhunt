@@ -3,7 +3,7 @@ fiche (drawer.js) et l'écran Doublons (dups.js) montrent des sons hors SoundClo
 
     node tests/test_list_rows.js
 
-Charge les vrais ui/js/core.js, tracks.js, drawer.js et dups.js dans un contexte isolé (node:vm), avec une page
+Charge les vrais ui/js/core.js, grid-model.js, tracks.js, drawer.js et dups.js dans un contexte isolé (node:vm), avec une page
 factice : chaque élément demandé par l'interface ($("#rows")…) garde ce qu'on y écrit. La bibliothèque est celle que renvoie l'API
 (/api/library, une entrée par son avec ses versions). Aucun fichier n'est lu ni écrit, aucun appel réseau. Lit le
 HTML des lignes et les compteurs affichés, et sort avec un code non nul si un test échoue. */
@@ -36,7 +36,7 @@ const ctx = vm.createContext({
   audio: {paused: true}, PLAYING: null, SEL: null,      // player.js
   updateOrphBadge() {}, renderRb() {},                  // files.js, app.js : hors de ce banc
 });
-for (const f of ["core.js", "tracks.js", "drawer.js", "dups.js"]) {
+for (const f of ["grid-model.js", "core.js", "tracks.js", "drawer.js", "dups.js"]) {
   const file = path.join(__dirname, "..", "ui", "js", f);
   vm.runInContext(fs.readFileSync(file, "utf8"), ctx, {filename: file});
 }

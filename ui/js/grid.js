@@ -34,11 +34,12 @@ const GRID_VOL_KEYS = {sound: "gridSoundVolume", metronome: "gridMetronomeVolume
 const gridClampVol = v => typeof v === "number" && isFinite(v) ? Math.max(0, Math.min(1, Math.round(v * 100) / 100)) : GRID_VOL_DEFAULT;
 const GRID_VOL = {sound: gridClampVol(store.get(GRID_VOL_KEYS.sound, GRID_VOL_DEFAULT)),
                   metronome: gridClampVol(store.get(GRID_VOL_KEYS.metronome, GRID_VOL_DEFAULT))};
+const GRID_TAP_CLEAR_MS = GridModel.TAP_GAP_MS + 50;  // marge de 50 ms : le modèle sépare deux séries au-delà de TAP_GAP_MS
 let GE = null;               // état de l'éditeur
 let gridCtx = null;          // AudioContext (réutilisé)
 let gridNodes = null;        // gains Web Audio du son et du métronome (recréés avec l'AudioContext)
 let gridDrag = null;         // glisser en cours sur l'onde
-let gridTapTimer = 0;        // fin de la série de taps après 2 s sans tap
+let gridTapTimer = 0;        // minuterie d'effacement de la série de taps (GRID_TAP_CLEAR_MS après le dernier)
 
 function openGrid(t) {
   gridStop();
@@ -246,7 +247,7 @@ function gridOvDraw() {  // vue d'ensemble : son entier, tête de lecture et zon
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   const ov = new GridModel.GridOverview({duration: GE.dur, width: w}), px = ov.xAt(GE.playhead);
-  drawPeaks(ctx, GE.peaks, w, h, px);  // même rendu que le lecteur (un trait si l'onde n'est pas disponible)
+  drawPeaks({ctx, peaks: GE.peaks, w, h, px});  // même rendu que le lecteur (un trait si l'onde n'est pas disponible)
   if (GE.buf && GE.view && GE.dur) {  // cadre de la zone affichée, seulement quand l'onde zoomée montre le son
     const {x0, x1} = ov.zone(GE.view);
     ctx.fillStyle = "rgba(255,255,255,.12)"; ctx.fillRect(x0, 0, x1 - x0, h);
@@ -271,7 +272,7 @@ function gridDraw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   const {a, b} = GE.view, span = b - a, X = t => (t - a) / span * w, mid = h / 2;
-  const P = getComputedStyle(document.documentElement).getPropertyValue("--p-rgb").trim() || "198,255,61";
+  const P = accentRgb();
   // forme d'onde du son décodé (min/max par colonne, tous canaux confondus, sans copie mono)
   const sr = GE.sr, buf = GE.buf, n = buf.length;
   const chs = Array.from({length: buf.numberOfChannels}, (_, c) => buf.getChannelData(c));
@@ -473,39 +474,36 @@ function gridReplay() {  // modification de la grille : les clics à venir sont 
 
 /* modifications de la grille : le modèle porte l'état, l'historique et les messages */
 const gridAnchor = () => GE ? GE.playhead : 0;
-function gridOp(op) {  // toute opération qui modifie la grille : reprogramme les clics ou redessine
-  const msg = op();
-  if (msg != null) GE.msg = msg;
-  gridReplay();
-}
-function bpmOp(op) {  // BPM refusé ou inchangé : pas de changement d'état, simple redessin
-  const before = GE.model.history.length;
-  const msg = op();
-  if (msg != null) GE.msg = msg;
-  if (GE.model.history.length !== before) gridReplay(); else gridDraw();
-}
-function gridTap() {  // TAP / touche T : horodatage pris à l'appui, ancré sur la tête de lecture
-  if (!GE) return;
+function gridApply(op) {  // point unique : toute opération du modèle, reprogramme les clics seulement si la grille change
+  if (!GE) return null;
   const m = GE.model, before = m.snapshot();
-  const msg = m.tap(performance.now(), gridAnchor());
+  const msg = op(m);
   if (msg != null) GE.msg = msg;
   const after = m.snapshot();
   const changed = after.bpm !== before.bpm || after.inizio !== before.inizio || after.battito !== before.battito;
   if (changed) gridReplay(); else gridDraw();
+  return msg;
+}
+function gridTap() {  // TAP / touche T : horodatage pris à l'appui, ancré sur la tête de lecture
+  if (!GE) return;
+  gridApply(m => m.tap(performance.now(), gridAnchor()));
   clearTimeout(gridTapTimer);
-  gridTapTimer = setTimeout(() => {  // 2 s sans tap (marge du « plus de 2 s » du modèle) : la série s'efface
+  gridTapTimer = setTimeout(() => {  // le minuteur laisse au modèle le temps de considérer la série comme finie
     gridTapTimer = 0;
     if (!GE) return;
     GE.model.clearTaps();
     gridDraw();
-  }, 2050);
+  }, GRID_TAP_CLEAR_MS);
 }
 function undoGrid() {
-  const msg = GE.model.undo();
-  if (msg == null) return;
+  if (!GE?.model.canUndo) return;
   clearTimeout(gridTapTimer); gridTapTimer = 0;
-  GE.msg = msg;
-  gridReplay();
+  gridApply(m => m.undo());
+}
+function gridReset() {  // « Revenir à l'analyse » : direct sans grille enregistrée, sinon enregistrement du reset et fermeture
+  if (!GE) return;
+  if (GE.src0 === "auto" || GE.src0 === "none") return gridApply(m => m.resetToAnalysis(GE.auto));
+  return gridSave(true);
 }
 
 gridDlg.addEventListener("click", async e => {
@@ -517,20 +515,16 @@ gridDlg.addEventListener("click", async e => {
   else if (act === "play") { GE.play ? gridStop() : gridPlay(); }
   else if (act === "wide") { gridSetSpan(GRID_WIDE_BARS * 4 * GE.model.period); gridDraw(); }
   else if (act === "loupe") { gridSetSpan(GRID_LOUPE_BEATS * GE.model.period); gridDraw(); }
-  else if (act === "n") gridOp(() => GE.model.shift(+d.d));
-  else if (act === "half") gridOp(() => GE.model.shiftHalfBeat());
-  else if (act === "b") bpmOp(() => GE.model.nudgeBpm(+d.d, gridAnchor()));
-  else if (act === "round") bpmOp(() => GE.model.roundBpm(gridAnchor()));
-  else if (act === "x") bpmOp(() => GE.model.scaleBpm(+d.f, gridAnchor()));
-  else if (act === "bar") gridOp(() => GE.model.moveBeatOne(+d.d));
+  else if (act === "n") gridApply(m => m.shift(+d.d));
+  else if (act === "half") gridApply(m => m.shiftHalfBeat());
+  else if (act === "b") gridApply(m => m.nudgeBpm(+d.d, gridAnchor()));
+  else if (act === "round") gridApply(m => m.roundBpm(gridAnchor()));
+  else if (act === "x") gridApply(m => m.scaleBpm(+d.f, gridAnchor()));
+  else if (act === "bar") gridApply(m => m.moveBeatOne(+d.d));
   else if (act === "place") gridTogglePlace();
   else if (act === "tap") { if (e.detail === 0) gridTap(); }  // Entrée sur le bouton focalisé (le pointeur tape sur pointerdown)
-  else if (act === "reset" && (GE.src0 === "auto" || GE.src0 === "none")) {  // rien d'enregistré : on revient juste à l'analyse
-    GE.msg = GE.model.resetToAnalysis(GE.auto);
-    gridReplay();
-  }
   else if (act === "undo") undoGrid();
-  else if (act === "reset") gridSave(true);
+  else if (act === "reset") gridReset();
   else if (act === "save") gridSave(false);
 });
 gridDlg.addEventListener("change", e => {
@@ -538,7 +532,7 @@ gridDlg.addEventListener("change", e => {
   if (e.target.id === "geLoop") { gridRestart(); return; }
   if (e.target.id === "geBpm") {
     const v = parseFloat(String(e.target.value).replace(",", "."));
-    if (isFinite(v)) bpmOp(() => GE.model.setBpm(v, gridAnchor()));
+    if (isFinite(v)) gridApply(m => m.setBpm(v, gridAnchor()));
     syncControls(true);  // BPM refusé ou champ invalidé : on réaffiche la valeur du modèle
   }
 });
@@ -564,7 +558,7 @@ gridDlg.addEventListener("keydown", e => {
   if (!GE || typing || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
   e.preventDefault();
   const dlt = (e.key === "ArrowRight" ? 1 : -1) * (e.shiftKey ? 0.01 : 0.001);
-  gridOp(() => GE.model.shift(dlt));
+  gridApply(m => m.shift(dlt));
 });
 gridDlg.addEventListener("keyup", e => {  // Espace = écoute partout : pas de clic sur le bouton qui a le focus
   if (e.key === " " && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) e.preventDefault();
@@ -629,12 +623,11 @@ function gridRelease(e, lost) {
     const span = GE.view.b - GE.view.a;  // vue courante : pendant la lecture, l'onde a défilé depuis l'appui
     const t = Math.max(0, Math.min(GE.dur || 0, GE.view.a + (e.clientX - d.r.left) / d.r.width * span));
     GE.armed = false; GE.armX = null;
-    return gridOp(() => GE.model.placeBeatOneAt(t));
+    return gridApply(m => m.placeBeatOneAt(t));
   }
   if (d.alt) {  // Alt+clic sur un temps : en faire le temps 1 (un clic simple ne modifie jamais la grille)
     const t = GE.view.a + (e.clientX - d.r.left) / d.r.width * (GE.view.b - GE.view.a);
-    GE.msg = GE.model.setBeatOneAtBeat(GE.model.beatNear(t));
-    return gridReplay();
+    return gridApply(m => m.setBeatOneAtBeat(m.beatNear(t)));
   }
 }
 gridDlg.addEventListener("pointerup", e => gridRelease(e, false));

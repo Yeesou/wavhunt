@@ -12,6 +12,9 @@
    la série remplacent l'état sans en ajouter. Les limites BPM sont celles validées par /api/grid : 40 à 300, premier
    temps dans la première mesure, battito de 1 à 4 (forSave).
 
+   GridModel.TAP_GAP_MS : délai (ms) au-delà duquel une nouvelle série de taps commence (partagé avec la vue).
+   GridModel.fmtBpm : formatage partagé du BPM (entier sans décimale, sinon deux décimales, vide pour null).
+
    GridModel.GridMetronome : la suite des clics du métronome (positions dans le son, accent du temps 1, boucle).
    GridModel.GridOverview : la correspondance, dans la vue d'ensemble, entre une abscisse et un instant du son (clic
    ou glisser vers la tête de lecture, place de la tête, zone affichée par l'onde zoomée). */
@@ -23,7 +26,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   const BPM_MIN = 40, BPM_MAX = 300;
-  const TAP_GAP = 2000;  // au-delà de 2 s sans tap, la série repart de zéro
+  const TAP_GAP_MS = 2000;  // au-delà de TAP_GAP_MS sans tap, la série repart de zéro
   const ZONE_MIN = 3;  // largeur minimale (px) du cadre de la zone affichée dans la vue d'ensemble
   const mod4 = n => ((n % 4) + 4) % 4;
   const round = (x, digits) => Math.round(x * 10 ** digits) / 10 ** digits;
@@ -130,7 +133,7 @@
     }
     /* tap tempo : horodatage `ms` (à l'appui), ancré sur la tête de lecture `anchor` (s) */
     tap(ms, anchor = 0) {
-      if (this.taps.length && ms - this.taps[this.taps.length - 1] > TAP_GAP) this._endTaps();
+      if (this.taps.length && ms - this.taps[this.taps.length - 1] > TAP_GAP_MS) this._endTaps();
       this.taps.push(ms);
       if (this.taps.length < 4) return null;
       const bpm = this.tapBpm;
@@ -223,6 +226,8 @@
     }
   }
 
+  GridModel.fmtBpm = fmtBpm;
+  GridModel.TAP_GAP_MS = TAP_GAP_MS;
   GridModel.GridMetronome = GridMetronome;
   GridModel.GridOverview = GridOverview;
   return GridModel;
