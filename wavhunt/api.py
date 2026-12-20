@@ -23,7 +23,7 @@ from .audio import UNKNOWN_FRAMES, duration_of, ffmpeg_exe, probe_audio, sf_stre
 from .soundcloud import SoundCloud, clean_sc_url
 from .links import classify, inspect_link
 from .library import derive, page_url
-from . import keys, versions
+from . import core, keys, versions
 from .tags import (bpm_for_tag, bpm_text, cover_of, key_for_tag, retitle, set_key_tag, tag_file, tag_track_files,
                    write_key_bpm)
 from .rekordbox import aiff_folder, export_now, export_soon, mirror_library, mirror_taken, mirror_track
@@ -151,6 +151,7 @@ def api_library() -> dict:
     lib["rekordbox_collection"] = str(rbimport.collection_path(cfg))  # export de ta collection rekordbox à reprendre
     aiff = aiff_folder(cfg)  # dossier AIFF « prêt pour rekordbox » (copies, originaux intacts)
     lib["aiff"] = {"dir": str(aiff), "exists": aiff.is_dir(), "auto": bool(cfg.get("aiff_enabled"))}
+    lib["can_pick"] = core.APP_WINDOW is not None  # sélecteur d'image natif (fiche d'un son hors SoundCloud)
     lib["sync"] = dict(SYNC_STATE)
     lib["keys"] = analysis.status(lib)
     lib["notices"] = list(NOTICES)  # fichier abîmé mis de côté, sauvegarde reprise : affiché une fois par l'interface

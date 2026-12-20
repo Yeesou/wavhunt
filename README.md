@@ -152,6 +152,19 @@ Then **Créer le son**:
   half-made copy in your sounds folder (this goes for every import). If the import fails, the track and its copied
   cover are removed again. The creation is written to the *Journal*.
 
+  A track that isn't on SoundCloud keeps an editable sheet: change its artist, title, genre, label, year, link or cover
+  whenever you want (artist and title still required). Its cover can be kept, taken from its main file, picked as an
+  image from anywhere on your disk or removed; the new cover is copied into your covers folder and the previous copy
+  stays on disk (nothing is deleted). A new artist or title follows everywhere: the names shown for its versions,
+  `rekordbox.xml`, the title, artist and album tags of its files (when *taguer les fichiers* is on, without overwriting a
+  tag you put yourself) and its AIFF-folder copies (when that folder is kept up to date). The change is refused while
+  a sync is running, and written to the *Journal*. SoundCloud tracks keep a read-only sheet. **Retirer de ma liste** in
+  the same sheet removes the track only after a confirmation: the server first shows an overview of what is lost (the
+  typed sheet, its notes) and what stays (the linked files and other versions, which go back to *Fichiers non liés*, the
+  copied cover, the AIFF copies). Once confirmed, the list is checked again (refused while a sync is running), the
+  track leaves your list and `rekordbox.xml`, and no file is deleted or moved; the removal is written to the
+  *Journal*. It's final: to get the track back, create it again or link its file.
+
 **Versions in the list.** Each version of a track (its main file and its *other versions*) has its own row in
 *Sons*, under the name it gets everywhere (see *How a track's versions are named* below): `HOMICIDE` and
 `HOMICIDE (Extended Mix)` are two rows. A track with a single version keeps a single row, as before.

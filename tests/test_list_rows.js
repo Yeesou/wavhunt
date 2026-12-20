@@ -186,7 +186,7 @@ check("Extended Mix en lecture : seule sa ligne est marquée",
 const BANDCAMP = "https://abelardo.bandcamp.com/track/y-que-fue";
 const yque = son(-1, "Abelardo", "Y Que Fue", "local", [
   ver("Abelardo - Y Que Fue.wav", true, null, "Y Que Fue", 200, wav(16, 44.1, 35e6), "4A", 150)],
-  {hors_sc: true, playlists: [], url: null, page_url: BANDCAMP, created_at: null, duration: null, release_date: "2021"});
+  {hors_sc: true, playlists: [], url: null, page_url: BANDCAMP, source_url: BANDCAMP, created_at: null, duration: null, release_date: "2021"});
 const nuit = son(-2, "Rêverie", "Nuit Blanche", "local", [
   ver("Rêverie - Nuit Blanche.wav", true, null, "Nuit Blanche", 190, wav(16, 44.1, 33e6), "6A", 148)],
   {hors_sc: true, playlists: [], url: null, page_url: null, created_at: null, duration: null});
@@ -218,13 +218,30 @@ run(`S.todoPl = ""`);
 const fiche = id => { run(`renderDrawer(${id})`); return el("#drawer").innerHTML; };
 const dd = (h, dt) => txt((h.match(new RegExp(`<dt>${dt}</dt><dd>([\\s\\S]*?)</dd>`)) || [])[1]);
 const dlinks = h => txt((h.match(/<div class="d-links">([\s\S]*?)<\/div>/) || [])[1]);
-check("fiche sans cover : « pas téléchargée » (SoundCloud) ou « aucune » (hors SoundCloud), jamais de ${…} brut",
-  [dd(fiche(3), "Cover"), dd(fiche(-1), "Cover")], ["pas téléchargée", "aucune"]);
+const iv = (h, id) => unesc((h.match(new RegExp(`<input id="${id}"[^>]*value="([^"]*)"`)) || [])[1]);
+const fsc = fiche(3);
+check("fiche d'un son SoundCloud : en lecture seule (pas de formulaire de fiche, couverture « pas téléchargée »)",
+  [fsc.includes('id="dHscForm"'), fsc.includes("data-hsc-remove"), dd(fsc, "Cover")],
+  [false, false, "pas téléchargée"]);
 const fy = fiche(-1);
-check("fiche hors SoundCloud : son lien d'origine à la place de SoundCloud, son année, ni « Titre SC » ni écoutes",
-  [dlinks(fy), dd(fy, "Lien d'origine"), dd(fy, "Année"), /Titre SC|Écoutes|Upload/.test(fy)],
-  ["abelardo.bandcamp.com", BANDCAMP, "2021", false]);
-check("fiche hors SoundCloud sans lien d'origine : ni lien, ni « SoundCloud »", [dlinks(fiche(-2)), dd(fiche(-2), "Lien d'origine")], ["", "—"]);
+check("fiche hors SoundCloud : artiste, titre, genre, label, année et lien d'origine modifiables",
+  ["dArtist", "dTitle", "dGenre", "dLabel", "dYear", "dUrl"].map(id => fy.includes(`id="${id}"`))
+    .concat([iv(fy, "dArtist"), iv(fy, "dTitle"), iv(fy, "dGenre"), iv(fy, "dYear"), iv(fy, "dUrl")]),
+  [true, true, true, true, true, true, "Abelardo", "Y Que Fue", "Hardstyle", "2021", BANDCAMP]);
+check("fiche hors SoundCloud : cover (fichier, image du disque, aucune), enregistrement et retrait avec confirmation",
+  [fy.includes('id="dCovFile"'), fy.includes('id="dImg"'), /id="dCovNone"[^>]*checked/.test(fy), fy.includes('id="dCovKeep"'),
+   fy.includes('id="dSave"'), fy.includes('data-hsc-remove="-1"'), fy.includes("Retirer de ma liste")],
+  [true, true, true, false, true, true, true]);
+const fn = fiche(-2);
+check("fiche hors SoundCloud sans lien d'origine : champ vide, ni lien dans l'en-tête, ni « SoundCloud »",
+  [iv(fn, "dUrl"), dlinks(fn), /SoundCloud/.test((fn.match(/<div class="d-links">[\s\S]*?<\/div>/) || [""])[0])],
+  ["", "", false]);
+run("BYID.get(-1).cover_path = 'D:/covers/Abelardo - Y Que Fue.png';");
+const fk = fiche(-1);
+check("fiche hors SoundCloud avec cover : « Garder la cover actuelle » coché par défaut (l'ancienne n'est pas supprimée)",
+  [/id="dCovKeep"[^>]*checked/.test(fk), /id="dCovNone"[^>]*checked/.test(fk), fk.includes("Garder la cover actuelle")],
+  [true, false, true]);
+run("BYID.get(-1).cover_path = null;");
 
 /* ── Doublons (dups.js) : même morceau, deux sons ─────── */
 const side = (id, title, hors) => ({track_id: id, title, uploader: hors ? null : "Zeta", playlists: hors ? [] : ["p1"], hors_sc: hors,

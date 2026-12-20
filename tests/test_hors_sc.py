@@ -102,6 +102,13 @@ def tagged(path: Path, seconds: float, cover: bytes | None = None, **tags) -> Pa
     return path
 
 
+def tag_text(path: Path, fid: str) -> str | None:
+    """Valeur texte d'un tag ID3 d'un WAV (TIT2, TPE1, TALB.)."""
+    f = WAVE(str(path))
+    frames = f.tags.getall(fid) if f.tags else []
+    return " ".join(str(x) for fr in frames for x in getattr(fr, "text", [])) or None
+
+
 class FakeSoundCloud:
     """Faux client SoundCloud : une playlist préparée à l'avance ; toute autre requête fait échouer le test."""
     RAWS: list = []
@@ -437,6 +444,209 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     comm = [str(c) for c in WAVE(str(renamed)).tags.getall("COMM")]
     check("tags du fichier : le commentaire porte le lien d'origine (pas de lien SoundCloud)", comm, [BANDCAMP])
 
+    # ── 08 : modifier un son hors SoundCloud (fiche, cover, tags, copies AIFF, rekordbox.xml) ────────────────────
+    cfg_tags = {**cfg, "write_tags": True, "aiff_enabled": True, "aiff_dir": str(TMP / "sons AIFF")}
+    core.write_json(core.CONFIG_PATH, cfg_tags)
+    COVER_A, COVER_B = png(40), png(110)
+    zed_path = SONS / "Zed - Old.wav"
+    tagged(zed_path, 3, COVER_A, artist="Zed", title="Old", genre="Techno", label="Label A", year="2020")
+    zr = hors_sc.api_create({"artist": "Zed", "title": "Old", "genre": "Techno", "label": "Label A", "year": "2020",
+                             "source_url": "https://zed.bandcamp.com/old", "cover": "file", "path": str(zed_path),
+                             "mode": "link"})
+    zid = zr["id"]
+    z = by_id(zid)
+    zed_alt = SONS / "Zed - Old (Extended Mix).wav"
+    audio(zed_alt, 5)
+    api.api_link({"id": zid, "path": str(zed_alt), "alt": True})
+    z = by_id(zid)
+    check("08 préparation : son hors SoundCloud avec cover copiée, autre version, tags et copies AIFF",
+          (zid, Path(z["cover_path"]).name, sorted(Path(p).name for p in z["mirror"].values()),
+           [tags.read_tags(zed_path)["title"], tags.read_tags(zed_alt)["title"]]),
+          (-5, "Zed - Old.png", ["Zed - Old (Extended Mix).aiff", "Zed - Old.aiff"],
+           ["Old", "Old (Extended Mix)"]))
+
+    before = lib_bytes()
+    b_zed, b_alt = digest(zed_path), digest(zed_alt)
+    covers_before = sorted(x.name for x in COVERS.iterdir())
+    new_img = AILLEURS / "zed-new.png"
+    new_img.write_bytes(COVER_B)
+    check("08 : la modification est refusée pour un son SoundCloud",
+          refused(hors_sc.api_update, {"id": 500, "title": "Non"}),
+          "Ce son vient de SoundCloud : sa fiche ne se modifie pas ici")
+    for name, body, msg in [
+        ("artiste vide", {"id": zid, "artist": "  "}, "Il faut l'artiste et le titre du son"),
+        ("année invalide", {"id": zid, "year": "21"}, "Année : 4 chiffres, par exemple 2021"),
+        ("lien d'origine invalide", {"id": zid, "source_url": "javascript:alert(1)"},
+         "Lien d'origine : colle l'adresse complète de la page (https://…)"),
+        ("choix de cover inconnu", {"id": zid, "cover": "mystère"}, "Cover : celle du fichier, une image ou aucune"),
+        ("image qui n'en est pas une", {"id": zid, "cover": "image", "image": str(zed_path)},
+         "Image illisible : choisis un fichier JPEG, PNG ou WebP (10 Mo au plus)"),
+    ]:
+        check(f"08 : modification refusée ({name})", refused(hors_sc.api_update, body), msg)
+    check("08 : cover « du fichier » refusée sur un fichier sans cover intégrée",
+          refused(hors_sc.api_update, {"id": -2, "cover": "file"}),
+          "Ce fichier n'a pas de cover intégrée lisible : choisis une image ou aucune cover")
+    check("08 : après les refus, rien n'est écrit (library.json, fichiers, covers)",
+          (lib_bytes() == before, digest(zed_path) == b_zed, digest(zed_alt) == b_alt,
+           sorted(x.name for x in COVERS.iterdir()) == covers_before),
+          (True, True, True, True))
+
+    core.SYNC_STATE["running"] = True
+    try:
+        check("08 : modification refusée pendant une synchro",
+              refused(hors_sc.api_update, {"id": zid, "title": "Bloqué"}),
+              "Synchro en cours, réessaie dans un instant")
+    finally:
+        core.SYNC_STATE["running"] = False
+    check("08 : pendant la synchro, rien n'est écrit", (lib_bytes() == before, digest(zed_path) == b_zed), (True, True))
+
+    core.write_json(core.CONFIG_PATH, {**cfg_tags, "covers_dir": str(TMP / "débranché" / "covers")})
+    msg = refused(hors_sc.api_update, {"id": zid, "cover": "image", "image": str(new_img)})
+    core.write_json(core.CONFIG_PATH, cfg_tags)
+    check("08 : dossier des covers introuvable : modification refusée, rien d'écrit",
+          ((msg or "").startswith(f"Dossier des covers introuvable : {TMP / 'débranché' / 'covers'}"),
+           lib_bytes() == before, digest(zed_path) == b_zed), (True, True, True))
+
+    core.LOG.clear()
+    r = hors_sc.api_update({"id": zid, "artist": "Zed & Co", "title": "New", "genre": "Hardstyle",
+                            "label": "Label B", "year": "2022", "source_url": "https://zed.bandcamp.com/new"})
+    z = by_id(zid)
+    check("08 : modification de la fiche : nom, artiste, titre, genre, label, année et lien d'origine",
+          {k: z.get(k) for k in ("artist", "title", "name", "genre", "label", "release_date", "source_url")},
+          {"artist": "Zed & Co", "title": "New", "name": "Zed & Co - New", "genre": "Hardstyle", "label": "Label B",
+           "release_date": "2022", "source_url": "https://zed.bandcamp.com/new"})
+    check("08 : noms affichés des versions mis à jour (principale et autre version)",
+          [v["name"] for v in r["track"]["versions"]], ["New", "New (Extended Mix)"])
+    check("08 : la modification est notée dans le Journal",
+          sum("Son hors SoundCloud modifié : Zed & Co - New" in line and "titre : « Old » → « New »" in line
+              for line in core.LOG), 1)
+    check("08 : tag titre, artiste et album des fichiers mis à jour (avec « taguer les fichiers »)",
+          [(tags.read_tags(zed_path)["title"], tags.read_tags(zed_path)["artist"], tag_text(zed_path, "TALB")),
+           (tags.read_tags(zed_alt)["title"], tags.read_tags(zed_alt)["artist"], tag_text(zed_alt, "TALB"))],
+          [("New", "Zed & Co", "New"), ("New (Extended Mix)", "Zed & Co", "New (Extended Mix)")])
+    z = by_id(zid)
+    check("08 : tags titre et artiste des copies AIFF mis à jour",
+          [(tags.read_tags(z["mirror"][str(zed_path)])["title"], tags.read_tags(z["mirror"][str(zed_path)])["artist"]),
+           tags.read_tags(z["mirror"][str(zed_alt)])["title"], Path(z["mirror"][str(zed_path)]).name],
+          [("New", "Zed & Co"), "New (Extended Mix)", "Zed - Old.aiff"])
+    root = ET.parse(rekordbox.export_now()).getroot()
+    rows = {up.unquote(Path(r.get("Location")).name): r for r in root.iter("TRACK") if r.get("Location")}
+    check("08 : rekordbox.xml suit le nouveau titre, l'artiste et le lien d'origine",
+          {k: rows["Zed - Old.aiff"].get(k) for k in ("Name", "Artist", "Genre", "Label", "Year", "Comments")},
+          {"Name": "New", "Artist": "Zed & Co", "Genre": "Hardstyle", "Label": "Label B", "Year": "2022",
+           "Comments": "https://zed.bandcamp.com/new"})
+    check("08 : dans rekordbox.xml, l'autre version porte le nouveau nom",
+          rows["Zed - Old (Extended Mix).aiff"].get("Name"), "New (Extended Mix)")
+
+    old_cover = Path(z["cover_path"])
+    core.LOG.clear()
+    r = hors_sc.api_update({"id": zid, "cover": "image", "image": str(new_img)})
+    z = by_id(zid)
+    new_cover = Path(z["cover_path"])
+    check("08 : cover changée par une image du disque : copiée dans les covers, l'ancienne copie reste",
+          (new_cover.parent == COVERS, new_cover.name, new_cover.read_bytes() == COVER_B, old_cover.is_file(),
+           old_cover.read_bytes() == COVER_A, new_img.read_bytes() == COVER_B),
+          (True, f"{core.make_basename(z, cfg_tags)}.png", True, True, True, True))
+    check("08 : changement de cover noté dans le Journal",
+          sum("Son hors SoundCloud modifié : Zed & Co - New" in line and "cover :" in line for line in core.LOG), 1)
+    hors_sc.api_update({"id": zid, "cover": "none"})
+    z = by_id(zid)
+    check("08 : cover retirée : plus de cover dans la fiche, la copie précédente reste sur le disque",
+          (z["cover_path"], new_cover.is_file(), new_cover.read_bytes() == COVER_B), (None, True, True))
+    hors_sc.api_update({"id": zid, "cover": "file"})
+    z = by_id(zid)
+    from_file = Path(z["cover_path"])
+    check("08 : cover reprise du fichier : nouvelle copie, les anciennes restent",
+          (from_file.parent == COVERS, from_file != new_cover, from_file.read_bytes() == COVER_A,
+           new_cover.is_file(), old_cover.is_file()),
+          (True, True, True, True, True))
+    before_keep = lib_bytes()
+    r = hors_sc.api_update({"id": zid, "cover": "keep"})
+    check("08 : cover « Garder » : rien ne change",
+          (r.get("ok"), by_id(zid)["cover_path"], lib_bytes() == before_keep),
+          (True, str(from_file), True))
+    core.LOG.clear()
+    r = hors_sc.api_update({"id": zid, "genre": "Techno"})
+    check("08 : modification d'un autre champ sans cover garde la cover actuelle",
+          (by_id(zid)["genre"], by_id(zid)["cover_path"], [x.name for x in COVERS.iterdir()].count(from_file.name)),
+          ("Techno", str(from_file), 1))
+
+    # ── 08 : retirer de ma liste un son hors SoundCloud (aperçu, recalcul, aucun fichier supprimé) ──────────────────
+    api.api_track({"id": zid, "notes": "note perdue"})
+    lib = core.load_lib()
+    next(x for x in lib["tracks"] if x["id"] == -2)["twin_ok"] = [zid, -4]
+    core.save_lib(lib)
+    keys.analyze(zed_path)
+    keys.flush()
+    z = by_id(zid)
+    cover_now = Path(z["cover_path"])
+    copies_now = [Path(p) for p in z["mirror"].values()]
+    files_before = {str(p): digest(p) for p in (zed_path, zed_alt)}
+    cover_bytes = cover_now.read_bytes()
+    copies_before = {p: digest(p) for p in copies_now}
+    before = lib_bytes()
+    core.LOG.clear()
+    preview = hors_sc.api_remove({"id": zid})
+    check("08 : aperçu du retrait : ce qui est perdu (fiche saisie et notes)",
+          (preview.get("preview"), preview.get("name"), preview["lost"]),
+          (True, "Zed & Co - New", {"artist": "Zed & Co", "title": "New", "genre": "Techno", "label": "Label B",
+                                    "year": "2022", "source_url": "https://zed.bandcamp.com/new",
+                                    "notes": "note perdue"}))
+    rem = preview["remain"]
+    check("08 : aperçu du retrait : ce qui reste (fichiers, cover copiée, copies AIFF)",
+          ([(f["name"], f["exists"]) for f in rem["files"]], (rem["cover"]["name"], rem["cover"]["exists"]),
+           sorted((c["name"], c["exists"]) for c in rem["copies"])),
+          ([("Zed - Old.wav", True), ("Zed - Old (Extended Mix).wav", True)], ("Zed & Co - New (2).png", True),
+           [("Zed - Old (Extended Mix).aiff", True), ("Zed - Old.aiff", True)]))
+    check("08 : l'aperçu du retrait n'écrit rien (library.json, fichiers, cover, copies, Journal)",
+          (lib_bytes() == before, digest(zed_path) == files_before[str(zed_path)],
+           digest(zed_alt) == files_before[str(zed_alt)], cover_now.is_file(), all(p.is_file() for p in copies_now),
+           core.LOG == []),
+          (True, True, True, True, True, True))
+    check("08 : retrait refusé pour un son SoundCloud (aperçu et action)",
+          (refused(hors_sc.api_remove, {"id": 500}), refused(hors_sc.api_remove, {"id": 500, "preview": False})),
+          ("Ce son n'est pas un son hors SoundCloud", "Ce son n'est pas un son hors SoundCloud"))
+    core.SYNC_STATE["running"] = True
+    try:
+        check("08 : aperçu du retrait permis pendant une synchro",
+              hors_sc.api_remove({"id": zid}).get("preview"), True)
+        check("08 : retrait réel refusé pendant une synchro",
+              refused(hors_sc.api_remove, {"id": zid, "preview": False}),
+              "Synchro en cours, réessaie dans un instant")
+    finally:
+        core.SYNC_STATE["running"] = False
+    check("08 : pendant la synchro, aperçu et refus n'écrivent rien", lib_bytes() == before, True)
+
+    core.LOG.clear()
+    done = hors_sc.api_remove({"id": zid, "preview": False})
+    check("08 : retrait réel : le son quitte library.json, les autres sons restent",
+          (done.get("ok"), done.get("preview"), [x["id"] for x in core.load_lib()["tracks"] if x["id"] == zid]),
+          (True, False, []))
+    check("08 : retrait : le twin_ok d'un autre son ne cite plus le son retiré (le reste est gardé)",
+          by_id(-2)["twin_ok"], [-4])
+    check("08 : retrait : fichiers, cover copiée et copies AIFF restent sur le disque, inchangés",
+          (zed_path.is_file() and digest(zed_path) == files_before[str(zed_path)],
+           zed_alt.is_file() and digest(zed_alt) == files_before[str(zed_alt)],
+           cover_now.is_file() and cover_now.read_bytes() == cover_bytes,
+           all(p.is_file() and digest(p) == copies_before[p] for p in copies_now)),
+          (True, True, True, True))
+    orphans_after = {f["name"] for f in api.api_library()["orphans"]}
+    check("08 : après le retrait, les fichiers repassent dans Fichiers non liés",
+          [zed_path.name in orphans_after, zed_alt.name in orphans_after], [True, True])
+    check("08 : le cache d'analyse du fichier (keys.json) reste : le fichier est toujours là",
+          core.norm_path(zed_path) in json.loads(keys.KEYS_PATH.read_text(encoding="utf-8")), True)
+    root = ET.parse(rekordbox.export_now()).getroot()
+    locs = [up.unquote(Path(r.get("Location")).name) for r in root.iter("TRACK") if r.get("Location")]
+    check("08 : après le retrait, ses fichiers ne sont plus dans rekordbox.xml",
+          [n for n in locs if n.startswith("Zed - Old")], [])
+    check("08 : le retrait est noté dans le Journal (fiche perdue, fichiers et cover conservés)",
+          sum("Retiré de ta liste" in line and "Zed & Co - New" in line and "cover conservée" in line
+              for line in core.LOG), 1)
+    lib = core.load_lib()
+    next(x for x in lib["tracks"] if x["id"] == -2)["twin_ok"] = []
+    core.save_lib(lib)
+    core.write_json(core.CONFIG_PATH, cfg)
+
     # ── routes de l'API, par un vrai serveur local sur un port libre (jamais 8765) ─────────────────────────────────
     httpd = server.Server(("127.0.0.1", 0), server.Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -466,6 +676,26 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
         check("POST /api/pick-image : hors de la fenêtre de l'app, refus clair (coller le chemin)",
               (code, r), (400, {"error": "Le sélecteur d'image n'existe que dans l'application : colle le chemin à "
                                          "la main."}))
+        code, r = post("/api/hors-sc-update", {"id": -5, "genre": "Dubstep"})
+        check("POST /api/hors-sc-update : la fiche est modifiée",
+              (code, r.get("ok"), r.get("track", {}).get("genre"), by_id(-5)["genre"]),
+              (200, True, "Dubstep", "Dubstep"))
+        code, r = post("/api/hors-sc-update", {"id": 500, "title": "Non"})
+        check("POST /api/hors-sc-update : refus pour un son SoundCloud",
+              (code, r), (400, {"error": "Ce son vient de SoundCloud : sa fiche ne se modifie pas ici"}))
+        avant = lib_bytes()
+        code, pv = post("/api/hors-sc-remove", {"id": -5})
+        check("POST /api/hors-sc-remove : aperçu par défaut, library.json inchangé",
+              (code, pv.get("preview"), pv.get("name"), lib_bytes() == avant), (200, True, "Libre - Son", True))
+        http_son = audio(SONS / "Http - Retrait.wav", 3)
+        code, cr = post("/api/hors-sc", {"artist": "Http", "title": "Retrait", "cover": "none",
+                                         "path": str(http_son), "mode": "link"})
+        hid = cr.get("id")
+        code, rv = post("/api/hors-sc-remove", {"id": hid, "preview": False})
+        check("POST /api/hors-sc-remove : l'action réelle retire le son, le fichier reste sur le disque",
+              (code, rv.get("ok"), rv.get("preview"), [x["id"] for x in core.load_lib()["tracks"] if x["id"] == hid],
+               http_son.is_file()),
+              (200, True, False, [], True))
     finally:
         httpd.shutdown()
         httpd.server_close()
