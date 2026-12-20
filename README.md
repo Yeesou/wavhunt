@@ -137,7 +137,7 @@ Then **Créer le son**:
 - a file from your sounds folder (*Fichiers non liés*) is linked where it is; a file from the *Inbox* (or a file in
   one of its zips) is imported like any other: moved, copied or extracted, and renamed `Artist - Title`;
 - the track joins your list with the *hors SoundCloud* tag and has an entry of its own in the sidebar, next to
-  *Hors playlists*. It is *En local* and gets its versions, beatgrid, key, tags, AIFF copy and place in
+  *Hors playlists*. It is *En local* and gets its versions, grid, key, tags, AIFF copy and place in
   `rekordbox.xml`, like a SoundCloud track. Its link icon (and its sheet) opens its own page instead of SoundCloud,
   or shows nothing if it has no link;
 - the sync never asks SoundCloud about it, never rewrites its sheet, never marks it as removed and never guesses a
@@ -381,7 +381,7 @@ and when it ends.
 - In rekordbox, untick **KEY** in *Preferences* → *Analysis* so that rekordbox keeps these keys instead of computing
   its own.
 
-### BPM and beatgrid
+### BPM and grid
 
 On hard techno, rekordbox's own analysis often locks onto the offbeat (the distorted tail of the kick and the bass
 rise about 100 ms after the beat), so the grid and the phrases are half a beat off; it also sometimes reads 80
@@ -429,7 +429,7 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
   refused while a sync runs.
 - The grid goes into `rekordbox.xml` (`TEMPO`) and the BPM into the file's `TBPM` tag. For MP3s with a gapless
   header (LAME, FFmpeg), the grid is shifted by the encoder delay (about 25 ms), which rekordbox doesn't trim.
-- A beatgrid can't travel inside an audio file, only in `rekordbox.xml`: a folder brought in with *Import Folder*
+- A grid can't travel inside an audio file, only in `rekordbox.xml`: a folder brought in with *Import Folder*
   has no grid, so rekordbox has to compute one (that's why its **BPM/Grid** box can't be unticked then). Instead,
   in the *rekordbox xml* node, right-click a playlist → **Import To Collection** (this also replaces the data of
   tracks already in your collection), untick **KEY** (and **BPM/Grid** if rekordbox lets you) in *Preferences* →
@@ -553,8 +553,8 @@ Everything is editable in *Paramètres*, and stored in `config.json`:
 | `sync_on_start` | `false` | sync when the app opens |
 | `aiff_enabled`, `aiff_dir` | `false`, `""` | keep an AIFF copy of your library up to date for rekordbox (empty folder = `<music folder> AIFF`) |
 | `write_tags` | `true` | fill in title/artist/key/cover in new WAV/AIFF/MP3/M4A files (import, link, download) |
-| `detect_keys`, `key_notation` | `true`, `camelot` | analyse the key, BPM and beatgrid of your files in the background; key notation shown (`camelot`, `classic`, `openkey`) |
-| `export_grid` | `true` | write BPM and beatgrid into `rekordbox.xml` |
+| `detect_keys`, `key_notation` | `true`, `camelot` | analyse the key, BPM and grid of your files in the background; key notation shown (`camelot`, `classic`, `openkey`) |
+| `export_grid` | `true` | write BPM and grid into `rekordbox.xml` |
 | `ui_accent`, `ui_density` | `acid`, `comfortable` | accent colour and list density |
 
 ## Troubleshooting
@@ -578,16 +578,17 @@ wavhunt/          the Python side, one module per job; each one only imports the
                     file), name shown in rekordbox and tags, remixes filed as versions
   audio.py          file format and quality, decoding (soundfile, then ffmpeg), waveform, WAV → AIFF
   keydetect.py      key of an audio file (OpenKeyScan's model with numpy + onnxruntime; ffmpeg for m4a/aac/opus)
-  beatgrid.py       BPM and beatgrid of an audio file, placed on the kick's attack (numpy)
+  beatgrid.py       BPM and grid of an audio file, placed on the kick's attack (numpy)
   keys.py           key notations, per-file analysis cache (key + grid), settings brought back from rekordbox, a track's key
   soundcloud.py     SoundCloud API client
   links.py          "Buy it" links (gates, stores)
   library.py        a track's entry and status
   tags.py           tags inside the files (title, artist, key, cover)
   rekordbox.py      AIFF folder, rekordbox.xml
-  analysis.py       background key and beatgrid analysis
+  analysis.py       background key and grid analysis
   sync.py           SoundCloud sync
   inbox.py          downloaded files waiting to be sorted
+  cleanup.py        unlinked and duplicate files: preview, safe deletion, cache purge
   api.py            what the interface does to the library
   adopt.py          tracks added by hand (not in your playlists)
   hors_sc.py        tracks that aren't on SoundCloud, described by hand from a file
@@ -602,16 +603,17 @@ tests/            scripts run on throwaway data (python tests/test_waveform.py, 
                   test_export_versions.py, test_remixes.py, test_library_versions.py, test_mix_names.py,
                   test_missing_main.py, test_hors_sc.py; node tests/test_list_rows.js for the list's rows,
                   the track sheet and Doublons, node tests/test_sheet_versions.js for the sheet's Versions
-                  section, node --test tests/test_grid_model.js for the beatgrid model, node tests/test_grid_ui.mjs
-                  for the beatgrid editor in headless Chrome), PASS/FAIL count, non-zero exit on failure
-tests/ui/         browser harness for tests/test_grid_ui.mjs: throwaway fixtures, headless Chrome, CDP client
+                  section, node --test tests/test_grid_model.js for the grid model, node tests/test_grid_ui.mjs
+                  for the grid editor in headless Chrome), PASS/FAIL count, non-zero exit on failure
+tests/ui/         browser harness for tests/test_grid_ui.mjs: harness.mjs (throwaway folder, server, Chrome),
+                  fixtures.mjs and fixtures.py (throwaway fixtures), cdp.mjs (Chrome DevTools client)
 ui/index.html     the page structure and the icon set
 ui/css/           base.css (colours, controls) · layout.css (window) · views.css (lists and tables)
                   settings.css · overlays.css (track sheet, player, dialogs, notifications)
 ui/js/            core.js (helpers, state, API calls) · tracks.js · drawer.js · sc-find.js · hors-sc.js · files.js
-                  settings.js · player.js · grid-model.js (beatgrid state and operations, no DOM) · grid-draw.js
-                  (beatgrid editor rendering) · grid-audio.js (beatgrid editor Web Audio playback and metronome) ·
-                  grid.js (beatgrid editor state, gestures, save/close) · rbimport.js · app.js (navigation, events,
+                  settings.js · player.js · grid-model.js (grid state and operations, no DOM) · grid-draw.js
+                  (grid editor rendering) · grid-audio.js (grid editor Web Audio playback and metronome) ·
+                  grid.js (grid editor state, gestures, save/close) · rbimport.js · app.js (navigation, events,
                   start-up)
 branding/         logo sources and exports
 ```
@@ -619,9 +621,9 @@ branding/         logo sources and exports
 There is no build step for the interface: `index.html` loads the scripts in order as plain `<script defer>` files that
 share one global scope, and `app.js` starts the app. A change shows up the next time the page loads.
 
-### Browser recette of the beatgrid editor
+### Browser recette of the grid editor
 
-`node tests/test_grid_ui.mjs` plays the beatgrid editor's key scenarios in headless Chrome: loading fixtures, the
+`node tests/test_grid_ui.mjs` plays the grid editor's key scenarios in headless Chrome: loading fixtures, the
 waveform and overview, playback and its Web Audio graph, Son/Métronome volumes, tap tempo, BPM typing during playback,
 placing beat 1, saving and closing. It requires Google Chrome (found in the usual install locations; set `CHROME_PATH`
 to `chrome.exe` if yours is elsewhere), Python with Wavhunt's dependencies (`soundfile` writes the FLAC fixture; MP3
