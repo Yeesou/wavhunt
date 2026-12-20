@@ -60,6 +60,7 @@
 @media (max-width:560px){.hsc-grid{grid-template-columns:1fr}}
 /* fenêtre « Caler la grille » */
 .dlg.dlg-grid{width:min(1000px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow-y:auto}
+.dlg-grid > *{flex:none}  /* la fenêtre défile au lieu d'écraser la vue d'ensemble et l'onde */
 .i.flip{transform:scaleX(-1)}
 .ge-help{margin:0;padding:0 20px 12px;font-size:12.5px;line-height:1.55;color:var(--muted)}
 .ge-help b{color:var(--fg);font-weight:600}
