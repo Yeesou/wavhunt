@@ -23,7 +23,7 @@ const PSEUDO = {
   [MANUAL]: {title: "Hors playlists", has: offPl,
     sub: "Sons ajoutés à la main depuis un fichier local. Ajoute-les à une de tes playlists sur SoundCloud : ils quittent cette liste à la synchro suivante."},
   [HORS_SC]: {title: "Hors SoundCloud", has: t => !!t.hors_sc,
-    sub: "Sons qui n'ont pas de page SoundCloud, décrits à la main depuis leur fichier (bouton « Sans SoundCloud… » de Fichiers non liés et de l'Inbox). La synchro ne les touche jamais."},
+    sub: "Sons qui n'ont pas de page SoundCloud, décrits à la main depuis leur fichier (bouton « Sans SoundCloud… » de Fichiers non liés et de l'Inbox) ou sans fichier (bouton « Nouveau son hors SoundCloud » de cette vue). La synchro ne les touche jamais."},
 };
 /* lignes du son `t` que garde la vue Sons, hors puces de statut : aucune s'il est filtré (playlist, ignorés…), sinon
    celles qui correspondent à la recherche */
