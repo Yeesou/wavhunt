@@ -266,8 +266,8 @@ document.addEventListener("click", async e => {
     if (t && confirm(`Retirer « ${t.title} » de ta liste ?\n\nLe fichier reste dans ton dossier de sons (il repasse dans « Fichiers non liés »).`)) {
       closeDrawer(); act(() => api("/api/track", {id: t.id, forget: true}), "Retiré de ta liste (fichier conservé)");
     }
-  } else if ("keyUse" in d) { setKey(+d.id, d.keyUse);
-  } else if ("grid" in d) { const t = BYID.get(+d.grid); if (t) openGrid(t);
+  } else if ("keyUse" in d) { setKey(+d.id, d.keyUse, d.path || null);
+  } else if ("grid" in d) { const t = BYID.get(+d.grid); if (t) openGrid(t, d.gridPath || null);
   } else if ("checkOnly" in d) { showToCheck();
   } else if ("open" in d) { go("tracks"); renderDrawer(+d.open);
   } else if ("close" in d) { closeDrawer();

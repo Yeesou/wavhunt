@@ -61,10 +61,10 @@ def annotate_keys(t: dict, cfg: dict) -> dict:
     t["versions"] = versions.of(t) if t.get("local_path") else versions.others(t)
     for v in t["versions"]:
         if v["main"]:
-            v.update(key=t["key"], grid=t["grid"], grid_error=t["grid_error"])
+            v.update(key=t["key"], grid=t["grid"], grid_auto=t["grid_auto"], grid_error=t["grid_error"])
         else:
-            g, _, err = _grid_view(t, v["path"], on)
-            v.update(key=_key_view(t, v["path"], on), grid=g, grid_error=err)
+            g, auto, err = _grid_view(t, v["path"], on)
+            v.update(key=_key_view(t, v["path"], on), grid=g, grid_auto=auto, grid_error=err)
         v.update(_version_file(t, v, cfg))
     return t
 
@@ -77,8 +77,8 @@ def _key_view(t: dict, path, on: bool) -> dict | None:
 
 def _grid_view(t: dict, path, on: bool) -> tuple:
     """(grille, grille de l'analyse, erreur) d'un fichier du son. BPM + premier temps, dans le temps du son décodé
-    (celui du lecteur et de l'éditeur de grille) : calée à la main si c'est le cas (fichier principal seulement), sinon
-    reprise de rekordbox, sinon celle de l'analyse (calée sur le kick)."""
+    (celui du lecteur et de l'éditeur de grille) : calée à la main pour ce fichier s'il y en a une, sinon reprise de
+    rekordbox, sinon celle de l'analyse (calée sur le kick)."""
     e = keys.entry(path) if on else None
     manual = keys.manual_grid(t, path)
     rb = keys.rb_grid(path) if not manual else None
@@ -173,14 +173,27 @@ def _after_change(lib, cfg, t):
     analysis.start()  # autres versions, ou tags désactivés : la tonalité suit en tâche de fond
 
 
-def _track_audio(tid: int):
-    """Fichier principal d'un son, prêt pour l'analyse de tonalité (sinon une erreur claire)."""
+def _version_path(t: dict, path) -> str:
+    """Fichier d'une version du son `t` demandée par l'interface (`path` absent : la principale). Refusé si ce
+    fichier n'est ni la principale ni une autre version de ce son (comparé avec norm_path)."""
+    if not path:
+        return t.get("local_path") or ""
+    v = versions.find(t, path)
+    if v is None:
+        raise ApiError("Ce fichier n'est pas une version de ce son")
+    return v["path"]
+
+
+def _track_audio(tid: int, path=None):
+    """Fichier d'un son (la principale, ou la version `path`), prêt pour l'analyse de tonalité (sinon une erreur
+    claire)."""
     from . import keydetect
     with LOCK:
         t = find_track(load_lib(), tid)
-    p = Path(t.get("local_path") or "")
-    if not t.get("local_path") or not p.is_file():
-        raise ApiError("Ce son n'a pas de fichier local")
+    vp = _version_path(t, path)
+    p = Path(vp)
+    if not vp or not p.is_file():
+        raise ApiError("Ce son n'a pas de fichier local" if not path else "Cette version n'a plus de fichier")
     if not keys.can_analyze(p):
         reason = keydetect.unsupported_reason(p) or "format non pris en charge pour la tonalité"
         raise ApiError(reason[0].upper() + reason[1:])
@@ -190,9 +203,9 @@ def _track_audio(tid: int):
     return t, p, keydetect
 
 
-def api_key_passages(tid: int) -> dict:
-    """Passages mélodiques proposés pour un son (sans kick d'abord), chacun avec sa tonalité. ≈ 2 s."""
-    t, p, kd = _track_audio(tid)
+def api_key_passages(tid: int, path=None) -> dict:
+    """Passages mélodiques proposés pour un son ou une de ses versions (`path`), chacun avec sa tonalité. ≈ 2 s."""
+    t, p, kd = _track_audio(tid, path)
     y, sr = kd.load_mono(p)
     out = kd.melodic_passages(y, sr)
     for x in out:
@@ -204,8 +217,8 @@ def api_key_passages(tid: int) -> dict:
 
 
 def api_key_passage(body: dict) -> dict:
-    """{id, start, end} : tonalité du passage choisi (secondes)."""
-    t, p, kd = _track_audio(int(body["id"]))
+    """{id, start, end, path?} : tonalité du passage choisi (secondes) dans la version `path` (défaut : principale)."""
+    t, p, kd = _track_audio(int(body["id"]), body.get("path"))
     y, sr = kd.load_mono(p)
     try:
         return kd.passage_key(y, sr, float(body["start"]), float(body["end"]))
@@ -216,18 +229,20 @@ def api_key_passage(body: dict) -> dict:
 SEGMENT_MAX_S = 40
 
 
-def api_segment(tid: int, start: float = 0.0, dur: float = SEGMENT_MAX_S, whole: bool = False) -> tuple[bytes, float]:
+def api_segment(tid: int, start: float = 0.0, dur: float = SEGMENT_MAX_S, whole: bool = False,
+                path=None) -> tuple[bytes, float]:
     """Extrait audio (WAV 16 bits, ≤ 40 s) ou son entier (`whole=True`, sans limite de durée) du fichier principal
-    d'un son, pour l'éditeur de grille : il le joue avec un métronome calé à l'échantillon près. En mode « son
-    entier », renvoie tout le son décodé en stéréo à sa fréquence ; dans les deux cas, renvoie aussi la durée totale
-    du fichier décodé. Lecture seule ; le fichier vient de library.json, jamais de la requête."""
+    d'un son ou de la version `path`, pour l'éditeur de grille : il le joue avec un métronome calé à l'échantillon
+    près. En mode « son entier », renvoie tout le son décodé en stéréo à sa fréquence ; dans les deux cas, renvoie
+    aussi la durée totale du fichier décodé. Lecture seule ; le fichier vient de library.json, jamais de la requête."""
     import io
     import soundfile as sf
     with LOCK:
         t = find_track(load_lib(), tid)
-    p = Path(t.get("local_path") or "")
-    if not t.get("local_path") or not p.is_file():
-        raise ApiError("Ce son n'a pas de fichier local")
+    vp = _version_path(t, path)
+    p = Path(vp)
+    if not vp or not p.is_file():
+        raise ApiError("Ce son n'a pas de fichier local" if not path else "Cette version n'a plus de fichier")
     if whole:
         data, sr, total = _segment_whole(p)
     else:
@@ -342,21 +357,28 @@ def _segment_ffmpeg(p: Path, start: float, dur: float, why: Exception):
 
 
 def api_grid(body: dict) -> dict:
-    """Grille calée à la main dans l'éditeur : {id, bpm, inizio, battito} (temps du son décodé, voir keys.grid_raw)
-    ou {id, reset: true} pour revenir à l'analyse. Enregistrée dans library.json, attachée au fichier principal.
-    Avec « taguer les fichiers », le BPM remplace aussi celui du fichier (un fichier verrouillé n'empêche pas
-    l'enregistrement : l'erreur est signalée) ; la copie AIFF suit ; rekordbox.xml est réécrit."""
+    """Grille calée à la main dans l'éditeur : {id, bpm, inizio, battito, path?} (temps du son décodé, voir
+    keys.grid_raw) ou {id, reset: true, path?} pour revenir à l'analyse. `path` : la version à régler (défaut : la
+    principale), contrôlée comme une version du son. Enregistrée dans library.json, attachée à ce fichier (principale :
+    grid_manual ; autre version : version_data). Avec « taguer les fichiers », le BPM remplace aussi celui du fichier
+    (un fichier verrouillé n'empêche pas l'enregistrement : l'erreur est signalée) ; la copie AIFF suit ; rekordbox.xml
+    est réécrit."""
     require_idle()
     cfg = load_config()
     tag_error = None
     with LOCK:
         lib = load_lib()
         t = find_track(lib, int(body["id"]))
-        p = Path(t.get("local_path") or "")
-        if not t.get("local_path") or not p.is_file():
-            raise ApiError("Ce son n'a pas de fichier local")
+        vp = _version_path(t, body.get("path"))
+        p = Path(vp)
+        if not vp or not p.is_file():
+            raise ApiError("Ce son n'a pas de fichier local" if not body.get("path") else "Cette version n'a plus de fichier")
+        main = not t.get("local_path") or norm_path(vp) == norm_path(t["local_path"])
         if body.get("reset"):
-            t["grid_manual"] = None
+            if main:
+                t["grid_manual"] = None
+            else:
+                versions.set_grid(t, vp, None)
         else:
             try:
                 bpm, first, beat = float(body["bpm"]), float(body["inizio"]), int(body.get("battito") or 1)
@@ -364,15 +386,20 @@ def api_grid(body: dict) -> dict:
                 raise ApiError("Grille invalide")
             if not (40 <= bpm <= 300) or not (0 <= first < 60 / bpm + 0.001) or beat not in (1, 2, 3, 4):
                 raise ApiError("Grille invalide : BPM entre 40 et 300, premier temps dans la première mesure")
-            t["grid_manual"] = {"bpm": round(bpm, 3), "inizio": round(first, 4), "battito": beat, "sure": True,
-                                "file": norm_path(p), "at": now_iso()}
+            g = {"bpm": round(bpm, 3), "inizio": round(first, 4), "battito": beat, "sure": True,
+                 "file": norm_path(p), "at": now_iso()}
+            if main:
+                t["grid_manual"] = g
+            else:
+                versions.set_grid(t, vp, g)
         if keys.rb_grid(p):  # calée ici ou « Revenir à l'analyse » : remplace une grille reprise de rekordbox
             keys.rb_update(p, grid=None)
         g = keys.grid(p, keys.manual_grid(t, p))
         if g and cfg.get("write_tags") and within(p, [cfg["tracks_dir"]]):
             try:
                 write_key_bpm(p, t, bpm=bpm_text(float(g["bpm"])))  # crée les tags d'un fichier qui n'en a pas
-                t["file"] = probe_audio(p, t.get("duration"), cfg["lq_kbps"])
+                if main:
+                    t["file"] = probe_audio(p, t.get("duration"), cfg["lq_kbps"])
             except Exception as e:  # fichier ouvert dans rekordbox… : la grille est quand même enregistrée
                 tag_error = str(e)
                 log(f"⚠ BPM non écrit dans {p.name} : {e}")
@@ -384,21 +411,30 @@ def api_grid(body: dict) -> dict:
         derive(t)
         save_lib(lib)
         export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
-    log(f"Grille de « {t.get('title')} » : " + ("celle de l'analyse" if body.get("reset") else
-        f"calée à la main ({t['grid_manual']['bpm']:g} BPM, premier temps à {t['grid_manual']['inizio'] * 1000:.0f} ms)"))
+    where = "" if main else f" (version {versions.name_of(t, vp) or p.name})"
+    log(f"Grille de « {t.get('title')} »{where} : " + ("celle de l'analyse" if body.get("reset") else
+        f"calée à la main ({t['grid_manual']['bpm']:g} BPM, premier temps à {t['grid_manual']['inizio'] * 1000:.0f} ms)"
+        if main else f"calée à la main ({float(body['bpm']):g} BPM, premier temps à {float(body['inizio']) * 1000:.0f} ms)"))
     return {"ok": True, "track": track_view(t, cfg), "tag_error": tag_error}  # enregistré : hors du verrou
 
 
-def _set_key(lib, cfg, t, camelot) -> None:
-    """Tonalité corrigée à la main (None = revenir à l'analyse). Avec « taguer les fichiers », elle remplace aussi
-    la tonalité écrite dans le fichier principal (et sa copie du dossier AIFF suit)."""
+def _set_key(lib, cfg, t, camelot, path=None) -> str:
+    """Tonalité corrigée à la main (None = revenir à l'analyse) pour la version `path` du son `t` (défaut : la
+    principale). La correction est attachée à ce fichier : key_manual pour la principale, version_data pour une autre
+    version. Avec « taguer les fichiers », elle remplace aussi la tonalité écrite dans ce fichier (et sa copie du
+    dossier AIFF suit). Renvoie le chemin du fichier réglé."""
     if camelot is not None and camelot not in keys.CAMELOT:
         raise ApiError("Tonalité invalide")
-    t["key_manual"] = camelot
-    if t.get("local_path") and (keys.rb_entry(t["local_path"]) or {}).get("key"):
-        keys.rb_update(t["local_path"], key=None)  # ton choix ici remplace la tonalité reprise de rekordbox
-    name = keys.classic(camelot or (keys.cached(t["local_path"]) or {}).get("camelot")) if t.get("local_path") else None
-    p = Path(t["local_path"]) if t.get("local_path") else None
+    vp = _version_path(t, path)
+    p = Path(vp) if vp else None
+    main = bool(vp) and (not t.get("local_path") or norm_path(vp) == norm_path(t["local_path"]))
+    if main:
+        t["key_manual"] = camelot
+    elif vp:
+        versions.set_key(t, vp, camelot)
+    if p and (keys.rb_entry(p) or {}).get("key"):
+        keys.rb_update(p, key=None)  # ton choix ici remplace la tonalité reprise de rekordbox
+    name = keys.classic(camelot or (keys.cached(p) or {}).get("camelot")) if p else None
     if name and p and p.is_file() and cfg.get("write_tags") and within(p, [cfg["tracks_dir"]]):
         try:
             cover, mime = cover_of(t)
@@ -406,7 +442,8 @@ def _set_key(lib, cfg, t, camelot) -> None:
             tag_file(p, t, title, cover, mime, name)  # pas encore de tag : on l'ajoute avec la tonalité
             if set_key_tag(p, name) == "ok":
                 log(f"Tonalité {name} écrite dans {p.name}")
-            t["file"] = probe_audio(p, t.get("duration"), cfg["lq_kbps"])
+            if main:
+                t["file"] = probe_audio(p, t.get("duration"), cfg["lq_kbps"])
         except Exception as e:
             log(f"⚠ tonalité non écrite dans {p.name} : {e}")
     if cfg.get("aiff_enabled") and t.get("local_path"):
@@ -414,6 +451,7 @@ def _set_key(lib, cfg, t, camelot) -> None:
             mirror_track(t, cfg, mirror_taken(lib, t))
         except Exception as e:
             log(f"⚠ dossier AIFF non mis à jour : {e}")
+    return vp
 
 
 def api_track(body: dict) -> dict:
@@ -438,12 +476,13 @@ def api_track(body: dict) -> dict:
             log(f"Retiré de ta liste : {t.get('name')} (fichier conservé)")
             return {"ok": True, "forgotten": gone}
         if "key" in body:  # tonalité corrigée à la main ; null = revenir à l'analyse
-            _set_key(lib, cfg, t, body["key"] or None)
+            vp = _set_key(lib, cfg, t, body["key"] or None, body.get("path"))
             derive(t)
             save_lib(lib)
             export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
-            log(f"Tonalité de « {t.get('title')} » : " + (f"{keys.classic(t['key_manual'])} ({t['key_manual']}), "
-                                                            f"corrigée à la main" if t["key_manual"] else "celle de l'analyse"))
+            where = "" if not body.get("path") else f" ({versions.name_of(t, vp) or Path(vp).name})"
+            log(f"Tonalité de « {t.get('title')} »{where} : " + (f"{keys.classic(body['key'])} ({body['key']}), "
+                                                                    "corrigée à la main" if body.get("key") else "celle de l'analyse"))
         else:
             if "notes" in body:
                 t["notes"] = str(body["notes"])[:4000]
@@ -664,23 +703,10 @@ def _grid_carry(t: dict, old, new, cache: dict | None = None) -> dict | None | b
     return {**gm, "inizio": round(first, 4), "battito": beat, "file": norm_path(new), "from_file": Path(old).name}
 
 
-def _grid_follow(t: dict, old, new, giver: dict | None = None, cache: dict | None = None) -> str | None:
-    """Applique la grille calée à la main quand `t` passe de `old` à `new` : celle que `giver` avait calée sur ce
-    fichier même (« Prendre » : elle suit le fichier, sans décalage), sinon la sienne si elle peut suivre (voir
-    _grid_carry). Renvoie "suit", "perdue" (gardée dans library.json, mais elle ne s'applique plus) ou None."""
-    g = (giver or {}).get("grid_manual")
-    if g and g.get("file") == norm_path(new):
-        t["grid_manual"] = {**g, "from_track": giver.get("title")}
-        return "suit"
-    c = _grid_carry(t, old, new, cache)
-    if c:
-        t["grid_manual"] = c
-        return "suit"
-    return "perdue" if c is False else None
-
-
 def _grid_preview(t: dict, old, new, giver: dict | None = None, cache: dict | None = None) -> str | None:
-    """Comme _grid_follow, sans rien modifier (aperçu de l'écran Doublons)."""
+    """Ce que deviendrait la grille calée à la main quand `t` passe de `old` à `new`, sans rien modifier : celle que
+    `giver` avait calée sur ce fichier même (« Prendre » : elle suit le fichier, sans décalage), sinon la sienne si
+    elle peut suivre (voir _grid_carry). "suit", "perdue" ou None."""
     g = (giver or {}).get("grid_manual")
     if g and g.get("file") == norm_path(new):
         return "suit"
@@ -728,11 +754,10 @@ def api_link(body: dict) -> dict:
             new_main = next((a for a in alts if norm_path(a) == p), None)
             if not new_main:
                 raise ApiError("Ce fichier n'est pas une autre version de ce son")
-            if t.get("local_path"):
-                grid = _grid_follow(t, t["local_path"], new_main)
-            # sans fichier principal (pris par un autre son) : cette version le devient, comme à la synchro
+            versions.demote(t, t.get("local_path"))  # ses corrections restent attachées à son fichier (autre version)
             t["alt_paths"] = [a for a in alts if a != new_main] + ([t["local_path"]] if t.get("local_path") else [])
             t["local_path"] = new_main
+            versions.promote(t, new_main)  # les corrections de ce fichier deviennent celles de la principale
             t["match"] = {"method": "manual", "at": now_iso()}
         elif path:
             p = Path(path)
@@ -747,12 +772,26 @@ def api_link(body: dict) -> dict:
                     t["alt_paths"] = [*(t.get("alt_paths") or []), str(p)]
             else:
                 previous = t.get("local_path")
+                # même mix dans un autre fichier : la grille calée à la main peut suivre (calculée avant l'échange)
+                carry = _grid_carry(t, previous, p) if previous and norm_path(previous) != norm_path(p) else None
                 n_alts = len(t.get("alt_paths") or [])
+                versions.demote(t, previous)  # les corrections de l'ancien fichier restent les siennes
                 lost = _unlink_path_everywhere(lib, p, keep=t, adopt_alts=bool(body.get("take_alts")))
+                giver = lost[0] if lost else None
+                giver_grid = (giver or {}).get("grid_manual")
+                giver_grid = giver_grid if giver_grid and giver_grid.get("file") == norm_path(p) else None
                 t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) != norm_path(p)]
-                grid = _grid_follow(t, previous, p, giver=lost[0] if lost else None)
                 _mark_replaced(t, previous, p)
                 t["local_path"] = str(p)
+                versions.promote(t, p)  # ses corrections (reprises avec le fichier) deviennent celles de la principale
+                if not t.get("grid_manual") and giver_grid:
+                    t["grid_manual"] = {**giver_grid, "from_track": giver.get("title")}
+                    grid = "suit"
+                elif not t.get("grid_manual") and isinstance(carry, dict):
+                    t["grid_manual"] = carry
+                    grid = "suit"
+                elif not t.get("grid_manual") and carry is False:
+                    grid = "perdue"
                 t["match"] = {"method": "manual", "at": now_iso()}
                 adopted = len(t["alt_paths"]) - n_alts
                 # deux uploads du même morceau portent souvent le même titre : l'uploader les distingue
@@ -765,6 +804,7 @@ def api_link(body: dict) -> dict:
                         + {"suit": ", grille calée à la main reportée", "perdue": " · ⚠ la grille calée à la main ne suit pas"
                            " (calage différent ou pas encore analysé) : recale-la"}.get(grid, ""))
         else:  # délié : ses autres versions repartent avec lui dans Fichiers non liés
+            versions.demote(t, t.get("local_path"))  # ses corrections partent avec lui
             t["local_path"], t["alt_paths"] = None, []
             t["match"] = {"method": "unlinked", "at": now_iso()}
         _after_change(lib, cfg, t)
@@ -927,10 +967,19 @@ def api_dedupe_versions(body: dict) -> dict:
             ds = [d["path"] for d in g["gone"]]
             gone = {norm_path(p) for p in ds}
             swap = norm_path(keep) != norm_path(t["local_path"])
+            old_main, old_key = t.get("local_path"), t.get("key_manual")
+            carry = _grid_carry(t, old_main, keep) if swap else None  # calculée avant l'échange
+            if swap:
+                versions.demote(t, old_main)  # ses corrections restent attachées à l'ancien fichier (mis de côté)
             t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) not in gone | {norm_path(keep)}]
             if swap:  # le meilleur fichier devient le principal ; l'ancien principal est mis de côté
-                g["grid_result"] = _grid_follow(t, t["local_path"], keep)  # grille calée à la main : suit si c'est sûr
                 t["local_path"], t["match"] = keep, {"method": "manual", "at": now_iso()}
+                versions.promote(t, keep)  # les corrections de ce fichier deviennent celles de la principale
+                if not t.get("grid_manual") and isinstance(carry, dict):
+                    t["grid_manual"] = carry  # même mix dans un autre fichier : elle suit si c'est sûr
+                if not t.get("key_manual") and old_key:
+                    t["key_manual"] = old_key  # même mix : la tonalité corrigée vaut pour ce fichier aussi
+                g["grid_result"] = "suit" if t.get("grid_manual") else "perdue" if carry is False else None
                 t["file"] = probe_audio(Path(keep), t.get("duration"), cfg["lq_kbps"])
             t["alt_rejected"] = list({*(t.get("alt_rejected") or []), *ds})
             for p in ds:
@@ -1193,7 +1242,9 @@ def api_import(body: dict) -> dict:
         previous = t.get("local_path")
         try:
             _mark_replaced(t, previous, dest)
+            versions.demote(t, previous)  # les corrections de l'ancien fichier ne passent pas à celui importé
             t["local_path"] = str(dest)
+            versions.promote(t, dest)
             t["match"] = {"method": "import", "at": now_iso(), "original_filename": original,
                           **({"source": source} if source else {})}
             _after_change(lib, cfg, t)

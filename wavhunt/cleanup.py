@@ -310,8 +310,9 @@ def duplicate_of(f: dict, lib: dict, cfg: dict, best: tuple, cache: dict | None 
         return None  # le son n'a plus de fichier : ce fichier-là n'est pas un doublon, c'est peut-être le seul
     if n in {norm_path(p) for p in t.get("not_dup") or []}:
         return None  # « Pas un doublon » : même durée, autre mix
-    if any((x.get("grid_manual") or {}).get("file") == n for x in lib["tracks"]):
-        return None  # une grille calée à la main est enregistrée sur ce fichier
+    if any((x.get("grid_manual") or {}).get("file") == n or versions.typed_grid(x, n) or versions.typed_key(x, n)
+           for x in lib["tracks"]):
+        return None  # une grille ou une tonalité corrigée à la main est enregistrée sur ce fichier (version quelconque)
     keep = {"path": main, **media(main, cfg, cache)}
     fd = f.get("duration")
     if not (keep["duration"] and fd and abs(keep["duration"] - fd) < SAME_MIX_S):

@@ -71,7 +71,7 @@ function renderDrawer(id, path) {
       : `${t.missing_file ? `<p class="bad">Fichier introuvable : <span class="path">${esc(t.missing_file)}</span></p>` : '<p class="muted">Pas encore de fichier.</p>'}`}
     </section>
     ${versionsSection(t)}
-    ${t.local_path ? keySection(t) : ""}
+    ${(cur?.path || t.local_path) ? keySection(t, cur) : ""}
 
     <section class="d-sec"><h3>Infos</h3>
       <dl class="meta">
@@ -98,8 +98,8 @@ function renderDrawer(id, path) {
   d.hidden = false;
   $("#notes").addEventListener("change", e => update(t.id, {notes: e.target.value}, "Note enregistrée"));
   $$("#drawer .mix-in").forEach(wireMix);
-  $("#keySel")?.addEventListener("change", e => setKey(t.id, e.target.value || null));
-  wirePassage(t);
+  $("#keySel")?.addEventListener("change", e => setKey(t.id, e.target.value || null, cur?.path || null));
+  wirePassage(t, cur);
   $("#ign").addEventListener("change", e => update(t.id, {ignored: e.target.checked}));
   $("#want")?.addEventListener("change", e => setWanted(t.id, e.target.checked));
   $$("tr.sel").forEach(r => r.classList.remove("sel"));
@@ -163,9 +163,11 @@ async function notVersion(id, path) {
   await act(() => api("/api/not-version", {id, path, preview: false}), "Sorti des versions : le fichier est dans Fichiers non liés");
 }
 
-/* ── tonalité : affichage, origine, correction à la main ── */
-function keySection(t) {
-  const k = t.key, ks = LIB.keys || {};
+/* ── tonalité : affichage, origine, correction à la main ──
+   `cur` : la version ouverte dans la fiche (null : la principale) : tonalité, grille et correction portent sur elle. */
+function keySection(t, cur = null) {
+  const vp = cur ? cur.path : t.local_path;
+  const k = cur ? cur.key : t.key, ks = LIB.keys || {};
   let info;
   if (!k) info = ks.unavailable ? `<p class="muted">Analyse indisponible : ${esc(ks.unavailable)}.</p>`
     : !ks.enabled ? '<p class="muted">Analyse désactivée (Paramètres › rekordbox).</p>' : '<p class="muted">Pas encore analysé : l\'analyse tourne en tâche de fond.</p>';
@@ -173,23 +175,23 @@ function keySection(t) {
   else if (k.src === "manual" || k.src === "rekordbox") info = `<p class="muted">${k.src === "manual" ? "Corrigée à la main" : "Reprise de rekordbox"}${k.auto ? ` · l'analyse donnait ${esc(fmtKey(k.auto))} (${esc(keyClassic(k.auto))})` : ""}.</p>`;
   else info = `<p class="${keyUnsure(k) ? "warn" : "muted"}">Analyse OpenKeyScan · confiance ${Math.round(k.conf * 100)} %${keyUnsure(k)
       ? ` : <b>incertaine</b>, vérifie à l'oreille. 2e choix : ${esc(fmtKey(k.second))} (${esc(keyClassic(k.second))}).` : "."}</p>`;
-  const tagNote = k?.tag && k.tag !== k.camelot ? `<p class="muted">Le fichier contenait déjà une tonalité : <b>${esc(fmtKey(k.tag))}</b> (${esc(keyClassic(k.tag))}), écrite par l'artiste, le label ou un autre logiciel. <button class="btn sm" data-key-use="${esc(k.tag)}" data-id="${t.id}">Utiliser celle-ci</button></p>` : "";
+  const tagNote = k?.tag && k.tag !== k.camelot ? `<p class="muted">Le fichier contenait déjà une tonalité : <b>${esc(fmtKey(k.tag))}</b> (${esc(keyClassic(k.tag))}), écrite par l'artiste, le label ou un autre logiciel. <button class="btn sm" data-key-use="${esc(k.tag)}" data-id="${t.id}" data-path="${esc(vp || "")}">Utiliser celle-ci</button></p>` : "";
   const chosen = k?.src === "manual" || k?.src === "rekordbox";  // corrigée ici ou reprise de rekordbox
   const opt = c => `<option value="${c}" ${chosen && k.camelot === c ? "selected" : ""}>${esc(fmtKey(c))}${LIB.config.key_notation === "classic" ? ` · ${c}` : ` · ${keyClassic(c)}`}</option>`;
-  const alts = (t.versions || []).filter(v => !v.main && v.key?.camelot);  // tonalité des autres versions
-  const g = t.grid;
+  const alts = (t.versions || []).filter(v => v.path !== vp && v.key?.camelot);  // tonalité des autres versions
+  const g = cur ? cur.grid : t.grid, gAuto = cur ? cur.grid_auto : t.grid_auto, gErr = cur ? cur.grid_error : t.grid_error;
   const sent = LIB.config.export_grid ? " Envoyée à rekordbox par rekordbox.xml." : "";
   const first = g ? `premier temps à <span class="num">${(g.inizio * 1000).toFixed(0)} ms</span> (temps ${g.battito} de la mesure)` : "";
-  const gridBtn = t.local_path && (g || t.grid_error) ? `<div class="btns" style="margin-top:10px"><button class="btn sm${g && g.sure ? "" : " btn-primary"}" data-grid="${t.id}">${ic("play", "sm")}${g && g.src === "manual" ? "Modifier la grille" : g && g.sure ? "Vérifier la grille à l'écoute" : "Caler la grille à l'écoute"}</button></div>` : "";
+  const gridBtn = vp && (g || gErr) ? `<div class="btns" style="margin-top:10px"><button class="btn sm${g && g.sure ? "" : " btn-primary"}" data-grid="${t.id}" data-grid-path="${esc(vp)}">${ic("play", "sm")}${g && g.src === "manual" ? "Modifier la grille" : g && g.sure ? "Vérifier la grille à l'écoute" : "Caler la grille à l'écoute"}</button></div>` : "";
   const tempo = g ? `<dl class="meta" style="margin-top:14px">
       <dt>BPM</dt><dd><b class="num" style="color:var(--fg);font-size:14px">${esc(fmtBpm(g.bpm))}</b></dd>
       <dt>Grille</dt><dd>${g.src === "manual" || g.src === "rekordbox"
-        ? `<b>${g.src === "manual" ? "calée à la main" : "reprise de rekordbox"}</b> : ${first}${g.markers > 1 ? `, ${g.markers} marqueurs (tempo qui change)` : ""}.${t.grid_auto ? ` L'analyse donnait ${esc(fmtBpm(t.grid_auto.bpm))} BPM.` : ""}${g.src === "rekordbox" ? " Renvoyée telle quelle par rekordbox.xml." : sent}`
+        ? `<b>${g.src === "manual" ? "calée à la main" : "reprise de rekordbox"}</b> : ${first}${g.markers > 1 ? `, ${g.markers} marqueurs (tempo qui change)` : ""}.${gAuto ? ` L'analyse donnait ${esc(fmtBpm(gAuto.bpm))} BPM.` : ""}${g.src === "rekordbox" ? " Renvoyée telle quelle par rekordbox.xml." : sent}`
         : g.sure ? `calée sur le kick : ${first}, écart moyen <span class="num">${(g.res_ms ?? 0).toFixed(1)} ms</span>.${sent}`
         : `<span class="warn">kick pas assez régulier (écart moyen ${(g.res_ms ?? 0).toFixed(1)} ms) : la grille de rekordbox est gardée. Tu peux la caler toi-même à l'écoute.</span>`}</dd></dl>${gridBtn}`
-    : t.grid_error ? `<p class="muted">Grille : ${esc(t.grid_error)}.</p>${gridBtn}` : "";
+    : gErr ? `<p class="muted">Grille : ${esc(gErr)}.</p>${gridBtn}` : "";
   return `<section class="d-sec"><h3>Tonalité et tempo</h3>
-    <div class="key-row">${keyBadge(t.key, true)}${k?.camelot ? `<span class="num">${esc(keyAll(k.camelot))}</span>` : ""}</div>
+    <div class="key-row">${keyBadge(k, true)}${k?.camelot ? `<span class="num">${esc(keyAll(k.camelot))}</span>` : ""}</div>
     ${info}${tagNote}
     <label class="key-fix">Corriger <select id="keySel" aria-label="Corriger la tonalité">
       <option value="" ${!chosen ? "selected" : ""}>${k?.auto || (k?.src === "auto" && k.camelot) ? `Analyse (${esc(fmtKey(k.auto || k.camelot))})` : "Analyse automatique"}</option>
@@ -197,12 +199,12 @@ function keySection(t) {
       <optgroup label="Majeures (B)">${CAMELOT.slice(12).map(opt).join("")}</optgroup></select></label>
     ${alts.length ? `<div class="set-note">Autres versions : ${alts.map(v => `${esc(v.path.split(/[\\/]/).pop())} → <b>${esc(fmtKey(v.key.camelot))}</b>`).join(" · ")}</div>` : ""}
     ${tempo}
-    ${t.key && LIB.keys?.enabled && !LIB.keys.unavailable ? passageBlock(t) : ""}
+    ${k && LIB.keys?.enabled && !LIB.keys.unavailable ? passageBlock(t, cur) : ""}
   </section>`;
 }
-async function setKey(id, key) {
+async function setKey(id, key, path = null) {
   try {
-    const r = await api("/api/track", {id, key});
+    const r = await api("/api/track", {id, key, ...(path ? {path} : {})});
     Object.assign(BYID.get(id), r.track);
     renderRows(); if (OPEN === id) renderDrawer(id);
     toast(key ? `Tonalité corrigée : ${fmtKey(key)} (${keyClassic(key)})` : "Tonalité : retour à celle de l'analyse");
@@ -225,16 +227,18 @@ async function loadCandidates(id) {
   } catch (e) { box.innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
 }
 
-/* ── tonalité d'un passage : présélection de la mélodie, puis l'utilisateur ajuste sur la forme d'onde ── */
-let PSG = null;  // {id, passages, result, busy}
+/* ── tonalité d'un passage : présélection de la mélodie, puis l'utilisateur ajuste sur la forme d'onde ──
+   Comme le reste de la section : porte sur la version ouverte dans la fiche (`vp`). */
+let PSG = null;  // {id, path, passages, result, busy}
 const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 function parseMmss(v) {
   const m = String(v).trim().match(/^(?:(\d+):)?(\d+(?:[.,]\d+)?)$/);
   return m ? (+(m[1] || 0)) * 60 + parseFloat(m[2].replace(",", ".")) : NaN;
 }
-const psgSel = t => (SEL && SEL.id === t.id && SEL.path === t.local_path) ? SEL : null;  // passage du fichier principal
-function passageBlock(t) {
-  const ps = PSG?.id === t.id ? PSG : null, sel = psgSel(t), r = ps?.result;
+const psgSel = (t, vp = openPath(t)) => (SEL && SEL.id === t.id && SEL.path === vp) ? SEL : null;  // passage de ce fichier
+function passageBlock(t, cur = null) {
+  const vp = cur ? cur.path : t.local_path, k = cur ? cur.key : t.key;
+  const ps = PSG?.id === t.id && PSG.path === vp ? PSG : null, sel = psgSel(t, vp), r = ps?.result;
   const same = p => sel && Math.abs(sel.start - p.start) < 0.5 && Math.abs(sel.end - p.end) < 0.5;
   const list = (ps?.passages || []).map((p, i) => `<button class="psg-chip${same(p) ? " on" : ""}" data-psg-pick="${i}" title="${p.kick_free ? "Passage sans kick" : "Passage avec kick"} : clique pour le sélectionner">
       <span class="num">${mmss(p.start)} → ${mmss(p.end)}</span><small>${p.kick_free ? "sans kick" : "avec kick"}</small>${p.key ? `<b>${esc(fmtKey(p.key.camelot))}</b><small>${Math.round(p.key.confidence * 100)} %</small>` : ""}</button>`).join("");
@@ -242,7 +246,7 @@ function passageBlock(t) {
       <span class="key big" style="--kh:${(parseInt(r.camelot) - 1) * 30}"><i></i>${esc(fmtKey(r.camelot))}</span>
       <span class="num">${esc(keyAll(r.camelot))}</span>
       <span class="muted">${mmss(r.start)} → ${mmss(r.end)} · confiance ${Math.round(r.confidence * 100)} % · 2e choix ${esc(fmtKey(r.second))}</span>
-      ${t.key?.camelot === r.camelot ? '<span class="muted">= tonalité actuelle</span>' : `<button class="btn btn-primary sm" data-psg-use="${esc(r.camelot)}">Utiliser cette tonalité</button>`}</div>` : "";
+      ${k?.camelot === r.camelot ? '<span class="muted">= tonalité actuelle</span>' : `<button class="btn btn-primary sm" data-psg-use="${esc(r.camelot)}">Utiliser cette tonalité</button>`}</div>` : "";
   const findLbl = ps?.busy === "find" ? "Recherche…" : ps?.passages ? "Chercher à nouveau" : "Trouver la mélodie";
   return `<div class="passage" id="passage">
     <h4>Tonalité d'un passage</h4>
@@ -258,56 +262,58 @@ function passageBlock(t) {
     ${res}
   </div>`;
 }
-function wirePassage(t) {
+function wirePassage(t, cur = null) {
   const box = $("#passage");
   if (!box) return;
+  const vp = cur ? cur.path : t.local_path;
+  const qp = vp ? `&path=${encodeURIComponent(vp)}` : "";
   box.addEventListener("click", async e => {
     const b = e.target.closest("button");
     if (!b || b.disabled) return;
     const d = b.dataset;
     if ("psgFind" in d) {
-      PSG = {id: t.id, busy: "find", passages: PSG?.id === t.id ? PSG.passages : null};
-      renderDrawer(t.id);
+      PSG = {id: t.id, path: vp, busy: "find", passages: PSG?.id === t.id && PSG.path === vp ? PSG.passages : null};
+      renderDrawer(t.id, vp);
       try {
-        const r = await api(`/api/key-passages?id=${t.id}`);
-        PSG = {id: t.id, passages: r.passages, result: r.passages[0]?.key || null};
-        if (r.passages[0]) showPassage(t, r.passages[0]);
+        const r = await api(`/api/key-passages?id=${t.id}${qp}`);
+        PSG = {id: t.id, path: vp, passages: r.passages, result: r.passages[0]?.key || null};
+        if (r.passages[0]) showPassage(t, r.passages[0], false, vp);
         else toast("Aucun passage mélodique net trouvé : sélectionne-le à la main sur la forme d'onde", true);
-      } catch (err) { PSG = {id: t.id}; toast(err.message, true); }
-      if (OPEN === t.id) renderDrawer(t.id);
+      } catch (err) { PSG = {id: t.id, path: vp}; toast(err.message, true); }
+      if (OPEN === t.id) renderDrawer(t.id, vp);
     } else if ("psgPick" in d) {
       const p = PSG.passages[+d.psgPick];
       PSG.result = p.key || null;
-      showPassage(t, p);
-      renderDrawer(t.id);
+      showPassage(t, p, false, vp);
+      renderDrawer(t.id, vp);
     } else if ("psgPlay" in d) {
-      const sel = psgSel(t);
-      if (sel) showPassage(t, sel, true);
+      const sel = psgSel(t, vp);
+      if (sel) showPassage(t, sel, true, vp);
     } else if ("psgAnalyse" in d) {
-      const sel = psgSel(t);
+      const sel = psgSel(t, vp);
       if (!sel) return;
-      PSG = {...(PSG?.id === t.id ? PSG : {id: t.id}), busy: "analyse"};
-      renderDrawer(t.id);
-      try { PSG.result = await api("/api/key-passage", {id: t.id, start: sel.start, end: sel.end}); }
+      PSG = {...(PSG?.id === t.id && PSG.path === vp ? PSG : {id: t.id, path: vp}), busy: "analyse"};
+      renderDrawer(t.id, vp);
+      try { PSG.result = await api("/api/key-passage", {id: t.id, path: vp, start: sel.start, end: sel.end}); }
       catch (err) { toast(err.message, true); }
       PSG.busy = null;
-      if (OPEN === t.id) renderDrawer(t.id);
+      if (OPEN === t.id) renderDrawer(t.id, vp);
     } else if ("psgUse" in d) {
-      setKey(t.id, d.psgUse);
+      setKey(t.id, d.psgUse, cur ? cur.path : null);
     }
   });
   box.addEventListener("change", e => {
     if (!e.target.matches("#psgStart, #psgEnd")) return;
     const a = parseMmss($("#psgStart").value), b = parseMmss($("#psgEnd").value);
     if (!isFinite(a) || !isFinite(b) || b - a < 5) return toast("Passage : début et fin en m:ss, au moins 5 secondes d'écart", true);
-    if (PSG?.id === t.id) PSG.result = null;
-    showPassage(t, {start: a, end: b});
-    renderDrawer(t.id);
+    if (PSG?.id === t.id && PSG.path === vp) PSG.result = null;
+    showPassage(t, {start: a, end: b}, false, vp);
+    renderDrawer(t.id, vp);
   });
 }
 document.addEventListener("wh:selection", e => {  // passage choisi en glissant sur la forme d'onde : la fiche suit
   const sel = e.detail.sel;
   if (!sel || OPEN !== sel.id || e.detail.from !== "drag") return;
-  if (PSG?.id === sel.id) PSG.result = null;
+  if (PSG?.id === sel.id && PSG.path === sel.path) PSG.result = null;
   renderDrawer(sel.id);
 });
