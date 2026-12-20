@@ -1247,6 +1247,18 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+        # ── 01 : le même mix (±2 s) dans un autre fichier n'est pas rattaché comme autre version ────────
+        banc_main = audio(SONS / "Banc - Meme Mix.wav", 5)
+        banc_copy = audio(SONS / "Banc - Meme Mix (copie).wav", 5.5)
+        FakeSoundCloud.RAWS = [raw(909, "Banc - Meme Mix", 5)]
+        sync.SoundCloud = FakeSC10
+        sync.sync(download=False, covers=False)
+        tb = by_id(909)
+        check("01 : la synchro associe le fichier du son de la playlist et ne rattache pas le même mix (±2 s)",
+              (tb.get("local_path"), tb.get("alt_paths") or [],
+               banc_copy.name in {o["name"] for o in api.api_library()["orphans"]}),
+              (str(banc_main), [], True))
     finally:
         hors_sc.SoundCloud = old_hsc_sc
         sync.SoundCloud = old_sync_sc
