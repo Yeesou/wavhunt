@@ -402,6 +402,9 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
   Click or drag in the overview to bring the playhead there, to jump straight to the drop or the outro (during
   playback, the sound resumes from the new position; while the sound loads, the playhead stays where you put it
   instead of the first third); without a waveform (unreadable file) it shows a flat line and stays clickable.
+  At the keyboard, **Home**/**End** jump to the start/end of the sound and **PageUp**/**PageDown** move by one
+  wide view (about 16 bars); during playback the sound resumes from the new position (at the end, playback stops).
+  These keys do nothing while typing in a field.
   **Écouter** (or Space) plays from the playhead while the waveform scrolls under it; the metronome clicks are
   scheduled on the same Web Audio clock in sliding windows of about one second, so they stay on the beat for the
   whole sound (even several minutes). With **en boucle** ticked, playback loops over 16 beats (4 bars) from where it
@@ -624,11 +627,11 @@ share one global scope, and `app.js` starts the app. A change shows up the next 
 ### Browser recette of the grid editor
 
 `node tests/test_grid_ui.mjs` plays the grid editor's key scenarios in headless Chrome: loading fixtures, the
-waveform and overview, playback and its Web Audio graph, Son/Métronome volumes, tap tempo, BPM typing during playback,
-placing beat 1, saving and closing. It requires Google Chrome (found in the usual install locations; set `CHROME_PATH`
-to `chrome.exe` if yours is elsewhere), Python with Wavhunt's dependencies (`soundfile` writes the FLAC fixture; MP3
-is generated when an encoder is available, otherwise reported as `SKIP` and never counted as a pass) and Node 22 or
-newer. There is nothing to install with npm.
+waveform and overview, keyboard playhead movement, playback and its Web Audio graph, Son/Métronome volumes,
+tap tempo, BPM typing during playback, placing beat 1, saving and closing. It requires Google Chrome (found in the
+usual install locations; set `CHROME_PATH` to `chrome.exe` if yours is elsewhere), Python with Wavhunt's dependencies
+(`soundfile` writes the FLAC fixture; MP3 is generated when an encoder is available, otherwise reported as `SKIP` and
+never counted as a pass) and Node 22 or newer. There is nothing to install with npm.
 
 The script creates a throwaway folder, starts `python manager.py serve` on a free port with `WAVHUNT_DATA` pointing to
 it, generates its own WAV 44.1 kHz / 48 kHz, FLAC and optional MP3 fixtures there, and drives a temporary Chrome profile

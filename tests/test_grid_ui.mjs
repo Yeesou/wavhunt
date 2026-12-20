@@ -1,6 +1,7 @@
 /* Recette navigateur de l'éditeur de grille : lance Wavhunt sur des données jetables et Chrome headless via
-   tests/ui/harness.mjs, puis exerce les parcours clés (navigation, lecture Web Audio, volumes, tap tempo, saisie BPM,
-   temps 1, sauvegarde) avec de vrais événements souris et clavier. Aucune donnée réelle n'est utilisée.
+   tests/ui/harness.mjs, puis exerce les parcours clés (navigation, déplacement clavier, lecture Web Audio, volumes,
+   tap tempo, saisie BPM, temps 1, sauvegarde) avec de vrais événements souris et clavier. Aucune donnée réelle n'est
+   utilisée.
 
        node tests/test_grid_ui.mjs
 
@@ -263,6 +264,39 @@ try {
         st.bpm === baseGrid.bpm && st.inizio === baseGrid.inizio,
         JSON.stringify({headBeforeClick, head: st.playhead, snap: st.snap}));
 
+  console.log("\n== Déplacement clavier de la tête de lecture ==");
+  await page.key("End", "End", 35);
+  await sleep(120);
+  st = await state();
+  near(st.playhead, st.dur, 0.01, "Fin amène la tête à la fin du son");
+  await page.key("Home", "Home", 36);
+  await sleep(120);
+  st = await state();
+  near(st.playhead, 0, 0.01, "Origine ramène la tête au début");
+  const wideStep = 16 * 4 * 60 / st.bpm;  // vue large : 16 mesures de 4 temps
+  await page.key("PageDown", "PageDown", 34);
+  await sleep(120);
+  st = await state();
+  near(st.playhead, wideStep, 0.01, "Page suivante avance d'une vue large");
+  near((st.view.a + st.view.b) / 2, st.playhead, 1e-9, "Page suivante recentre la vue sur la tête");
+  await page.key("PageUp", "PageUp", 33);
+  await sleep(120);
+  st = await state();
+  near(st.playhead, 0, 0.01, "Page précédente recule d'une vue large");
+  check("déplacement clavier : grille intacte",
+        st.dirty === false && st.history === 0 && st.bpm === baseGrid.bpm && st.inizio === baseGrid.inizio &&
+        st.battito === baseGrid.battito,
+        JSON.stringify({snap: st.snap, baseGrid, history: st.history, dirty: st.dirty}));
+  await page.evalv(`document.querySelector("#geBpm").focus()`);
+  const headInField = (await state()).playhead;
+  await page.key("PageDown", "PageDown", 34);
+  await sleep(120);
+  st = await state();
+  check("touches de déplacement ignorées dans un champ de saisie",
+        st.playhead === headInField && st.active === "geBpm",
+        JSON.stringify({headInField, head: st.playhead, active: st.active}));
+  await page.evalv(`document.querySelector("#gePlay").focus()`);
+
   console.log("\n== Lecture Web Audio, volumes en direct, indépendance et persistance ==");
   st = await state();
   check("gains Son et Métronome distincts à 80 % par défaut pour l'AudioContext du son",
@@ -291,6 +325,32 @@ try {
         graph1.clickCount > 0 && graph1.allClicksToEnv && graph1.allEnvsToMet &&
         graph1.anyEnvToDest === false && graph1.anyClickDirectDest === false && graph1.metToDest === true,
         JSON.stringify(graph1));
+  const kbPlay = await state();
+  const kbStep = 16 * 4 * 60 / kbPlay.bpm;
+  await page.key("PageDown", "PageDown", 34);
+  await waitPlaying();
+  st = await state();
+  const kbTarget = kbPlay.playhead + kbStep;
+  check("Page suivante pendant la lecture : la tête saute d'une vue large et la lecture reprend",
+        st.playing === true && st.playT0 > kbPlay.playT0 && Math.abs(st.playhead - kbTarget) < 1.2 &&
+        st.playLabel.includes("Arrêter"),
+        JSON.stringify({before: kbPlay.playhead, after: st.playhead, target: kbTarget, t0: [kbPlay.playT0, st.playT0], playing: st.playing}));
+  const beforeHome = await state();
+  await page.key("Home", "Home", 36);
+  await waitPlaying();
+  st = await state();
+  check("Origine pendant la lecture : retour au début et lecture reprise",
+        st.playing === true && st.playT0 > beforeHome.playT0 && st.playhead < 0.8,
+        JSON.stringify({before: beforeHome.playhead, after: st.playhead, t0: [beforeHome.playT0, st.playT0], playing: st.playing}));
+  await page.key("End", "End", 35);
+  await sleep(120);
+  st = await state();
+  check("Fin pendant la lecture : tête à la fin du son, lecture arrêtée",
+        st.playing === false && Math.abs(st.playhead - st.dur) < 0.01 && st.playLabel.includes("Écouter"),
+        JSON.stringify({playing: st.playing, head: st.playhead, dur: st.dur, label: st.playLabel}));
+  await scrollTo("#gePlay");
+  await page.click("#gePlay", {settle: 40});
+  await waitPlaying();
   await page.evalv(`window.__volRefs = {src: GE.play.src, t0: GE.play.t0, sound: gridNodes.sound, met: gridNodes.metronome, click: GE.play.clicks[0]}; true`);
 
   await page.evalv(`document.querySelector("#geVolMetro").focus()`);
@@ -358,6 +418,10 @@ try {
   st = await state();
   check("Arrêter coupe la lecture de l'éditeur", st.playing === false, JSON.stringify({playing: st.playing}));
   await closeEditor();
+  await page.key("PageDown", "PageDown", 34);
+  st = await state();
+  check("éditeur fermé : les touches de déplacement ne font rien",
+        st.open === 0 && !st.id, JSON.stringify({open: st.open, id: st.id}));
 
   await reloadApp();
   st = await state();
