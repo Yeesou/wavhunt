@@ -6,7 +6,10 @@
    glisser l'onde reste possible). « Écouter » (ou Espace) joue depuis la tête de lecture, l'onde défile sous elle ; le
    métronome est programmé sur la même horloge Web Audio par fenêtres glissantes d'environ 1 s, et reboucle sur
    16 temps quand « en boucle » est coché : si la grille est juste, chaque clic tombe pile sur le kick ; sinon on
-   entend un « flam ». Une modification de la grille pendant la lecture reprogramme les clics à venir.
+   entend un « flam ». Une modification de la grille pendant la lecture reprogramme les clics à venir. Dans la carte
+   BPM, TAP (ou la touche T hors saisie dans un champ) tape le tempo : moyenne de la série, appliquée dès le 4e tap
+   arrondie au dixième et ancrée sur la tête de lecture, série relancée après 2 s sans tap, une seule annulation par
+   série.
    Au-dessus, la vue d'ensemble montre le son entier avec la forme d'onde servie au lecteur (même rendu, tous formats ;
    un trait si elle n'est pas disponible), la tête de lecture et la zone affichée par l'onde zoomée ; un clic ou un
    glisser dedans y amène la tête de lecture (pendant la lecture, le son reprend depuis la nouvelle position).
@@ -27,9 +30,11 @@ const GRID_CLICK_TICK = 250;     // période de programmation (ms)
 let GE = null;               // état de l'éditeur
 let gridCtx = null;          // AudioContext (réutilisé)
 let gridDrag = null;         // glisser en cours sur l'onde
+let gridTapTimer = 0;        // fin de la série de taps après 2 s sans tap
 
 function openGrid(t) {
   gridStop();
+  clearTimeout(gridTapTimer); gridTapTimer = 0;
   const g = t.grid || t.grid_auto;
   const dur = t.file?.duration || t.duration || 0;
   GE = {t, model: new GridModel({bpm: g?.bpm || 150, inizio: g?.inizio || 0, battito: g?.battito || 1}),
@@ -41,7 +46,7 @@ function openGrid(t) {
     <div class="dlg-head"><div><h2 id="gridDlgT">Caler la grille</h2>
       <div class="dlg-file">${ic("disc", "sm")}<b>${esc(t.artist)} - ${esc(t.title)}</b><span class="num" id="geSrc"></span></div></div>
       <button class="btn-icon" data-ge="close" aria-label="Fermer (Échap)">${ic("x")}</button></div>
-    <p class="ge-help"><b>Écouter</b> (ou <kbd>Espace</kbd>) joue depuis la tête de lecture ; l'onde défile dessous. <kbd>En boucle</kbd> reboucle sur 4 mesures (16 temps) à partir du départ, sinon la lecture va jusqu'à la fin du son. Si la grille est juste, chaque clic tombe <b>pile sur le kick</b>. <b>Glisse l'onde</b> (à gauche : avance, à droite : recule) pour te déplacer sur tout le son, même pendant la lecture : le son se coupe pendant le glisser et reprend au relâchement depuis la nouvelle position. La <b>vue d'ensemble</b>, en haut, montre le son entier : la ligne blanche est la tête de lecture, et le cadre de la zone affichée entoure la partie du son montrée en dessous. <b>Clique ou glisse dedans</b> pour y amener la tête de lecture (pendant la lecture, elle reprend depuis là). <b>Molette</b> : zoom autour de la tête de lecture, <b>Vue large</b> : ≈ 16 mesures, <b>Loupe</b> : 2 temps. Un clic sans glisser ne modifie jamais la grille, sauf avec <b>Placer le temps 1</b> armé : une ligne marquée « 1 » suit la souris sur l'onde et un clic pose le temps 1 exactement là, puis désarme le bouton (glisser l'onde reste possible ; <kbd>Échap</kbd> désarme d'abord). La carte <b>Calage</b> : <kbd>←</kbd> <kbd>→</kbd> décale la grille de 1 ms (<kbd>Maj</kbd> : 10 ms), <kbd>Alt</kbd>+clic sur un temps : en faire le temps 1, <kbd>Ctrl</kbd>+<kbd>Z</kbd> : annuler, <kbd>Échap</kbd> : désarmer ou fermer.</p>
+    <p class="ge-help"><b>Écouter</b> (ou <kbd>Espace</kbd>) joue depuis la tête de lecture ; l'onde défile dessous. <kbd>En boucle</kbd> reboucle sur 4 mesures (16 temps) à partir du départ, sinon la lecture va jusqu'à la fin du son. Si la grille est juste, chaque clic tombe <b>pile sur le kick</b>. <b>Glisse l'onde</b> (à gauche : avance, à droite : recule) pour te déplacer sur tout le son, même pendant la lecture : le son se coupe pendant le glisser et reprend au relâchement depuis la nouvelle position. La <b>vue d'ensemble</b>, en haut, montre le son entier : la ligne blanche est la tête de lecture, et le cadre de la zone affichée entoure la partie du son montrée en dessous. <b>Clique ou glisse dedans</b> pour y amener la tête de lecture (pendant la lecture, elle reprend depuis là). <b>Molette</b> : zoom autour de la tête de lecture, <b>Vue large</b> : ≈ 16 mesures, <b>Loupe</b> : 2 temps. Un clic sans glisser ne modifie jamais la grille, sauf avec <b>Placer le temps 1</b> armé : une ligne marquée « 1 » suit la souris sur l'onde et un clic pose le temps 1 exactement là, puis désarme le bouton (glisser l'onde reste possible ; <kbd>Échap</kbd> désarme d'abord). La carte <b>Calage</b> : <kbd>←</kbd> <kbd>→</kbd> décale la grille de 1 ms (<kbd>Maj</kbd> : 10 ms), <kbd>Alt</kbd>+clic sur un temps : en faire le temps 1, <kbd>Ctrl</kbd>+<kbd>Z</kbd> : annuler, <kbd>Échap</kbd> : désarmer ou fermer. Carte <b>BPM</b> : <b>TAP</b> ou <kbd>T</kbd> tape le tempo au rythme du son ; la moyenne des taps s'applique dès le 4e tap, arrondie au dixième et ancrée sur la tête de lecture, et la série repart après 2 s sans tap.</p>
     <div class="ge-ov" id="geOv" title="Vue d'ensemble : clique ou glisse pour amener la tête de lecture"><canvas id="geOvCv"></canvas></div>
     <div class="ge-wave"><canvas id="geCv"></canvas><div class="ge-load" id="geLoad">Chargement du son…</div></div>
     <div class="ge-zoom"><button class="btn sm" data-ge="wide">Vue large</button><button class="btn sm" data-ge="loupe">Loupe (2 temps)</button>
@@ -62,7 +67,9 @@ function openGrid(t) {
         <input type="number" id="geBpm" step="0.01" min="40" max="300" aria-label="BPM">
         <button class="btn sm" data-ge="b" data-d="0.01">+0,01</button>
         <button class="btn sm" data-ge="round" title="BPM entier (les DAW travaillent en BPM entiers)">Arrondir</button>
-        <button class="btn sm" data-ge="x" data-f="0.5">÷2</button><button class="btn sm" data-ge="x" data-f="2">×2</button></div>
+        <button class="btn sm" data-ge="x" data-f="0.5">÷2</button><button class="btn sm" data-ge="x" data-f="2">×2</button>
+        <button class="btn sm" data-ge="tap" id="geTap" title="Taper le tempo au rythme du son (touche T)">TAP</button>
+        <span class="num" id="geTapInfo" aria-live="polite"></span></div>
       <div class="ge-grp"><span class="ge-lbl">Temps 1</span>
         <button class="btn sm" data-ge="bar" data-d="-1" title="Le temps 1 de la mesure arrive un temps plus tôt">${ic("play", "sm flip")}un temps</button>
         <button class="btn sm" data-ge="bar" data-d="1" title="Le temps 1 de la mesure arrive un temps plus tard">un temps${ic("play", "sm")}</button>
@@ -158,6 +165,10 @@ function syncControls() {
   $("#geUndo").disabled = !m.canUndo;
   const place = $("#gePlace");
   if (place) place.setAttribute("aria-pressed", String(!!GE.armed));
+  const tc = m.tapCount, tb = m.tapBpm;
+  $("#geTapInfo").textContent = tc
+    ? `${tc} tap${tc > 1 ? "s" : ""}${tb != null ? ` · ${Number.isFinite(tb) ? tb.toFixed(1) : "—"} BPM` : ""}`
+    : "";
   $("#geMsg").textContent = GE.msg || "";
   $("#geWin").textContent = GE.buf && GE.view ? `${fmtDur(Math.max(0, GE.view.a))} → ${fmtDur(Math.min(GE.dur, GE.view.b))}` : "";
 }
@@ -425,9 +436,26 @@ function bpmOp(op) {  // BPM refusé ou inchangé : pas de changement d'état, s
   if (msg != null) GE.msg = msg;
   if (GE.model.history.length !== before) gridReplay(); else gridDraw();
 }
+function gridTap() {  // TAP / touche T : horodatage pris à l'appui, ancré sur la tête de lecture
+  if (!GE) return;
+  const m = GE.model, before = m.snapshot();
+  const msg = m.tap(performance.now(), gridAnchor());
+  if (msg != null) GE.msg = msg;
+  const after = m.snapshot();
+  const changed = after.bpm !== before.bpm || after.inizio !== before.inizio || after.battito !== before.battito;
+  if (changed) gridReplay(); else gridDraw();
+  clearTimeout(gridTapTimer);
+  gridTapTimer = setTimeout(() => {  // 2 s sans tap (marge du « plus de 2 s » du modèle) : la série s'efface
+    gridTapTimer = 0;
+    if (!GE) return;
+    GE.model.clearTaps();
+    gridDraw();
+  }, 2050);
+}
 function undoGrid() {
   const msg = GE.model.undo();
   if (msg == null) return;
+  clearTimeout(gridTapTimer); gridTapTimer = 0;
   GE.msg = msg;
   gridReplay();
 }
@@ -448,6 +476,7 @@ gridDlg.addEventListener("click", async e => {
   else if (act === "x") bpmOp(() => GE.model.scaleBpm(+d.f, gridAnchor()));
   else if (act === "bar") gridOp(() => GE.model.moveBeatOne(+d.d));
   else if (act === "place") gridTogglePlace();
+  else if (act === "tap") { if (e.detail === 0) gridTap(); }  // Entrée sur le bouton focalisé (le pointeur tape sur pointerdown)
   else if (act === "reset" && (GE.src0 === "auto" || GE.src0 === "none")) {  // rien d'enregistré : on revient juste à l'analyse
     GE.msg = GE.model.resetToAnalysis(GE.auto);
     gridReplay();
@@ -470,6 +499,11 @@ gridDlg.addEventListener("keydown", e => {
   const typing = /INPUT|SELECT|TEXTAREA/.test(e.target.tagName);
   if (GE && e.key === " " && !typing) { e.preventDefault(); if (!e.repeat) GE.play ? gridStop() : gridPlay(); return; }
   if (GE && !typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undoGrid(); return; }
+  if (GE && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "t" || e.key === "T")) {
+    e.preventDefault();
+    if (!e.repeat) gridTap();  // touche maintenue : un seul tap
+    return;
+  }
   if (!GE || typing || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
   e.preventDefault();
   const dlt = (e.key === "ArrowRight" ? 1 : -1) * (e.shiftKey ? 0.01 : 0.001);
@@ -479,6 +513,10 @@ gridDlg.addEventListener("keyup", e => {  // Espace = écoute partout : pas de c
   if (e.key === " " && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) e.preventDefault();
 });
 gridDlg.addEventListener("pointerdown", e => {
+  if (GE && e.target.closest?.('[data-ge="tap"]')) {  // TAP : horodatage à l'appui, pas au relâchement
+    if (e.button === 0) gridTap();
+    return;
+  }
   if (GE && e.target.id === "geOvCv" && e.button === 0) {  // vue d'ensemble : la tête de lecture va là, et suit le glisser
     const r = e.target.getBoundingClientRect();
     if (!r.width || !GE.dur) return;
@@ -554,6 +592,7 @@ new ResizeObserver(() => GE && gridDraw()).observe(gridDlg);
 
 function gridClose() {
   if (GE?.model.dirty && !confirm("Fermer sans enregistrer la grille modifiée ?")) return;
+  clearTimeout(gridTapTimer); gridTapTimer = 0;
   gridDrag = null;
   gridStop(); GE = null; gridDlg.close();
 }
@@ -565,6 +604,7 @@ async function gridSave(reset) {
   try {
     const r = await api("/api/grid", body);
     Object.assign(BYID.get(t.id), r.track);
+    clearTimeout(gridTapTimer); gridTapTimer = 0;
     gridDrag = null;
     gridStop(); GE = null; gridDlg.close();
     renderSide(); renderRows(); renderTodo(); if (OPEN === t.id) renderDrawer(t.id);

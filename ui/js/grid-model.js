@@ -2,11 +2,15 @@
    L'éditeur de grille ne fait que l'afficher et lui transmettre les gestes ; les tests le chargent dans node.
 
    État : bpm, inizio (temps d'un temps de référence, en secondes dans le son décodé), battito (numéro 1 à 4 de ce
-   temps de référence), historique des états pour Ctrl+Z. Chaque opération qui modifie la grille pousse l'état
-   précédent dans l'historique et renvoie le message court à afficher ("" pour effacer le message courant, null quand
-   rien n'a changé et que le message doit rester tel quel, comme avant). Poser le temps 1 à un instant place un
-   temps exactement à cet instant et en fait le temps 1, sans changer le BPM. Les limites BPM sont celles validées par
-   /api/grid : 40 à 300, premier temps dans la première mesure, battito de 1 à 4 (forSave).
+   temps de référence), historique des états pour Ctrl+Z, série de taps en cours (horodatages en ms). Chaque opération
+   qui modifie la grille pousse l'état précédent dans l'historique et renvoie le message court à afficher ("" pour
+   effacer le message courant, null quand rien n'a changé et que le message doit rester tel quel, comme avant). Poser
+   le temps 1 à un instant place un temps exactement à cet instant et en fait le temps 1, sans changer le BPM.
+   Tap tempo : la série ouvre une nouvelle série après plus de 2 s sans tap ; le BPM est la moyenne de tous les
+   intervalles (60000 × (n − 1) / (dernier − premier)), il s'applique dès le 4e tap arrondi au dixième, ancré sur la
+   tête de lecture ; le premier BPM appliqué d'une série ajoute une seule entrée à l'historique, les taps suivants de
+   la série remplacent l'état sans en ajouter. Les limites BPM sont celles validées par /api/grid : 40 à 300, premier
+   temps dans la première mesure, battito de 1 à 4 (forSave).
 
    GridModel.GridMetronome : la suite des clics du métronome (positions dans le son, accent du temps 1, boucle).
    GridModel.GridOverview : la correspondance, dans la vue d'ensemble, entre une abscisse et un instant du son (clic
@@ -19,11 +23,13 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   const BPM_MIN = 40, BPM_MAX = 300;
+  const TAP_GAP = 2000;  // au-delà de 2 s sans tap, la série repart de zéro
   const ZONE_MIN = 3;  // largeur minimale (px) du cadre de la zone affichée dans la vue d'ensemble
   const mod4 = n => ((n % 4) + 4) % 4;
   const round = (x, digits) => Math.round(x * 10 ** digits) / 10 ** digits;
   const fmtMs = s => `${s >= 0 ? "+" : "−"}${Math.abs(s * 1000).toFixed(0)} ms`;
   const fmtBpm = b => b == null ? "" : Math.abs(b - Math.round(b)) < 0.001 ? String(Math.round(b)) : b.toFixed(2);
+  const fmtTap = b => Number.isFinite(b) ? b.toFixed(1) : "—";
 
   class GridModel {
     constructor({bpm = 150, inizio = 0, battito = 1} = {}) {
@@ -31,11 +37,20 @@
       this.inizio = inizio;
       this.battito = battito;
       this.history = [];  // états précédents, du plus ancien au plus récent
+      this.taps = [];     // horodatages (ms) de la série de taps en cours
+      this._tapPushed = false;  // la série a déjà ajouté son entrée d'historique
     }
 
     get period() { return 60 / this.bpm; }
     get dirty() { return this.history.length > 0; }
     get canUndo() { return this.history.length > 0; }
+    get tapCount() { return this.taps.length; }
+    get tapBpm() {  // moyenne de tous les intervalles de la série, arrondie au dixième (null avant 2 taps)
+      const n = this.taps.length;
+      if (n < 2) return null;
+      const ms = this.taps[n - 1] - this.taps[0];
+      return ms > 0 ? round(60000 * (n - 1) / ms, 1) : Infinity;
+    }
 
     snapshot() { return {bpm: this.bpm, inizio: this.inizio, battito: this.battito}; }
 
@@ -55,7 +70,9 @@
       return k === 0 ? 0 : k;
     }
 
-    _push() { this.history.push(this.snapshot()); }
+    _push() { this.history.push(this.snapshot()); this._endTaps(); }
+    _endTaps() { this.taps = []; this._tapPushed = false; }
+    clearTaps() { this._endTaps(); }
 
     /* calage */
     shift(seconds) {
@@ -88,14 +105,17 @@
     }
 
     /* BPM : le temps le plus proche de l'instant d'ancrage reste en place */
+    _applyBpm(bpm, anchor) {
+      const k = this.beatNear(anchor), t = this.beatTime(k);
+      this.bpm = bpm;
+      this.inizio = t - k * this.period;
+    }
     _setBpm(bpm, anchor, message) {
       const next = round(bpm, 3);
       if (!(next >= BPM_MIN && next <= BPM_MAX)) return `${fmtBpm(next)} BPM : hors limites (40 à 300)`;
       if (next === this.bpm) return null;
-      const k = this.beatNear(anchor), t = this.beatTime(k);
       this._push();
-      this.bpm = next;
-      this.inizio = t - k * this.period;
+      this._applyBpm(next, anchor);
       return message;
     }
     setBpm(bpm, anchor = 0) { return this._setBpm(bpm, anchor, ""); }
@@ -108,6 +128,21 @@
       const target = this.bpm * factor;
       return this._setBpm(target, anchor, `BPM ${factor > 1 ? "doublé" : "divisé par deux"} : ${fmtBpm(target)}`);
     }
+    /* tap tempo : horodatage `ms` (à l'appui), ancré sur la tête de lecture `anchor` (s) */
+    tap(ms, anchor = 0) {
+      if (this.taps.length && ms - this.taps[this.taps.length - 1] > TAP_GAP) this._endTaps();
+      this.taps.push(ms);
+      if (this.taps.length < 4) return null;
+      const bpm = this.tapBpm;
+      if (!(bpm >= BPM_MIN && bpm <= BPM_MAX)) return `${fmtTap(bpm)} BPM : hors limites (40 à 300)`;
+      if (bpm === this.bpm) return null;
+      if (!this._tapPushed) {  // une seule entrée d'historique par série
+        this.history.push(this.snapshot());
+        this._tapPushed = true;
+      }
+      this._applyBpm(bpm, anchor);
+      return `BPM tapé : ${fmtTap(bpm)}`;
+    }
 
     /* historique et retour à l'analyse */
     undo() {
@@ -116,6 +151,7 @@
       this.bpm = prev.bpm;
       this.inizio = prev.inizio;
       this.battito = prev.battito;
+      this._endTaps();
       return "Modification annulée";
     }
     resetToAnalysis(auto) {
@@ -123,6 +159,7 @@
       this.inizio = auto.inizio;
       this.battito = auto.battito;
       this.history = [];
+      this._endTaps();
       return "Grille de l'analyse rétablie";
     }
 

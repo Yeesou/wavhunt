@@ -408,10 +408,15 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
   started; unticked, it runs to the end of the sound or stops on **Arrêter**/Space. Dragging during playback cuts the
   sound while dragging and resumes from the new position when you let go; stopping leaves the playhead where playback
   reached. On a correct grid every click lands right on the kick, otherwise you hear a "flam". Changes made during
-  playback (shift, BPM, first beat, Ctrl+Z, Revenir à l'analyse) reschedule the upcoming clicks at once. To place
-  the time 1 exactly on a kick, arm **Placer le temps 1** (in the *Calage* card): a line marked `1` follows the mouse
-  over the zoomed waveform and a click without dragging puts the time 1 exactly there (same BPM), then the button
-  disarms itself; dragging the waveform still works while armed, Escape disarms the button first (a second Escape
+  playback (shift, BPM, first beat, Ctrl+Z, Revenir à l'analyse) reschedule the upcoming clicks at once. In the
+  *BPM* card, **TAP** or the <kbd>T</kbd> key (except while typing in a field; a held key taps once) gives the tempo
+  by tapping along with the sound: the BPM is the average of the whole series, applied live from the 4th tap rounded
+  to a tenth and anchored on the beat nearest the playhead, and more than 2 s without a tap starts a new series; the
+  card shows the tap count and running BPM, and one Ctrl+Z undoes the whole series (a BPM out of 40–300 is refused
+  with a message). To place the time 1 exactly on a kick, arm **Placer le temps 1** (in the *Calage* card): a line
+  marked `1` follows the mouse over the zoomed waveform and a click without dragging puts the time 1 exactly there
+  (same BPM), then the button disarms itself; dragging the waveform still works while armed, Escape disarms the
+  button first (a second Escape
   closes the editor), and Ctrl+Z undoes the placement. Without it armed, a plain click never changes the grid.
   Fine-tune the *Calage*: ±1/±10 ms (arrow keys), half a beat, BPM ±0.01, round, ÷2/×2 (the beat nearest the
   playhead stays put), which beat is the first of the bar (Alt+click a beat), Ctrl+Z to undo. **Enregistrer** writes
