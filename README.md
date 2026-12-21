@@ -500,9 +500,12 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
   (same BPM), then the button disarms itself; dragging the waveform still works while armed, Escape disarms the
   button first (a second Escape closes the editor), and Ctrl+Z undoes the placement. Without it armed, a plain click
   never changes the grid.
-  The **Son** and **Métronome** sliders in the *Écoute* card set the sound and metronome volumes separately (shown in
+  The **Son** and **Métronome** sliders in the *Écoute* bar set the sound and metronome volumes separately (shown in
   %, remembered across openings and independent of the player's volume); moving them is heard at once during
-  playback, including clicks already scheduled.
+  playback, including clicks already scheduled. The **Aide** button in the editor's header unfolds a folded-by-default
+  help panel of four short groups (Lecture, Se déplacer, Caler, Temps 1 et BPM); Escape folds it before disarming the
+  placement or closing the editor, and a slim hint line under the waveform recalls drag, wheel zoom and Space next to
+  the **Vue large** / **Loupe** zoom buttons, the undo button and the displayed time range.
   Fine-tune the *Calage*: ±1/±10 ms (arrow keys), half a beat, BPM ±0.01, round, ÷2/×2 (the beat nearest the
   playhead stays put), which beat is the first of the bar (Alt+click a beat), Ctrl+Z to undo. **Enregistrer** writes
   the grid to `rekordbox.xml` and the BPM to the file (when tags are written; a file locked by rekordbox keeps its
@@ -712,8 +715,8 @@ share one global scope, and `app.js` starts the app. A change shows up the next 
 
 `node tests/test_grid_ui.mjs` plays the grid editor's key scenarios in headless Chrome: loading fixtures, the
 waveform and overview, keyboard playhead movement, playback and its Web Audio graph, Son/Métronome volumes,
-tap tempo, BPM typing during playback, placing beat 1, saving and closing. It requires Google Chrome (found in the
-usual install locations; set `CHROME_PATH` to `chrome.exe` if yours is elsewhere), Python with Wavhunt's dependencies
+the folded help panel, tap tempo, BPM typing during playback, placing beat 1, saving and closing. It requires
+Google Chrome (found in the usual install locations; set `CHROME_PATH` to `chrome.exe` if yours is elsewhere), Python with Wavhunt's dependencies
 (`soundfile` writes the FLAC fixture; MP3 is generated when an encoder is available, otherwise reported as `SKIP` and
 never counted as a pass) and Node 22 or newer. There is nothing to install with npm.
 

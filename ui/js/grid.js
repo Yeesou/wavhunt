@@ -17,6 +17,10 @@
    glisser dedans y amène la tête de lecture (pendant la lecture, le son reprend depuis la nouvelle position).
    Au clavier, Origine/Fin amènent au début/à la fin, Page préc./Page suiv. se déplacent d'une vue large ; pendant la
    lecture, elle reprend à la nouvelle position (au bout du son, la lecture s'arrête).
+   Le bouton « Aide » de l'en-tête déplie un rappel replié par défaut en quatre groupes courts (Lecture, Se déplacer,
+   Caler, Temps 1 et BPM) ; Échap replie l'aide avant de désarmer puis de fermer. Sous l'onde, une ligne de repère
+   résume glisser, molette et Espace, avec le zoom (Vue large / Loupe), Annuler et la zone affichée. Les réglages
+   sont groupés en une barre Écoute (Écouter, Boucle 4 mesures, volumes) puis trois cartes Calage, BPM et Temps 1.
    La grille est dans le temps du son décodé ; le décalage des MP3 « gapless » est ajouté à l'export (keys.grid).
    Les calculs, l'état et l'historique de la grille sont dans grid-model.js, le rendu dans grid-draw.js et la
    lecture Web Audio dans grid-audio.js. */
@@ -53,46 +57,81 @@ function openGrid(t, path = null) {
         armed: false, armX: null};
   gridDrag = null;
   gridDlg.innerHTML = `
-    <div class="dlg-head"><div><h2 id="gridDlgT">Caler la grille</h2>
+    <div class="dlg-head ge-head"><div><h2 id="gridDlgT">Caler la grille</h2>
       <div class="dlg-file">${ic("disc", "sm")}<b>${esc(t.artist)} - ${esc(t.title)}</b>${v && !v.main ? `<span class="tag" title="${esc(v.path)}">${esc(v.name)}</span>` : ""}<span class="num" id="geSrc"></span></div></div>
-      <button class="btn-icon" data-ge="close" aria-label="Fermer (Échap)">${ic("x")}</button></div>
-    <p class="ge-help"><b>Écouter</b> (ou <kbd>Espace</kbd>) joue depuis la tête de lecture ; l'onde défile dessous. <kbd>En boucle</kbd> reboucle sur 4 mesures (16 temps) à partir du départ, sinon la lecture va jusqu'à la fin du son. Si la grille est juste, chaque clic tombe <b>pile sur le kick</b>. <b>Glisse l'onde</b> (à gauche : avance, à droite : recule) pour te déplacer sur tout le son, même pendant la lecture : le son se coupe pendant le glisser et reprend au relâchement depuis la nouvelle position. La <b>vue d'ensemble</b>, en haut, montre le son entier : la ligne blanche est la tête de lecture, et le cadre de la zone affichée entoure la partie du son montrée en dessous. <b>Clique ou glisse dedans</b> pour y amener la tête de lecture (pendant la lecture, elle reprend depuis là). Au clavier, <kbd>Origine</kbd>/<kbd>Fin</kbd> vont au début/à la fin et <kbd>Page préc.</kbd>/<kbd>Page suiv.</kbd> reculent ou avancent d'une vue large (≈ 16 mesures) ; pendant la lecture, elle reprend à la nouvelle position (à la fin, la lecture s'arrête), et ces touches ne font rien dans un champ de saisie. <b>Molette</b> : zoom autour de la tête de lecture, <b>Vue large</b> : ≈ 16 mesures, <b>Loupe</b> : 2 temps. Un clic sans glisser ne modifie jamais la grille, sauf avec <b>Placer le temps 1</b> armé : une ligne marquée « 1 » suit la souris sur l'onde et un clic pose le temps 1 exactement là, puis désarme le bouton (glisser l'onde reste possible ; <kbd>Échap</kbd> désarme d'abord). La carte <b>Calage</b> : <kbd>←</kbd> <kbd>→</kbd> décale la grille de 1 ms (<kbd>Maj</kbd> : 10 ms), <kbd>Alt</kbd>+clic sur un temps : en faire le temps 1, <kbd>Ctrl</kbd>+<kbd>Z</kbd> : annuler, <kbd>Échap</kbd> : désarmer ou fermer. Carte <b>BPM</b> : <b>TAP</b> ou <kbd>T</kbd> tape le tempo au rythme du son ; la moyenne des taps s'applique dès le 4e tap, arrondie au dixième et ancrée sur la tête de lecture, et la série repart après 2 s sans tap. Carte <b>Écoute</b> : les curseurs <b>Son</b> et <b>Métronome</b> règlent chacun leur volume (en %, mémorisé, indépendant du volume du lecteur), même pendant la lecture.</p>
-    <div class="ge-ov" id="geOv" title="Vue d'ensemble : clique ou glisse pour amener la tête de lecture"><canvas id="geOvCv"></canvas></div>
+      <div class="ge-head-act">
+        <button class="btn sm btn-ghost ge-help-btn" data-ge="help" id="geHelpBtn" aria-expanded="false" aria-controls="geHelp" title="Afficher l'aide et les raccourcis">${ic("info", "sm")}Aide</button>
+        <button class="btn-icon" data-ge="close" aria-label="Fermer (Échap)">${ic("x")}</button>
+      </div></div>
+    <section class="ge-help" id="geHelp" aria-label="Aide" hidden>
+      <div class="ge-help-grp"><h3>Lecture</h3><ul>
+        <li><kbd>Espace</kbd> ou <b>Écouter</b> joue depuis la tête de lecture ; l'onde défile dessous.</li>
+        <li><b>En boucle</b> reprend sur 4 mesures (16 temps) depuis le départ ; sinon la lecture va jusqu'à la fin du son.</li>
+        <li>Grille juste : chaque clic tombe sur le kick ; sinon, un « flam ».</li></ul></div>
+      <div class="ge-help-grp"><h3>Se déplacer</h3><ul>
+        <li><b>Glisse l'onde</b> : à gauche avance, à droite recule. Un clic simple ne modifie jamais la grille.</li>
+        <li><b>Molette</b> : zoom autour de la tête. <b>Vue large</b> ≈ 16 mesures, <b>Loupe</b> = 2 temps.</li>
+        <li><b>Vue d'ensemble</b> : clique ou glisse pour y amener la tête de lecture.</li>
+        <li><kbd>Origine</kbd>/<kbd>Fin</kbd> : début/fin · <kbd>Page préc.</kbd>/<kbd>Page suiv.</kbd> : une vue large.</li></ul></div>
+      <div class="ge-help-grp"><h3>Caler</h3><ul>
+        <li><kbd>←</kbd> <kbd>→</kbd> décale de 1 ms (<kbd>Maj</kbd> : 10 ms) · <b>½ temps</b> : grille sur le contretemps.</li>
+        <li><kbd>Alt</kbd>+clic sur un temps : en faire le temps 1.</li>
+        <li><kbd>Ctrl</kbd>+<kbd>Z</kbd> : annuler la dernière modification. <kbd>Échap</kbd> : désarmer, puis fermer.</li></ul></div>
+      <div class="ge-help-grp"><h3>Temps 1 et BPM</h3><ul>
+        <li><b>Placer le temps 1</b> armé : un clic sur l'onde pose le temps 1 à cet endroit (glisser reste possible).</li>
+        <li><b>TAP</b> ou <kbd>T</kbd> : moyenne des taps, appliquée dès le 4e et ancrée sur la tête de lecture ; la série repart après 2 s sans tap.</li>
+        <li>Les curseurs <b>Son</b> et <b>Métronome</b> règlent chaque volume séparément (mémorisé, même pendant la lecture).</li></ul></div>
+    </section>
+    <div class="ge-ov" id="geOv" title="Vue d'ensemble : clique ou glisse pour amener la tête de lecture"><canvas id="geOvCv"></canvas><span class="ge-ov-lbl" aria-hidden="true">Vue d'ensemble</span></div>
     <div class="ge-wave"><canvas id="geCv"></canvas><div class="ge-load" id="geLoad">Chargement du son…</div></div>
-    <div class="ge-zoom"><button class="btn sm" data-ge="wide">Vue large</button><button class="btn sm" data-ge="loupe">Loupe (2 temps)</button>
-      <button class="btn sm" data-ge="undo" id="geUndo" title="Annuler la dernière modification (Ctrl+Z)" disabled>↶ Annuler</button>
+    <div class="ge-bar">
+      <span class="ge-hint">Glisse l'onde pour naviguer · molette : zoom · <kbd>Espace</kbd> : écouter</span>
       <span class="num" id="geWin" title="Zone affichée"></span>
-      <span class="ge-msg" id="geMsg" aria-live="polite"></span></div>
-    <div class="ge-ctl">
-      <div class="ge-grp"><span class="ge-lbl">Écoute</span>
-        <button class="btn btn-primary sm" data-ge="play" id="gePlay" title="Écouter depuis la tête de lecture (Espace)">${ic("play", "sm")}Écouter</button>
-        <label class="chk" title="Reboucler sur 4 mesures (16 temps) à partir du point de départ"><input type="checkbox" id="geLoop" checked> en boucle</label>
-        <div class="ge-vols">
-          <label class="ge-vol" title="Volume du son pendant l'écoute (mémorisé)"><span>Son</span><input type="range" id="geVolSound" min="0" max="100" step="1" value="80" aria-label="Volume du son"><output id="geVolSoundOut" for="geVolSound">80 %</output></label>
-          <label class="ge-vol" title="Volume du métronome pendant l'écoute (mémorisé)"><span>Métronome</span><input type="range" id="geVolMetro" min="0" max="100" step="1" value="80" aria-label="Volume du métronome"><output id="geVolMetroOut" for="geVolMetro">80 %</output></label>
-        </div></div>
-      <div class="ge-grp"><span class="ge-lbl">Calage</span>
-        <button class="btn sm" data-ge="n" data-d="-0.01">−10 ms</button><button class="btn sm" data-ge="n" data-d="-0.001">−1 ms</button>
-        <button class="btn sm" data-ge="n" data-d="0.001">+1 ms</button><button class="btn sm" data-ge="n" data-d="0.01">+10 ms</button>
-        <button class="btn sm" data-ge="half" title="Décaler d'un demi-temps (grille sur le contretemps)">½ temps</button>
-        <button class="btn sm" data-ge="place" id="gePlace" aria-pressed="false" title="Armer le placement du temps 1 : une ligne « 1 » suit la souris, un clic sur l'onde le pose à cet endroit (Échap désarme)">Placer le temps 1</button></div>
-      <div class="ge-grp"><span class="ge-lbl">BPM</span>
-        <button class="btn sm" data-ge="b" data-d="-0.01">−0,01</button>
-        <input type="number" id="geBpm" step="0.01" min="40" max="300" aria-label="BPM">
-        <button class="btn sm" data-ge="b" data-d="0.01">+0,01</button>
-        <button class="btn sm" data-ge="round" title="BPM entier (les DAW travaillent en BPM entiers)">Arrondir</button>
-        <button class="btn sm" data-ge="x" data-f="0.5">÷2</button><button class="btn sm" data-ge="x" data-f="2">×2</button>
-        <button class="btn sm" data-ge="tap" id="geTap" title="Taper le tempo au rythme du son (touche T)">TAP</button>
-        <span class="num" id="geTapInfo" aria-live="polite"></span></div>
-      <div class="ge-grp"><span class="ge-lbl">Temps 1</span>
-        <button class="btn sm" data-ge="bar" data-d="-1" title="Le temps 1 de la mesure arrive un temps plus tôt">${ic("play", "sm flip")}un temps</button>
-        <button class="btn sm" data-ge="bar" data-d="1" title="Le temps 1 de la mesure arrive un temps plus tard">un temps${ic("play", "sm")}</button>
-        <span class="num" id="geBar"></span></div>
+      <div class="ge-seg" role="group" aria-label="Zoom"><button class="btn sm" data-ge="wide" title="Environ 16 mesures">Vue large</button><button class="btn sm" data-ge="loupe" title="2 temps autour de la tête de lecture">Loupe (2 temps)</button></div>
+      <button class="btn-icon boxed" data-ge="undo" id="geUndo" title="Annuler la dernière modification (Ctrl+Z)" aria-label="Annuler la dernière modification" disabled>${ic("undo")}</button>
+      <span class="ge-msg" id="geMsg" aria-live="polite"></span>
+    </div>
+    <div class="ge-listen">
+      <button class="btn btn-primary" data-ge="play" id="gePlay" title="Écouter depuis la tête de lecture (Espace)">${ic("play")}Écouter</button>
+      <label class="chk ge-loop" title="Reboucler sur 4 mesures (16 temps) à partir du point de départ"><input type="checkbox" id="geLoop" checked> Boucle <span class="ge-dim">4 mesures</span></label>
+      <span class="ge-div" aria-hidden="true"></span>
+      <div class="ge-vols">
+        <label class="ge-vol" title="Volume du son pendant l'écoute (mémorisé)"><span>Son</span><input type="range" id="geVolSound" min="0" max="100" step="1" value="80" aria-label="Volume du son"><output id="geVolSoundOut" for="geVolSound">80 %</output></label>
+        <label class="ge-vol" title="Volume du métronome pendant l'écoute (mémorisé)"><span>Métronome</span><input type="range" id="geVolMetro" min="0" max="100" step="1" value="80" aria-label="Volume du métronome"><output id="geVolMetroOut" for="geVolMetro">80 %</output></label>
+      </div>
+    </div>
+    <div class="ge-deck">
+      <section class="ge-card ge-card-cal" aria-labelledby="geCalH"><h3 class="ge-card-h" id="geCalH">${ic("target", "sm")}Calage</h3>
+        <div class="ge-seg ge-seg-mono" role="group" aria-label="Décaler la grille">
+          <button class="btn sm" data-ge="n" data-d="-0.01" title="Reculer de 10 ms (Maj+←)">−10 ms</button><button class="btn sm" data-ge="n" data-d="-0.001" title="Reculer de 1 ms (←)">−1 ms</button><button class="btn sm" data-ge="n" data-d="0.001" title="Avancer de 1 ms (→)">+1 ms</button><button class="btn sm" data-ge="n" data-d="0.01" title="Avancer de 10 ms (Maj+→)">+10 ms</button>
+        </div>
+        <div class="ge-row">
+          <button class="btn sm" data-ge="half" title="Décaler d'un demi-temps (grille sur le contretemps)">½ temps</button>
+          <button class="btn sm ge-toggle" data-ge="place" id="gePlace" aria-pressed="false" title="Armer le placement du temps 1 : une ligne « 1 » suit la souris, un clic sur l'onde le pose à cet endroit (Échap désarme)">${ic("target", "sm")}Placer le temps 1</button>
+        </div></section>
+      <section class="ge-card" aria-labelledby="geBpmH"><h3 class="ge-card-h" id="geBpmH">${ic("tempo", "sm")}BPM</h3>
+        <div class="ge-seg ge-seg-mono" role="group" aria-label="Ajuster le BPM">
+          <button class="btn sm" data-ge="b" data-d="-0.01" title="Diminuer de 0,01 BPM">−0,01</button><input type="number" id="geBpm" step="0.01" min="40" max="300" aria-label="BPM"><button class="btn sm" data-ge="b" data-d="0.01" title="Augmenter de 0,01 BPM">+0,01</button>
+        </div>
+        <div class="ge-row">
+          <button class="btn sm" data-ge="round" title="BPM entier (les DAW travaillent en BPM entiers)">Arrondir</button>
+          <button class="btn sm" data-ge="x" data-f="0.5" title="Diviser le BPM par 2">÷2</button><button class="btn sm" data-ge="x" data-f="2" title="Multiplier le BPM par 2">×2</button>
+        </div>
+        <div class="ge-tap-row">
+          <button class="btn ge-tap" data-ge="tap" id="geTap" title="Taper le tempo au rythme du son (touche T)">TAP<kbd>T</kbd></button>
+          <span class="num" id="geTapInfo" aria-live="polite"></span>
+        </div></section>
+      <section class="ge-card ge-card-t1" aria-labelledby="geT1H"><h3 class="ge-card-h" id="geT1H">${ic("flag", "sm")}Temps 1</h3>
+        <div class="ge-row ge-row-t1">
+          <button class="btn sm" data-ge="bar" data-d="-1" title="Le temps 1 de la mesure arrive un temps plus tôt">${ic("chev-l", "sm")}un temps</button>
+          <button class="btn sm" data-ge="bar" data-d="1" title="Le temps 1 de la mesure arrive un temps plus tard">un temps${ic("chev-r", "sm")}</button>
+        </div>
+        <span class="num ge-note" id="geBar"></span></section>
     </div>
     <div class="dlg-foot ge-foot">
       <span id="geState" class="muted"></span>
       <span class="grow"></span>
-      <button class="btn sm" data-ge="reset" id="geReset">Revenir à l'analyse</button>
+      <button class="btn sm btn-ghost ge-reset" data-ge="reset" id="geReset">${ic("undo", "sm")}Revenir à l'analyse</button>
       <button class="btn sm" data-ge="close">Annuler</button>
       <button class="btn btn-primary sm" data-ge="save" id="geSave">${ic("check", "sm")}Enregistrer</button>
     </div>`;
@@ -209,6 +248,13 @@ function syncControls(force = false) {  // force : réécrit le champ BPM même 
   $("#geWin").textContent = GE.buf && GE.view ? `${fmtDur(Math.max(0, GE.view.a))} → ${fmtDur(Math.min(GE.dur, GE.view.b))}` : "";
 }
 
+const gridHelpOpen = () => { const p = $("#geHelp"); return !!p && !p.hidden; };
+function gridToggleHelp(open = !gridHelpOpen()) {  // panneau d'aide repliable (replié par défaut)
+  const p = $("#geHelp"), b = $("#geHelpBtn");
+  if (!p || !b) return;
+  p.hidden = !open;
+  b.setAttribute("aria-expanded", String(open));
+}
 function gridDisarm() {  // Échap ou clic sur le bouton armé : on désarme sans fermer l'éditeur
   if (!GE) return;
   GE.armed = false; GE.armX = null;
@@ -286,6 +332,7 @@ gridDlg.addEventListener("click", async e => {
   if (!b) return;
   const d = b.dataset, act = d.ge;
   if (act === "close") gridClose();
+  else if (act === "help") gridToggleHelp();
   else if (act === "play") { GE.play ? gridStop() : gridPlay(); }
   else if (act === "wide") { gridSetSpan(GRID_WIDE_BARS * 4 * GE.model.period); gridDraw(); }
   else if (act === "loupe") { gridSetSpan(GRID_LOUPE_BEATS * GE.model.period); gridDraw(); }
@@ -317,7 +364,9 @@ gridDlg.addEventListener("input", e => {
 });
 gridDlg.addEventListener("cancel", e => {
   e.preventDefault();
-  if (GE?.armed) gridDisarm(); else gridClose();  // Échap désarme d'abord, puis ferme
+  if (gridHelpOpen()) gridToggleHelp(false);  // Échap replie l'aide, puis désarme, puis ferme
+  else if (GE?.armed) gridDisarm();
+  else gridClose();
 });
 gridDlg.addEventListener("keydown", e => {
   e.stopPropagation();  // pas de raccourcis de la page derrière (Échap fermerait la fiche, espace lancerait le lecteur)

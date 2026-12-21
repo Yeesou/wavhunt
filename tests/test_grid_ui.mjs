@@ -216,6 +216,42 @@ try {
         JSON.stringify({bpm: st.bpm, inizio: st.inizio, battito: st.battito, dirty: st.dirty, history: st.history}));
   const baseGrid = st.snap;
 
+  console.log("\n== Aide repliable et contrôles de l'éditeur ==");
+  const help0 = await page.evalv(`(() => {
+    const p = document.querySelector("#geHelp"), b = document.querySelector("#geHelpBtn"), d = document.querySelector(".dlg-grid");
+    return {hidden: p.hidden, expanded: b.getAttribute("aria-expanded"), groups: p.querySelectorAll(".ge-help-grp").length,
+            text: p.textContent.replace(/\\s+/g, " ").trim(), cards: document.querySelectorAll(".ge-card").length,
+            overflowX: d.scrollWidth > d.clientWidth + 1};
+  })()`);
+  check("aide repliée à l'ouverture : 4 groupes courts prêts à déplier, 3 cartes de réglage",
+        help0.hidden === true && help0.expanded === "false" && help0.groups === 4 && help0.cards === 3 &&
+        help0.text.length > 200 && help0.text.length < 1400 && !help0.overflowX,
+        JSON.stringify({...help0, text: help0.text.length}));
+  await page.click("#geHelpBtn", {settle: 120});
+  const help1 = await page.evalv(`(() => {
+    const p = document.querySelector("#geHelp"), b = document.querySelector("#geHelpBtn"), d = document.querySelector(".dlg-grid");
+    const r = p.getBoundingClientRect();
+    return {hidden: p.hidden, expanded: b.getAttribute("aria-expanded"), h: Math.round(r.height),
+            overflowX: d.scrollWidth > d.clientWidth + 1};
+  })()`);
+  check("clic sur Aide : le panneau se déplie (4 groupes) sans débordement horizontal",
+        help1.hidden === false && help1.expanded === "true" && help1.h >= 120 && !help1.overflowX,
+        JSON.stringify(help1));
+  await page.key("Escape", "Escape", 27, 0, {settle: 120});
+  st = await state();
+  const help2 = await page.evalv(`(() => {
+    const p = document.querySelector("#geHelp"), b = document.querySelector("#geHelpBtn");
+    return {hidden: p.hidden, expanded: b.getAttribute("aria-expanded")};
+  })()`);
+  check("Échap replie l'aide sans fermer l'éditeur ni toucher à la grille",
+        help2.hidden === true && help2.expanded === "false" && st.open === 1 && st.dirty === false &&
+        st.history === 0 && st.armed === false,
+        JSON.stringify({...help2, open: st.open, dirty: st.dirty, history: st.history}));
+  await page.click("#geHelpBtn", {settle: 80});
+  await page.click("#geHelpBtn", {settle: 80});
+  const help3 = await page.evalv(`document.querySelector("#geHelp").hidden`);
+  check("un second clic sur Aide replie le panneau", help3 === true, String(help3));
+
   await scrollEditorTop();
   let ov = await page.rectOf("#geOvCv");
   await page.clickAt(ov.left + ov.width * 0.6, ov.cy);
