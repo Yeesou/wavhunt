@@ -205,6 +205,8 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     extended = homicide["alt_paths"][0]
     set_mix(2, homicide["local_path"], "DJ Cut")
     set_mix(2, extended, "JALO KICK EDIT")
+    api.api_grid({"id": 2, "path": extended, "bpm": 128, "inizio": 0.2, "battito": 2})
+    api.api_track({"id": 2, "path": extended, "key": "7B"})
     ext_copy = TMP / "sons AIFF" / "beebo & Fyloh - HOMICIDE (Extended Mix).aiff"  # sa copie du dossier AIFF
     ext_copy.parent.mkdir(parents=True, exist_ok=True)
     ext_copy.write_bytes(b"FORM")
@@ -217,13 +219,16 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
           ([refused(not_version, p, **kw) for p in (homicide["local_path"], renamed) for kw in ({}, {"preview": False})],
            lib_bytes() == before), (["Ce fichier n'est pas une autre version de ce son"] * 4, True))
     pv = not_version(extended)
-    check("« Ce n'est pas une version… » : aperçu par défaut, rien d'écrit ; il dit ce qui sera perdu",
-          ({k: pv.get(k) for k in ("preview", "name", "title", "mix", "copy")}, lib_bytes() == before),
+    check("« Ce n'est pas une version… » : aperçu par défaut, rien d'écrit ; il dit ce qui sera perdu (nom de mix, "
+          "correspondance AIFF, grille et tonalité corrigées)",
+          ({k: pv.get(k) for k in ("preview", "name", "title", "mix", "copy", "key")},
+           (pv.get("grid") or {}).get("bpm"), (pv.get("grid") or {}).get("inizio"), (pv.get("grid") or {}).get("battito"),
+           lib_bytes() == before),
           ({"preview": True, "name": "HOMICIDE (JALO KICK EDIT)", "title": "HOMICIDE", "mix": "JALO KICK EDIT",
-            "copy": str(ext_copy)}, True))
-    check("« Ce n'est pas une version… » : rien à perdre pour une version ni nommée ni copiée",
-          {k: api.api_not_version({"id": 1, "path": renamed}).get(k) for k in ("mix", "copy")},
-          {"mix": "No Predrop", "copy": None})
+            "copy": str(ext_copy), "key": "7B"}, 128.0, 0.2, 2, True))
+    check("« Ce n'est pas une version… » : rien à perdre pour une version ni nommée, ni calée, ni corrigée, ni copiée",
+          {k: api.api_not_version({"id": 1, "path": renamed}).get(k) for k in ("mix", "copy", "grid", "key")},
+          {"mix": "No Predrop", "copy": None, "grid": None, "key": None})
     check("ancien appel direct (/api/link, alt_remove) : refusé, rien d'écrit (une page pas rechargée ne sort rien sans "
           "aperçu)", (bool(refused(api.api_link, {"id": 2, "alt_remove": extended})), lib_bytes() == before), (True, True))
     core.SYNC_STATE["running"] = True
@@ -236,7 +241,8 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     set_mix(2, extended, "")  # l'aperçu a vieilli : le nom de mix a été effacé depuis
     done = not_version(extended.lower(), preview=False)  # écrit autrement : le même fichier
     check("« Ce n'est pas une version… » confirmé : recalculé au moment d'agir (ce qui est vraiment perdu)",
-          {k: done.get(k) for k in ("ok", "mix", "copy")}, {"ok": True, "mix": None, "copy": str(ext_copy)})
+          ({k: done.get(k) for k in ("ok", "mix", "copy", "key")}, (done.get("grid") or {}).get("bpm")),
+          ({"ok": True, "mix": None, "copy": str(ext_copy), "key": "7B"}, 128.0))
     check("« Ce n'est pas une version… » : la correspondance AIFF part, la copie reste sur le disque",
           (by_id(2).get("mirror"), ext_copy.is_file()), ({}, True))
     check("« Ce n'est pas une version… » une deuxième fois : le fichier n'est plus une version, refusé",
@@ -297,12 +303,20 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     FakeSoundCloud.RAWS.append(raw(4, "KUKO - RAVE ALARM", 10))
     for p, mix in zip([rave["local_path"], *rave["alt_paths"]], ("Original", "Copie", "VIP")):
         set_mix(4, p, mix)
+    api.api_grid({"id": 4, "path": rave["alt_paths"][0], "bpm": 145, "inizio": 0.15, "battito": 2})
+    api.api_track({"id": 4, "path": rave["alt_paths"][0], "key": "6A"})
+    api.api_track({"id": 4, "key": "9A"})  # tonalité corrigée de la principale : ne suit pas le fichier mis de côté
     groups = [g for g in api.api_dedupe_versions({})["groups"] if g["track_id"] == 4]
-    check("Doublons : la copie « (2) » (même durée) est proposée, seule", [[g["name"] for g in x["gone"]] for x in groups],
-          [[Path(rave["alt_paths"][0]).name]])
-    api.api_dedupe_versions({"preview": False, "accept": [g["id"] for g in groups]})
-    check("Doublons : la copie mise de côté perd son nom de mix ; la principale et le VIP gardent le leur",
-          sorted(v["mix"] for v in (by_id(4).get("version_data") or {}).values()), ["Original", "VIP"])
+    check("Doublons : la copie « (2) » (même durée) est proposée, seule, avec les corrections qu'elle va perdre",
+          [([g["name"] for g in x["gone"]], [((f["lost"]["grid"] or {}).get("bpm"), f["lost"]["key"]) for f in x["gone"]])
+           for x in groups],
+          [([Path(rave["alt_paths"][0]).name], [(145.0, "6A")])])
+    ded = api.api_dedupe_versions({"preview": False, "accept": [g["id"] for g in groups]})
+    check("Doublons : la tonalité corrigée et les corrections de la copie mise de côté sont annoncées perdues",
+          (ded.get("keys_lost"), ded.get("grids_lost")), (["KUKO - RAVE ALARM"], []))
+    check("Doublons : la copie mise de côté perd son nom de mix et ses corrections ; la principale et le VIP gardent les leurs",
+          (sorted(v["mix"] for v in (by_id(4).get("version_data") or {}).values()), by_id(4).get("key_manual")),
+          (["Original", "VIP"], "9A"))
 
     # ── remixes rangés comme versions : sortis, ils perdent leur nom de mix ─────────────────────────────────────────
     TV = "Restricted, Nik Sitz - Tunnel Vision"
@@ -314,11 +328,17 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     FakeSoundCloud.RAWS.append(raw(5, TV, 14))
     set_mix(5, tunnel["local_path"], "Extended")
     set_mix(5, tunnel["alt_paths"][0], "Ikkhi")
+    api.api_grid({"id": 5, "path": tunnel["alt_paths"][0], "bpm": 172, "inizio": 0.05, "battito": 1})
+    api.api_track({"id": 5, "path": tunnel["alt_paths"][0], "key": "11A"})
     found = api.api_unfile_remixes({})["remixes"]
-    api.api_unfile_remixes({"preview": False, "files": [{"id": r["id"], "path": r["path"]} for r in found]})
-    check("remix sorti des versions : son nom de mix part avec lui, celui de la principale reste",
-          ([Path(r["path"]).name for r in found], list((by_id(5).get("version_data") or {}).values())),
-          ([Path(tunnel["alt_paths"][0]).name], [{"mix": "Extended"}]))
+    check("remix à sortir : l'aperçu dit son nom de mix, sa grille et sa tonalité perdus",
+          [(r["lost"]["mix"], (r["lost"]["grid"] or {}).get("bpm"), r["lost"]["key"]) for r in found],
+          [("Ikkhi", 172.0, "11A")])
+    out = api.api_unfile_remixes({"preview": False, "files": [{"id": r["id"], "path": r["path"]} for r in found]})
+    check("remix sorti des versions : son nom de mix, sa grille et sa tonalité partent avec lui, celui de la principale reste",
+          ([(x["name"], x["mix"], (x["grid"] or {}).get("bpm"), x["key"]) for x in out["lost"]],
+           list((by_id(5).get("version_data") or {}).values())),
+          ([ (Path(tunnel["alt_paths"][0]).name, "Ikkhi", 172.0, "11A") ], [{"mix": "Extended"}]))
 
     # ── liaisons : le fichier lié à un autre son y emporte son nom de mix ; un fichier remplacé ou délié perd le sien ──
     bass = son(6, "KUKO", "BASS", wav("KUKO - BASS.wav", 18), wav("KUKO - BASS (Extended Mix).wav", 20), duration=18)
@@ -407,6 +427,7 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     check("réglage « taguer les fichiers » coupé : le fichier n'est pas touché, sa copie AIFF suit", titles(nopre),
           ("SAY MY NAME (without predrop)", "SAY MY NAME (without predrop)", "SAY MY NAME (NP)"))
 finally:
+    keys.flush()  # avant d'effacer le dossier jetable : le vidage différé (atexit) n'a plus où écrire
     rekordbox.flush_export()  # un export demandé par une action ou la synchro, avant d'effacer le dossier jetable
     shutil.rmtree(TMP, ignore_errors=True)
 

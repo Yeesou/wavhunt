@@ -68,10 +68,12 @@ function setSelection(sel, from = "code") {
   document.dispatchEvent(new CustomEvent("wh:selection", {detail: {sel, from}}));
 }
 function seekTo(sec) { if (audio.readyState >= 1) { audio.currentTime = sec; drawWave(); } else PENDING_SEEK = sec; }
-/* charge le son dans le lecteur (sans le lancer) et affiche le passage ; play = true : l'écoute jusqu'à la fin du passage */
-function showPassage(t, sel, playIt = false) {
-  if (PLAYING?.id !== t.id || PLAYING.path !== t.local_path) playTrack(t, false);  // le fichier principal, pas une autre version
-  setSelection({id: t.id, path: t.local_path, start: sel.start, end: sel.end});
+/* charge le son dans le lecteur (sans le lancer) et affiche le passage ; play = true : l'écoute jusqu'à la fin du passage.
+   `path` : le fichier de la version (défaut : la principale). */
+function showPassage(t, sel, playIt = false, path = null) {
+  const vp = path || t.local_path;
+  if (PLAYING?.id !== t.id || PLAYING.path !== vp) playTrack(t, false, (t.versions || []).find(v => v.path === vp) || null);
+  setSelection({id: t.id, path: vp, start: sel.start, end: sel.end});
   seekTo(sel.start);
   STOP_AT = playIt ? sel.end : null;
   if (playIt) audio.play().catch(() => {});

@@ -136,7 +136,7 @@ try { const t = JSON.parse(localStorage.getItem("hq:theme") || "null");
       <section class="view" id="tab-tracks">
         <div class="view-head">
           <div><h1 id="viewTitle">Tous les sons</h1><div class="view-sub" id="viewSub"></div></div>
-          <div class="view-actions"><button class="btn" id="btnCopy" title="Copie artiste - titre + lien des sons manquants affichés"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Copier les manquants</button></div>
+          <div class="view-actions"><button class="btn" id="btnHscNew" title="Créer un son qui n'est pas sur SoundCloud, sans fichier : son statut vient de son lien d'origine (À acheter, Free DL ou Aucun DL)"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Nouveau son hors SoundCloud</button><button class="btn" id="btnCopy" title="Copie artiste - titre + lien des sons manquants affichés"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Copier les manquants</button></div>
         </div>
         <div class="filterbar">
           <div class="chips" id="statusChips" role="group" aria-label="Filtrer par statut"></div>

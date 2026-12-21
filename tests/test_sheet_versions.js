@@ -1,5 +1,6 @@
 /* Fiche d'un son : section « Versions » (nom du mix modifiable, à nommer, Écouter, Principale, « Ce n'est pas une
-   version… »), sur une bibliothèque en mémoire.
+   version… »), aperçus de perte (réglages des versions, fichiers/copies et tailles) et « Retirer de ma liste », sur
+   une bibliothèque en mémoire.
 
     node tests/test_sheet_versions.js
 
@@ -180,11 +181,51 @@ check("l'« Original Mix » par défaut de la principale (absent du nom de son f
   msg = CALLS.confirm.at(-1) || "";
   check("rien de saisi ni de copié : la confirmation n'annonce pas de perte", [/nom de mix saisi/.test(msg), /AIFF/.test(msg)],
     [false, false]);
+  preview.grid = {bpm: 128, inizio: 0.125, battito: 2};
+  preview.key = "7A";
+  ctx.CONFIRM = false;
+  await run(`notVersion(1, ${JSON.stringify(p2)})`);
+  msg = CALLS.confirm.at(-1) || "";
+  check("la confirmation dit ce qui est perdu : la grille calée à la main, la tonalité corrigée",
+    [/grille calée à la main \(128 BPM, premier temps à 125 ms\)/, /tonalité corrigée \(7A\)/].map(w => w.test(msg)), [true, true]);
+  check("la confirmation dit ce qu'il faudra refaire : la grille et la tonalité",
+    /et recaler sa grille, refaire sa tonalité\./.test(msg), true);
+  ctx.CONFIRM = true;
+  preview.grid = preview.key = null;
   ctx.REPLY = () => { throw new Error("Ce fichier n'est pas une autre version de ce son"); };
   const c = CALLS.confirm.length, m = CALLS.api.length;
   await run(`notVersion(1, ${JSON.stringify(p2)})`);
   check("aperçu refusé par le serveur : son message, pas de confirmation, pas d'action",
     [CALLS.toast.at(-1), CALLS.confirm.length - c, CALLS.api.length - m], ["Ce fichier n'est pas une autre version de ce son", 0, 1]);
+
+  /* « Retirer de ma liste » : l'aperçu dit les réglages des versions perdus et les fichiers/cover/copies conservés avec leur taille */
+  const hsc = {id: 9, name: "Zed & Co - New"};
+  const rmPreview = {preview: true, name: "Zed & Co - New",
+    lost: {artist: "Zed & Co", title: "New", notes: "note perdue", key: "7A", grid: {bpm: 137, inizio: 0.1, battito: 2},
+      versions: [{name: "New (Club Mix)", mix: "Club Mix", grid: {bpm: 142}, key: "8B"}]},
+    remain: {files: [{name: "Zed - Old.wav", exists: true, size: 1048576},
+                     {name: "Zed - Old (Extended Mix).wav", exists: false, size: 0}],
+      cover: {name: "Zed & Co - New (2).png", exists: true, size: 2097152},
+      copies: [{name: "Zed - Old (Extended Mix).aiff", exists: true, size: 3145728}]}};
+  ctx.REPLY = (p, body) => p === "/api/hors-sc-remove" && body.preview !== false ? rmPreview : null;
+  ctx.CONFIRM = false;
+  const nApi = CALLS.api.length;
+  await run(`removeHorsSc(${JSON.stringify(hsc)})`);
+  msg = CALLS.confirm.at(-1) || "";
+  check("Retirer de ma liste : la confirmation montre la grille et la tonalité de la principale perdues",
+    [/Grille calée à la main de la principale : 137 BPM/.test(msg), /Tonalité corrigée de la principale : 7A/.test(msg)],
+    [true, true]);
+  check("Retirer de ma liste : elle montre les réglages de chaque autre version perdus",
+    [/New \(Club Mix\) : nom de mix saisi « Club Mix », grille calée à la main 142 BPM, tonalité corrigée 8B/.test(msg)], [true]);
+  check("Retirer de ma liste : elle montre les fichiers restants avec leur taille, le fichier introuvable et les copies AIFF",
+    [/Zed - Old\.wav \(1\.0 Mo\)/.test(msg), /Zed - Old \(Extended Mix\)\.wav \(introuvable sur le disque\)/.test(msg),
+     /Zed & Co - New \(2\)\.png \(2\.0 Mo\)/.test(msg), /Zed - Old \(Extended Mix\)\.aiff \(3\.0 Mo\)/.test(msg)],
+    [true, true, true, true]);
+  check("Retirer de ma liste annulé : l'action n'est pas envoyée", CALLS.api.length, nApi + 1);
+  ctx.CONFIRM = true;
+  await run(`removeHorsSc(${JSON.stringify(hsc)})`);
+  check("Retirer de ma liste confirmé : l'action réelle est envoyée",
+    CALLS.api.at(-1), ["/api/hors-sc-remove", {id: 9, preview: false}]);
   console.log(`\n${RESULTS.PASS} PASS, ${RESULTS.FAIL} FAIL`);
   process.exit(RESULTS.FAIL ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

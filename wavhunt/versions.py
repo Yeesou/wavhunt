@@ -5,8 +5,9 @@ library.json reste la source de vérité sur les fichiers : local_path (version 
 versions), dans cet ordre. La liste des sons (une ligne par version : api.track_view les renvoie avec leur fichier,
 leur durée, leur tonalité et leur BPM), le lecteur, rekordbox.xml et le tag titre écrit dans les fichiers (et leurs
 copies AIFF) prennent leur nom ici, pour qu'une version porte le même nom partout. Un son sans fichier principal
-(disparu, ou pris par un autre son) n'a aucune version pour rekordbox.xml et les tags (of) ; la liste montre quand
-même ses autres versions (others), jusqu'à ce que la synchro en promeuve une.
+(disparu, ou pris par un autre son) n'a plus de version principale (of) mais garde ses autres versions (others) : la
+liste, rekordbox.xml, les tags et le dossier AIFF les prennent (of(t) or others(t)), jusqu'à ce que la synchro en
+promeuve une ou qu'on en fasse la principale.
 
 Nom affiché :
   - la version principale porte le titre du son tel quel (un son à une seule version garde donc son nom) ;
@@ -23,9 +24,11 @@ la principale ni une autre version du son (comparé avec norm_path : casse, chem
 Le tag titre déjà écrit dans le fichier et sa copie AIFF ne suit que s'il vaut l'ancien nom affiché (écrit par
 Wavhunt) : un titre mis par l'utilisateur reste (api._retitle_version → tags.retitle, selon les réglages « taguer
 les fichiers » et dossier AIFF tenu à jour). C'est un choix de l'utilisateur, pas un cache : library.json le garde
-dans la table des données de version du son, `version_data` = {norm_path(fichier): {"mix": …}} (typed_mix ; un autre
-nom que la liste « versions » calculée par api.annotate_keys pour l'interface ; le ticket suivant y rangera aussi
-grille et tonalité par fichier).
+dans la table des données de version du son, `version_data` = {norm_path(fichier): {"mix": …, "grid": …, "key": …}}
+(typed_mix, typed_grid, typed_key ; un autre nom que la liste « versions » calculée par api.annotate_keys pour
+l'interface). La grille calée à la main et la tonalité corrigée d'une version autre que la principale y sont rangées,
+attachées à leur fichier ; celles de la principale restent dans les champs `grid_manual` et `key_manual`, et changent
+de place avec elle (demote / promote) pour rester attachées au bon fichier.
   - Gardé : l'entrée d'un fichier encore principal ou autre version du son, même introuvable (disque débranché, délai
     de grâce de la synchro). « Principale » ne change rien : chaque fichier garde son nom.
   - Suivi : fichier déplacé ou renommé (sync.remap_paths → follow_moves) ; fichier lié à un autre son, ou dont les
@@ -100,6 +103,82 @@ def typed_mix(t: dict, path) -> str | None:
     return ((t.get("version_data") or {}).get(norm_path(path)) or {}).get("mix")
 
 
+def typed_grid(t: dict, path) -> dict | None:
+    """Grille calée à la main pour le fichier `path` du son `t`, quand il est une autre version que la principale
+    (table version_data, même écrit autrement : casse, chemin relatif). None : pas de grille à la main ici."""
+    return ((t.get("version_data") or {}).get(norm_path(path)) or {}).get("grid")
+
+
+def typed_key(t: dict, path) -> str | None:
+    """Tonalité corrigée à la main pour le fichier `path` du son `t`, quand il est une autre version que la principale
+    (table version_data, même écrit autrement : casse, chemin relatif). None : pas de correction ici."""
+    return ((t.get("version_data") or {}).get(norm_path(path)) or {}).get("key")
+
+
+def _set_data(t: dict, path, field: str, value) -> bool:
+    """Range (ou retire si `value` est vide) le champ `field` de la fiche de version du fichier `path` du son `t`.
+    False (et rien ne change) : ce fichier n'est ni la principale ni une autre version de ce son."""
+    if not path or norm_path(path) not in _files(t):
+        return False
+    k = norm_path(path)
+    data = dict(t.get("version_data") or {})
+    entry = {f: v for f, v in (data.get(k) or {}).items() if f != field}
+    if value:
+        entry[field] = value
+    if entry:
+        data[k] = entry
+    else:
+        data.pop(k, None)
+    t["version_data"] = data
+    return True
+
+
+def is_main(t: dict, path) -> bool:
+    """`path` est-il la version principale du son `t` (même écrit autrement : casse, chemin relatif) ? False quand le
+    son n'a pas de fichier principal : une autre version reste une autre version, même sans principale."""
+    return bool(path and t.get("local_path") and norm_path(path) == norm_path(t["local_path"]))
+
+
+def demote(t: dict, path) -> None:
+    """Le fichier `path` cesse d'être la principale du son `t` (échange, promotion, liaison d'un autre fichier) : ses
+    corrections (grille calée à la main et tonalité corrigée) passent dans sa fiche de version, pour rester attachées
+    à ce fichier. Sans effet si `path` n'est pas la principale du moment."""
+    if not is_main(t, path):
+        return
+    k = norm_path(path)
+    g = (t.get("grid_manual") or None)
+    g = g if g and g.get("file") == k else None
+    key = t.get("key_manual") or None
+    if g or key:
+        data = dict(t.get("version_data") or {})
+        entry = dict(data.get(k) or {})
+        if g:
+            entry["grid"] = g
+        if key:
+            entry["key"] = key
+        data[k] = entry
+        t["version_data"] = data
+    t["grid_manual"], t["key_manual"] = None, None
+
+
+def promote(t: dict, path) -> None:
+    """Le fichier `path` devient la principale du son `t` : ses corrections quittent sa fiche de version et prennent
+    les champs de la principale (grid_manual, key_manual). Sans effet si `path` n'est pas (encore) la principale."""
+    if not is_main(t, path):
+        return
+    k = norm_path(path)
+    data = dict(t.get("version_data") or {})
+    entry = dict(data.get(k) or {})
+    g, key = entry.pop("grid", None), entry.pop("key", None)
+    if entry:
+        data[k] = entry
+    else:
+        data.pop(k, None)
+    t["version_data"] = data
+    t["grid_manual"] = g or None
+    t["key_manual"] = key or None
+
+
 def _version(t: dict, path: str, main: bool) -> dict:
     title = t.get("title") or ""
     in_name = guess_mix(path, title)                    # le mix lu dans le nom du fichier
@@ -129,8 +208,8 @@ def of(t: dict) -> list[dict]:
 
 def others(t: dict) -> list[dict]:
     """Les autres versions du son `t` (alt_paths), nommées comme dans of(), même quand il n'a plus de fichier
-    principal (disparu, ou pris par un autre son) : la liste leur garde leur ligne jusqu'à ce que la synchro en
-    promeuve une. rekordbox.xml et les tags ne prennent que of()."""
+    principal (disparu, ou pris par un autre son) : la liste, rekordbox.xml, les tags et le dossier AIFF les gardent
+    (of(t) or others(t)) jusqu'à ce que la synchro en promeuve une ou qu'on en fasse la principale."""
     return [_version(t, a, False) for a in t.get("alt_paths") or []]
 
 
@@ -153,16 +232,28 @@ def set_mix(t: dict, path, mix) -> bool:
     if not path or norm_path(path) not in _files(t):
         return False
     k, mix = norm_path(path), clean_mix(mix)
-    data = dict(t.get("version_data") or {})
-    entry = {f: v for f, v in (data.get(k) or {}).items() if f != "mix"}
-    if mix:
-        entry["mix"] = mix
-    if entry:
-        data[k] = entry
-    else:
-        data.pop(k, None)
-    t["version_data"] = data
-    return True
+    return _set_data(t, k, "mix", mix)
+
+
+def set_grid(t: dict, path, grid: dict | None) -> bool:
+    """Retient (ou oublie si None) la grille calée à la main de la version du son `t` dont le fichier est `path` (même
+    écrit autrement : casse, chemin relatif). False (et rien ne change) : ce fichier n'est ni la principale ni une
+    autre version de ce son."""
+    if not path or norm_path(path) not in _files(t):
+        return False
+    g = None
+    if grid:
+        g = {**grid, "file": norm_path(path)}
+    return _set_data(t, path, "grid", g)
+
+
+def set_key(t: dict, path, camelot: str | None) -> bool:
+    """Retient (ou oublie si None) la tonalité corrigée à la main de la version du son `t` dont le fichier est `path`
+    (même écrit autrement : casse, chemin relatif). False (et rien ne change) : ce fichier n'est ni la principale ni
+    une autre version de ce son."""
+    if not path or norm_path(path) not in _files(t):
+        return False
+    return _set_data(t, path, "key", camelot or None)
 
 
 def prune(t: dict) -> int:
@@ -192,14 +283,19 @@ def give(giver: dict, taker: dict | None, path) -> None:
 
 def follow_moves(t: dict, moved: dict) -> None:
     """Fichiers déplacés ou renommés ({norm_path(ancien): nouveau chemin}, sync.find_moved) : leurs données de
-    version suivent. Rien n'est écrasé si le nouveau chemin a déjà les siennes."""
+    version suivent (grille et tonalité attachées au fichier). Rien n'est écrasé si le nouveau chemin a déjà les
+    siennes."""
     data = t.get("version_data") or {}
     if not any(k in moved for k in data):
         return
     out = {k: v for k, v in data.items() if k not in moved}
     for k, v in data.items():
         if k in moved:
-            out.setdefault(norm_path(moved[k]), v)
+            nk = norm_path(moved[k])
+            g = v.get("grid")
+            if isinstance(g, dict) and g.get("file") == k:
+                v = {**v, "grid": {**g, "file": nk}}
+            out.setdefault(nk, v)
     t["version_data"] = out
 
 

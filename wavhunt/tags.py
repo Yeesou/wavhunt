@@ -490,12 +490,108 @@ def retitle(p: Path, old: str | None, new: str | None) -> str:
     return "kept" if any(x and x != new for x in found) else "same"
 
 
+def _retag_id3(p: Path, old_title, new_title, old_artist, new_artist, t_ch: bool, a_ch: bool) -> bool:
+    """TIT2, TALB et TPE1 d'un tag ID3 remplacés quand ils valent l'ancienne valeur (voir retag). Écrit sur une copie
+    vérifiée, puis remplace l'original."""
+    import mutagen
+    from mutagen.id3 import TALB, TIT2, TPE1
+    f = mutagen.File(p)
+    if f is None or f.tags is None or not hasattr(f.tags, "getall"):
+        return False
+    cur = lambda fid: " ".join(str(x) for fr in f.tags.getall(fid) for x in fr.text).strip()  # noqa: E731
+    changes = {}
+    if t_ch and cur("TIT2") == old_title:
+        changes["TIT2"] = (TIT2, new_title)
+    if t_ch and cur("TALB") == old_title:
+        changes["TALB"] = (TALB, new_title)
+    if a_ch and cur("TPE1") == old_artist:
+        changes["TPE1"] = (TPE1, new_artist)
+    if not changes:
+        return False
+    before = (f.info.length, getattr(f.info, "sample_rate", None))
+    if shutil.disk_usage(p.parent).free < p.stat().st_size + 50_000_000:
+        raise OSError("plus assez de place sur le disque pour écrire sans risque")
+    tmp = p.with_name(f".{p.name}.wavhunt.tmp")
+    shutil.copy2(p, tmp)
+    try:
+        g = mutagen.File(tmp)
+        version = 4 if g.tags.version[:2] == (2, 4) else 3
+        for fid, (cls, val) in changes.items():
+            g.tags.delall(fid)
+            g.tags.add(cls(encoding=1, text=[val]))
+        g.save(v2_version=version)
+        h = mutagen.File(tmp)
+        if abs(h.info.length - before[0]) > 0.5 or getattr(h.info, "sample_rate", None) != before[1]:
+            raise OSError("vérification après écriture ratée")
+        for fid, (_, val) in changes.items():
+            if [str(x) for fr in h.tags.getall(fid) for x in fr.text] != [val]:
+                raise OSError("vérification après écriture ratée")
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return True
+
+
+@_one_at_a_time
+def retag(p: Path, old_title: str | None, new_title: str | None, old_artist: str | None,
+          new_artist: str | None) -> str:
+    """La fiche d'un son hors SoundCloud a changé de titre ou d'artiste : le titre, l'artiste et l'album déjà écrits
+    dans le fichier `p` suivent quand ils valaient encore l'ancienne valeur (celle de la fiche, ou le nom affiché de
+    la version que Wavhunt y avait écrit) ; un tag que tu as mis toi-même, différent, reste. Mêmes formats et même
+    vérification que retitle : TIT2/TALB/TPE1 (MP3, tag ID3 d'un WAV ou d'un AIFF), INAM/IPRD/IART du bloc INFO d'un
+    WAV, ©nam/©alb/©ART d'un m4a. Renvoie "ok", "same" ou "unsupported"."""
+    ext = p.suffix.lower()
+    if ext not in TAGGABLE:
+        return "unsupported"
+    t_ch = bool(old_title and new_title and old_title != new_title)
+    a_ch = bool(old_artist is not None and new_artist is not None and old_artist != new_artist)
+    if not (t_ch or a_ch):
+        return "same"
+    changed = False
+    if ext in (".m4a", ".mp4"):
+        from mutagen.mp4 import MP4
+        tags = MP4(p).tags or {}
+        cur = lambda atom: " ".join(str(x) for x in tags.get(atom) or []).strip()  # noqa: E731
+        edits = {}
+        if t_ch and cur("\xa9nam") == old_title:
+            edits["\xa9nam"] = [new_title]
+        if t_ch and cur("\xa9alb") == old_title:
+            edits["\xa9alb"] = [new_title]
+        if a_ch and cur("\xa9ART") == old_artist:
+            edits["\xa9ART"] = [new_artist]
+        if edits:
+            def edit(mp4_tags):
+                mp4_tags.update(edits)
+            _mp4_save(p, edit)
+            changed = True
+    else:
+        if ext == ".wav":
+            lay = _riff_layout(p)
+            info_i = next((c for c in lay[0] if c[0] == b"LIST" and c[3] == b"INFO"), None) if lay else None
+            if info_i is not None:
+                with open(p, "rb") as f:
+                    vals = {k: _info_text(v) for k, v in _info_entries(f, info_i)}
+                want, replace = {}, set()
+                if t_ch and vals.get(b"INAM") == old_title:
+                    want["title"], replace = new_title, replace | {b"INAM"}
+                if t_ch and vals.get(b"IPRD") == old_title:
+                    want["album"], replace = new_title, replace | {b"IPRD"}
+                if a_ch and vals.get(b"IART") == old_artist:
+                    want["artist"], replace = new_artist, replace | {b"IART"}
+                if replace and write_wav_info(p, want, replace=replace) == "ok":
+                    changed = True
+        if _retag_id3(p, old_title, new_title, old_artist, new_artist, t_ch, a_ch):
+            changed = True
+    return "ok" if changed else "same"
+
+
 def key_for_tag(t: dict, p: Path, cfg: dict, analyze: bool = False) -> str | None:
-    """Tonalité à écrire dans un fichier (notation classique). analyze=True : analyse tout de suite un fichier qui
-    ne l'a pas encore été (nouveau fichier : ≈ 1 à 2 s) ; sinon seulement le résultat déjà connu."""
-    main = bool(t.get("local_path")) and norm_path(t["local_path"]) == norm_path(p)
-    if main and t.get("key_manual"):  # corrigée à la main : prime sur l'analyse
-        return keys.classic(t["key_manual"])
+    """Tonalité à écrire dans un fichier (notation classique) : la correction à la main de ce fichier (principale ou
+    autre version), sinon sa reprise de rekordbox, sinon son analyse. analyze=True : analyse tout de suite un fichier
+    qui ne l'a pas encore été (nouveau fichier : ≈ 1 à 2 s) ; sinon seulement le résultat déjà connu."""
+    k = keys.key_of(t, p)
+    if k and k.get("src") == "manual" and k.get("camelot"):  # corrigée à la main : prime sur l'analyse
+        return keys.classic(k["camelot"])
     if not cfg.get("detect_keys", True):
         return None
     if analyze and keys.can_analyze(p) and keys.needs_analysis(p) and not keys.keydetect.available():
@@ -508,8 +604,8 @@ def bpm_text(b: float) -> str:
 
 
 def bpm_for_tag(p: Path, cfg: dict, t: dict | None = None) -> str | None:
-    """BPM à écrire dans un fichier : la grille calée à la main (fichier principal de `t`), sinon une grille sûre de
-    l'analyse (kick régulier) ; "160" ou "159.50"."""
+    """BPM à écrire dans un fichier : la grille calée à la main pour ce fichier (principale ou autre version du son
+    `t`), sinon une grille sûre de l'analyse (kick régulier) ; "160" ou "159.50"."""
     manual = keys.manual_grid(t, p)
     if not cfg.get("detect_keys", True) and not manual and not keys.rb_grid(p):  # analyse coupée : tes réglages seulement
         return None
@@ -700,12 +796,13 @@ def read_tags(path, member: str | None = None) -> dict:
 
 
 def tag_track_files(t: dict, cfg: dict, analyze: bool = False) -> dict:
-    """Complète les tags du fichier principal et des autres versions d'un son (seulement dans le dossier de sons).
-    Le titre écrit est le nom affiché de chaque version (module versions). analyze=True : analyse la tonalité des
-    fichiers qui ne l'ont pas encore été (nouveaux fichiers)."""
+    """Complète les tags du fichier principal et des autres versions d'un son (seulement dans le dossier de sons),
+    y compris les versions restantes quand le son n'a plus de fichier principal (versions.others). Le titre écrit
+    est le nom affiché de chaque version (module versions). analyze=True : analyse la tonalité des fichiers qui ne
+    l'ont pas encore été (nouveaux fichiers)."""
     out = {"ok": 0, "already": 0, "unsupported": 0, "odd": 0, "errors": 0}
     cover, mime = cover_of(t)
-    for v in versions.of(t):
+    for v in versions.of(t) or versions.others(t):
         p, title = Path(v["path"]), v["name"]
         if not p.is_file() or not within(p, [cfg["tracks_dir"]]):
             continue

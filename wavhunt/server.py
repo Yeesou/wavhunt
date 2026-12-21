@@ -29,7 +29,9 @@ from .api import (
     api_dedupe_versions, api_dup_distinct, api_unfile_remixes, api_version_mix, api_not_version
 )
 from .adopt import api_adopt, api_sc_search
-from .hors_sc import api_create as api_hors_sc_create, api_prefill as api_hors_sc_prefill
+from .hors_sc import (api_create as api_hors_sc_create, api_link_sc as api_hors_sc_link,
+                      api_prefill as api_hors_sc_prefill, api_remove as api_hors_sc_remove,
+                      api_update as api_hors_sc_update)
 from .rbimport import api_rekordbox_import
 from .settings import api_pick_folder, api_pick_image, api_settings_get, api_settings_save, api_token
 
@@ -109,11 +111,12 @@ class Handler(BaseHTTPRequestHandler):
                       and within(p, [cfg["tracks_dir"], *cfg["inbox_dirs"]]))
                 return self._json({"peaks": waveform(p) if ok else None})
             if u.path == "/api/key-passages":
-                return self._json(api_key_passages(int(q["id"][0])))
+                return self._json(api_key_passages(int(q["id"][0]), q.get("path", [""])[0] or None))
             if u.path == "/api/segment":  # extrait audio (ou son entier) pour l'éditeur de grille (+ durée totale du fichier)
                 whole = q.get("whole", ["0"])[0] in ("1", "true", "oui")
                 wav, total = api_segment(int(q["id"][0]), float(q.get("start", ["0"])[0]),
-                                         float(q.get("dur", ["24"])[0]), whole=whole)
+                                         float(q.get("dur", ["24"])[0]), whole=whole,
+                                         path=q.get("path", [""])[0] or None)
                 return self._send(200, wav, "audio/wav", {"X-Duration": f"{total:.3f}"})
             if u.path == "/api/candidates":
                 return self._json(api_candidates(int(q["id"][0])))
@@ -152,7 +155,8 @@ class Handler(BaseHTTPRequestHandler):
                       "/api/dup-distinct": api_dup_distinct, "/api/unfile-remixes": api_unfile_remixes,
                       "/api/version-mix": api_version_mix, "/api/not-version": api_not_version,
                       "/api/hors-sc-prefill": api_hors_sc_prefill, "/api/hors-sc": api_hors_sc_create,
-                      "/api/pick-image": api_pick_image}
+                      "/api/hors-sc-update": api_hors_sc_update, "/api/hors-sc-remove": api_hors_sc_remove,
+                      "/api/hors-sc-link": api_hors_sc_link, "/api/pick-image": api_pick_image}
             if u.path == "/api/playlists":  # modifie config.json puis relance une synchro
                 res = api_playlists(body)
                 start_sync(bool(body.get("download", True)))

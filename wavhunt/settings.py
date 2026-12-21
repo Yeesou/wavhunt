@@ -206,6 +206,6 @@ def api_pick_folder(body: dict) -> dict:
 
 def api_pick_image(body: dict) -> dict:
     """Ouvre le sélecteur de fichier natif sur les images (cover d'un son hors SoundCloud), seulement dans la fenêtre
-    de l'application. Ne lit ni ne copie rien : la création du son vérifie et copie l'image choisie."""
+    de l'application. Ne lit ni ne copie rien : la création ou la modification du son vérifie et copie l'image choisie."""
     return _native_dialog("OPEN", "d'image", allow_multiple=False,
                           file_types=("Images (*.jpg;*.jpeg;*.png;*.webp)", "Tous les fichiers (*.*)"))

@@ -56,6 +56,19 @@ function dupFile(f, role, extra = "") {
 const distinctBtn = (tid, path) => `<button class="btn sm" data-dup-distinct="${esc(path)}" data-id="${tid}" title="Même durée, mais un autre mix (VIP, edit…) : ne plus le proposer">Pas un doublon</button>`;
 
 /* ── 1. même mix en double sur un son ───────────────────── */
+/* corrections d'une version perdues avec son fichier (grille calée à la main, tonalité corrigée) */
+function dupLostBits(l) {
+  const bits = [];
+  if (l?.grid) bits.push(`grille calée à la main (${l.grid.bpm} BPM)`);
+  if (l?.key) bits.push(`tonalité corrigée (${fmtKey(l.key)})`);
+  return bits.join(", ");
+}
+const dupLostNotes = g => g.gone.filter(f => dupLostBits(f.lost))
+  .map(f => `• ${f.name} (${g.title}) : ${dupLostBits(f.lost)}`);
+function dupGroupLostHtml(x) {
+  const notes = x.gone.filter(f => dupLostBits(f.lost)).map(f => `${f.name} : ${dupLostBits(f.lost)}`);
+  return notes.length ? `<p class="dup-note warn">Perdu avec le fichier mis de côté : ${esc(notes.join(" · "))}.</p>` : "";
+}
 function dupGroupsHtml() {
   const g = DUPS.groups;
   const head = `<div class="orph-h">Même mix en double sur un son<b>${g.length}</b></div>`;
@@ -67,6 +80,7 @@ function dupGroupsHtml() {
       ${dupFile(x.keep, {cls: "keep", txt: x.keep.was_main ? "gardé" : "gardé, devient le principal"}, x.keep.was_main ? "" : distinctBtn(x.track_id, x.keep.path))}
       ${x.gone.map(f => dupFile(f, {cls: "gone", txt: f.was_main ? "mis de côté (était le principal)" : "mis de côté"},
         f.was_main ? "" : distinctBtn(x.track_id, f.path))).join("")}
+      ${dupGroupLostHtml(x)}
       ${DUP_GRID[x.grid] ? `<p class="dup-note${x.grid === "perdue" ? " warn" : ""}">${DUP_GRID[x.grid](x.keep.name)}</p>` : ""}
     </section>`).join("")
     + `<div class="dup-foot"><span class="muted" id="dupSum"></span><span class="grow"></span>
@@ -75,7 +89,7 @@ function dupGroupsHtml() {
 // grille calée à la main sur l'ancien fichier principal : reportée (même mix, même calage vérifié) ou pas
 const DUP_GRID = {
   suit: name => `Ta grille calée à la main suit ${esc(name)} (même calage vérifié).`,
-  perdue: name => `Ta grille calée à la main ne peut pas suivre ${esc(name)} (calage différent, ou pas encore analysé) : il faudra la recaler. Elle reste enregistrée pour l'ancien fichier.`,
+  perdue: name => `Ta grille calée à la main ne peut pas suivre ${esc(name)} (calage différent, ou pas encore analysé, ou ${esc(name)} a déjà sa grille) : il faudra la recaler. Elle est oubliée avec l'ancien fichier.`,
 };
 const dupPicked = () => (DUPS?.groups || []).filter(x => !DUP_OFF.has(x.id));
 function dupSync() {
@@ -143,14 +157,15 @@ async function dupApply(btn) {
   if (!g.length) return;
   const lines = g.flatMap(x => x.gone.map(f => `• ${f.name} (${x.title})`));
   const shown = lines.slice(0, 14).join("\n") + (lines.length > 14 ? `\n… et ${lines.length - 14} autre(s)` : "");
-  const lost = g.filter(x => x.grid === "perdue").map(x => `• ${x.title}`);
+  const lost = g.flatMap(dupLostNotes);
   if (!confirm(`Mettre de côté ${lines.length} fichier(s) de ${g.length} son(s) :\n\n${shown}\n\nAucun fichier n'est supprimé : ils passent dans Fichiers non liés, et la synchro ne les rattache plus. rekordbox garde les doublons qu'il a déjà : retire-les de sa collection.`
-    + (lost.length ? `\n\n⚠ Grille calée à la main qui ne suit pas le nouveau fichier (à recaler) :\n${lost.join("\n")}` : "") + `\n\nContinuer ?`)) return;
+    + (lost.length ? `\n\n⚠ Corrections perdues avec les fichiers mis de côté (à refaire ou recaler) :\n${lost.join("\n")}` : "") + `\n\nContinuer ?`)) return;
   await dupRun(btn, "En cours…", async () => {
     const r = await api("/api/dedupe-versions", {preview: false, accept: g.map(x => x.id)});
-    const gl = r.grids_lost || [];
+    const gl = r.grids_lost || [], kl = r.keys_lost || [];
     toast(`${r.detached} fichier(s) mis de côté` + (r.changed ? ` · ${r.changed} son(s) pas touché(s) : changé(s) depuis l'affichage, vérifie à nouveau` : "")
-      + (gl.length ? ` · grille à recaler : ${gl.join(", ")}` : ""), !!(r.changed || gl.length));
+      + (gl.length ? ` · grille à recaler : ${gl.join(", ")}` : "") + (kl.length ? ` · tonalité corrigée perdue : ${kl.join(", ")}` : ""),
+      !!(r.changed || gl.length || kl.length));
   });
 }
 async function dupDelete(btn) {
@@ -179,14 +194,23 @@ async function dupTake(btn) {
     : from.liked_at && !from.wanted && !from.manual ? "c'est un like : sans fichier, il repasse dans Likes à trier."
     : "il reste dans ta liste, sans fichier.";
   const alts = from.alt_paths?.length || 0;
-  const grid = (DUPS?.twins || []).flatMap(x => [x.a, x.b]).find(s => s.track_id === to.id && s.path !== d.path)?.grid_take;
+  const taker = (DUPS?.twins || []).flatMap(x => [x.a, x.b]).find(s => s.track_id === to.id && s.path !== d.path);
+  const grid = taker?.grid_take, tl = taker?.lost_take || {};
+  const gridMsg = grid === "suit"
+    ? (tl.grid ? `\n\n⚠ La grille calée à la main du fichier pris devient la grille principale ; celle que tu avais calée sur l'ancien fichier de ${who(to)} est perdue.`
+               : "\n\nLa grille calée à la main suit le fichier.")
+    : grid === "perdue" ? `\n\n⚠ La grille calée à la main de ${who(to)} ne peut pas suivre ce fichier (calage différent, ou pas encore analysé) : il faudra la recaler.` : "";
   if (!confirm(`${who(to)} prend le fichier ${name}.\n\nSon fichier actuel est mis de côté (Fichiers non liés, pas supprimé). ${who(from)} n'aura plus de fichier : ${fate}`
-    + (alts ? `\n\nSes ${alts} autre(s) version(s) passent aussi à ${who(to)}.` : "")
-    + (grid === "suit" ? "\n\nLa grille calée à la main suit le fichier." : grid === "perdue" ? `\n\n⚠ La grille calée à la main de ${who(to)} ne peut pas suivre ce fichier (calage différent, ou pas encore analysé) : il faudra la recaler.` : "")
+    + (alts ? `\n\nSes ${alts} autre(s) version(s) passent aussi à ${who(to)}.` : "") + gridMsg
+    + (tl.key ? `\n\nTonalité corrigée de ${who(to)} perdue avec son ancien fichier : ${fmtKey(tl.key)}.` : "")
     + `\n\nContinuer ?`)) return;
   await dupRun(btn, "En cours…", async () => {
     const r = await api("/api/link", {id: to.id, path: d.path, take_alts: true});
-    toast(`${who(to)} → ${name}` + (r.grid === "perdue" ? " · grille à recaler" : ""), r.grid === "perdue");
+    const lost = r.lost || {}, notes = [];
+    if (r.grid === "perdue") notes.push("grille à recaler");
+    else if (lost.grid) notes.push("grille calée à la main perdue");
+    if (lost.key) notes.push(`tonalité corrigée ${fmtKey(lost.key)} perdue`);
+    toast(`${who(to)} → ${name}` + (notes.length ? ` · ${notes.join(" · ")}` : ""), notes.length > 0);
   });
 }
 

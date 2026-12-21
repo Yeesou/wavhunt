@@ -39,19 +39,22 @@ let GE = null;               // état de l'éditeur
 let gridDrag = null;         // glisser en cours sur l'onde
 let gridTapTimer = 0;        // minuterie d'effacement de la série de taps (GRID_TAP_CLEAR_MS après le dernier)
 
-function openGrid(t) {
+function openGrid(t, path = null) {
   gridStop();
   clearTimeout(gridTapTimer); gridTapTimer = 0;
-  const g = t.grid || t.grid_auto;
-  const dur = t.file?.duration || t.duration || 0;
-  GE = {t, model: new GridModel({bpm: g?.bpm || 150, inizio: g?.inizio || 0, battito: g?.battito || 1}),
-        src0: t.grid?.src || "none", auto: t.grid_auto, autoModel: t.grid_auto ? new GridModel(t.grid_auto) : null,
+  const v = path ? (t.versions || []).find(x => x.path === path) || null : null;
+  const vp = v ? v.path : (path || t.local_path || "");  // fichier de la version éditée (défaut : la principale)
+  const grid0 = v ? v.grid : t.grid, auto = v ? v.grid_auto : t.grid_auto;
+  const g = grid0 || auto;
+  const dur = (v ? v.duration : 0) || t.file?.duration || t.duration || 0;
+  GE = {t, path: vp, v, grid0, auto, model: new GridModel({bpm: g?.bpm || 150, inizio: g?.inizio || 0, battito: g?.battito || 1}),
+        src0: grid0?.src || "none", autoModel: auto ? new GridModel(auto) : null,
         dur, buf: null, sr: 0, playhead: 0, moved: false, view: null, peaks: null, msg: "",
         armed: false, armX: null};
   gridDrag = null;
   gridDlg.innerHTML = `
     <div class="dlg-head"><div><h2 id="gridDlgT">Caler la grille</h2>
-      <div class="dlg-file">${ic("disc", "sm")}<b>${esc(t.artist)} - ${esc(t.title)}</b><span class="num" id="geSrc"></span></div></div>
+      <div class="dlg-file">${ic("disc", "sm")}<b>${esc(t.artist)} - ${esc(t.title)}</b>${v && !v.main ? `<span class="tag" title="${esc(v.path)}">${esc(v.name)}</span>` : ""}<span class="num" id="geSrc"></span></div></div>
       <button class="btn-icon" data-ge="close" aria-label="Fermer (Échap)">${ic("x")}</button></div>
     <p class="ge-help"><b>Écouter</b> (ou <kbd>Espace</kbd>) joue depuis la tête de lecture ; l'onde défile dessous. <kbd>En boucle</kbd> reboucle sur 4 mesures (16 temps) à partir du départ, sinon la lecture va jusqu'à la fin du son. Si la grille est juste, chaque clic tombe <b>pile sur le kick</b>. <b>Glisse l'onde</b> (à gauche : avance, à droite : recule) pour te déplacer sur tout le son, même pendant la lecture : le son se coupe pendant le glisser et reprend au relâchement depuis la nouvelle position. La <b>vue d'ensemble</b>, en haut, montre le son entier : la ligne blanche est la tête de lecture, et le cadre de la zone affichée entoure la partie du son montrée en dessous. <b>Clique ou glisse dedans</b> pour y amener la tête de lecture (pendant la lecture, elle reprend depuis là). Au clavier, <kbd>Origine</kbd>/<kbd>Fin</kbd> vont au début/à la fin et <kbd>Page préc.</kbd>/<kbd>Page suiv.</kbd> reculent ou avancent d'une vue large (≈ 16 mesures) ; pendant la lecture, elle reprend à la nouvelle position (à la fin, la lecture s'arrête), et ces touches ne font rien dans un champ de saisie. <b>Molette</b> : zoom autour de la tête de lecture, <b>Vue large</b> : ≈ 16 mesures, <b>Loupe</b> : 2 temps. Un clic sans glisser ne modifie jamais la grille, sauf avec <b>Placer le temps 1</b> armé : une ligne marquée « 1 » suit la souris sur l'onde et un clic pose le temps 1 exactement là, puis désarme le bouton (glisser l'onde reste possible ; <kbd>Échap</kbd> désarme d'abord). La carte <b>Calage</b> : <kbd>←</kbd> <kbd>→</kbd> décale la grille de 1 ms (<kbd>Maj</kbd> : 10 ms), <kbd>Alt</kbd>+clic sur un temps : en faire le temps 1, <kbd>Ctrl</kbd>+<kbd>Z</kbd> : annuler, <kbd>Échap</kbd> : désarmer ou fermer. Carte <b>BPM</b> : <b>TAP</b> ou <kbd>T</kbd> tape le tempo au rythme du son ; la moyenne des taps s'applique dès le 4e tap, arrondie au dixième et ancrée sur la tête de lecture, et la série repart après 2 s sans tap. Carte <b>Écoute</b> : les curseurs <b>Son</b> et <b>Métronome</b> règlent chacun leur volume (en %, mémorisé, indépendant du volume du lecteur), même pendant la lecture.</p>
     <div class="ge-ov" id="geOv" title="Vue d'ensemble : clique ou glisse pour amener la tête de lecture"><canvas id="geOvCv"></canvas></div>
@@ -126,7 +129,7 @@ async function loadSound() {
   $("#geLoad").hidden = false;
   $("#geLoad").textContent = "Chargement du son…";
   try {
-    const r = await fetch(`/api/segment?id=${my.t.id}&whole=1`);
+    const r = await fetch(`/api/segment?id=${my.t.id}&whole=1${my.path ? `&path=${encodeURIComponent(my.path)}` : ""}`);
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
     const total = parseFloat(r.headers.get("X-Duration"));
     if (my !== GE) return;
@@ -148,8 +151,8 @@ async function loadSound() {
 }
 async function loadOverview() {  // la forme d'onde servie au lecteur (null : pas d'onde, la vue d'ensemble montre un trait)
   const my = GE;
-  if (!my?.t.local_path) return;
-  const peaks = await fetchPeaks(my.t.local_path);
+  if (!my?.path) return;
+  const peaks = await fetchPeaks(my.path);
   if (my !== GE) return;
   my.peaks = peaks;
   gridOvDraw();
@@ -186,10 +189,10 @@ function syncControls(force = false) {  // force : réécrit le champ BPM même 
   const m = GE.model, bpmEl = $("#geBpm");
   if (force || document.activeElement !== bpmEl) bpmEl.value = (+m.bpm.toFixed(3)).toString();
   $("#geBar").textContent = `premier temps du fichier = temps ${m.beatNum(m.firstBeat())}`;
-  const unsure = GE.src0 === "auto" && !GE.t.grid.sure;
+  const unsure = GE.src0 === "auto" && !GE.grid0?.sure;
   $("#geState").innerHTML = m.dirty ? "<b>Modifiée</b> : pas encore enregistrée"
     : GE.src0 === "manual" ? "Grille calée à la main"
-    : GE.src0 === "rekordbox" ? `Grille reprise de rekordbox${GE.t.grid.markers > 1 ? ` (<b>${GE.t.grid.markers} marqueurs</b> : l'enregistrer ici la remplace par une grille à tempo fixe)` : ""}`
+    : GE.src0 === "rekordbox" ? `Grille reprise de rekordbox${GE.grid0?.markers > 1 ? ` (<b>${GE.grid0.markers} marqueurs</b> : l'enregistrer ici la remplace par une grille à tempo fixe)` : ""}`
     : unsure ? "<b>Grille de l'analyse incertaine</b> (kick irrégulier) : vérifie-la, puis enregistre pour l'envoyer à rekordbox"
     : GE.src0 === "auto" ? "Grille de l'analyse (calée sur le kick)" : "Aucune grille : règle le BPM et cale le premier temps";
   $("#geSrc").textContent = `${fmtBpm(m.bpm)} BPM`;
@@ -429,9 +432,9 @@ function gridClose() {
   gridStop(); GE = null; gridDlg.close();
 }
 async function gridSave(reset) {
-  const t = GE.t;
-  let body = {id: t.id, reset: true};
-  if (!reset) body = {id: t.id, ...GE.model.forSave()};  // premier temps ramené dans la première mesure, battito recalculé
+  const t = GE.t, vp = GE.path;
+  let body = {id: t.id, reset: true, path: vp};
+  if (!reset) body = {id: t.id, path: vp, ...GE.model.forSave()};  // premier temps ramené dans la première mesure, battito recalculé
   $("#geSave").disabled = true;
   try {
     const r = await api("/api/grid", body);
