@@ -25,7 +25,7 @@ Modules, du socle vers l'interface (chacun n'importe que ceux d'avant) :
 """
 import sys
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"
 
 try:
     import requests  # noqa: F401  (vérifié ici pour un message clair si le module manque)
