@@ -159,11 +159,12 @@ def api_library() -> dict:
 
 
 def _after_change(lib, cfg, t):
-    if cfg.get("write_tags") and t.get("local_path"):  # réglage « taguer les nouveaux fichiers » (avec la tonalité)
+    versions_here = bool(versions.of(t) or versions.others(t))  # une autre version peut rester sans principale
+    if cfg.get("write_tags") and versions_here:  # réglage « taguer les nouveaux fichiers » (avec la tonalité)
         tag_track_files(t, cfg, analyze=True)
     t["file"] = probe_audio(Path(t["local_path"]), t.get("duration"), cfg["lq_kbps"]) if t.get("local_path") else None
     versions.prune(t)  # noms de mix des fichiers qui ne sont plus des versions de ce son (remplacé, délié, retiré)
-    if cfg.get("aiff_enabled") and t.get("local_path"):  # la copie AIFF suit le nouveau fichier
+    if cfg.get("aiff_enabled") and versions_here:  # la copie AIFF suit le nouveau fichier (ou les versions restantes)
         try:
             mirror_track(t, cfg, mirror_taken(lib, t))
         except Exception as e:
@@ -174,13 +175,14 @@ def _after_change(lib, cfg, t):
     analysis.start()  # autres versions, ou tags désactivés : la tonalité suit en tâche de fond
 
 
-def _version_path(t: dict, path) -> str:
+def _version_path(t: dict, path, cfg: dict) -> str:
     """Fichier d'une version du son `t` demandée par l'interface (`path` absent : la principale). Refusé si ce
-    fichier n'est ni la principale ni une autre version de ce son (comparé avec norm_path)."""
+    fichier n'est ni la principale ni une autre version de ce son (comparé avec norm_path), ou s'il est hors du
+    dossier de sons : l'interface ne fait lire et modifier que les fichiers de la bibliothèque."""
     if not path:
         return t.get("local_path") or ""
     v = versions.find(t, path)
-    if v is None:
+    if v is None or not within(Path(v["path"]), [cfg["tracks_dir"]]):
         raise ApiError("Ce fichier n'est pas une version de ce son")
     return v["path"]
 
@@ -189,9 +191,10 @@ def _track_audio(tid: int, path=None):
     """Fichier d'un son (la principale, ou la version `path`), prêt pour l'analyse de tonalité (sinon une erreur
     claire)."""
     from . import keydetect
+    cfg = load_config()
     with LOCK:
         t = find_track(load_lib(), tid)
-    vp = _version_path(t, path)
+    vp = _version_path(t, path, cfg)
     p = Path(vp)
     if not vp or not p.is_file():
         raise ApiError("Ce son n'a pas de fichier local" if not path else "Cette version n'a plus de fichier")
@@ -238,9 +241,10 @@ def api_segment(tid: int, start: float = 0.0, dur: float = SEGMENT_MAX_S, whole:
     aussi la durée totale du fichier décodé. Lecture seule ; le fichier vient de library.json, jamais de la requête."""
     import io
     import soundfile as sf
+    cfg = load_config()
     with LOCK:
         t = find_track(load_lib(), tid)
-    vp = _version_path(t, path)
+    vp = _version_path(t, path, cfg)
     p = Path(vp)
     if not vp or not p.is_file():
         raise ApiError("Ce son n'a pas de fichier local" if not path else "Cette version n'a plus de fichier")
@@ -370,11 +374,11 @@ def api_grid(body: dict) -> dict:
     with LOCK:
         lib = load_lib()
         t = find_track(lib, int(body["id"]))
-        vp = _version_path(t, body.get("path"))
+        vp = _version_path(t, body.get("path"), cfg)
         p = Path(vp)
         if not vp or not p.is_file():
             raise ApiError("Ce son n'a pas de fichier local" if not body.get("path") else "Cette version n'a plus de fichier")
-        main = not t.get("local_path") or norm_path(vp) == norm_path(t["local_path"])
+        main = versions.is_main(t, vp)
         if body.get("reset"):
             if main:
                 t["grid_manual"] = None
@@ -426,9 +430,9 @@ def _set_key(lib, cfg, t, camelot, path=None) -> str:
     dossier AIFF suit). Renvoie le chemin du fichier réglé."""
     if camelot is not None and camelot not in keys.CAMELOT:
         raise ApiError("Tonalité invalide")
-    vp = _version_path(t, path)
+    vp = _version_path(t, path, cfg)
     p = Path(vp) if vp else None
-    main = bool(vp) and (not t.get("local_path") or norm_path(vp) == norm_path(t["local_path"]))
+    main = versions.is_main(t, vp)
     if main:
         t["key_manual"] = camelot
     elif vp:
@@ -447,7 +451,7 @@ def _set_key(lib, cfg, t, camelot, path=None) -> str:
                 t["file"] = probe_audio(p, t.get("duration"), cfg["lq_kbps"])
         except Exception as e:
             log(f"⚠ tonalité non écrite dans {p.name} : {e}")
-    if cfg.get("aiff_enabled") and t.get("local_path"):
+    if cfg.get("aiff_enabled") and (versions.of(t) or versions.others(t)):  # une version peut rester sans principale
         try:
             mirror_track(t, cfg, mirror_taken(lib, t))
         except Exception as e:
@@ -537,7 +541,8 @@ def _retitle_version(lib: dict, cfg: dict, t: dict, path: str, old: str | None, 
     devinette) : le titre déjà écrit suit (tags.retitle : seulement là où il vaut `old`, le nom que Wavhunt y a écrit ;
     un titre à toi reste), comme les autres tags :
       - dans le fichier, si le réglage « taguer les fichiers » est actif et qu'il est dans le dossier de sons ; un
-        titre vide y est complété (tag_file), si le son a un fichier principal (comme tag_track_files) ;
+        titre vide y est complété (tag_file) dès qu'il reste des versions de ce son, avec ou sans fichier principal
+        (comme tag_track_files) ;
       - dans sa copie du dossier AIFF, si le dossier AIFF est tenu à jour (copie de library.json, dans ce dossier) ;
         mirror_track complète ensuite un titre vide. Un lien dur (FLAC, Opus…) n'est jamais écrit (retitle refuse).
     Un fichier verrouillé (ouvert dans rekordbox…) est noté dans le Journal : le nom de mix est quand même gardé."""
@@ -548,7 +553,7 @@ def _retitle_version(lib: dict, cfg: dict, t: dict, path: str, old: str | None, 
         try:
             if retitle(p, old, new) == "kept":
                 log(f"  {p.name} : titre gardé (pas celui que Wavhunt y avait écrit)")
-            if t.get("local_path"):
+            if versions.of(t) or versions.others(t):  # une version peut rester sans fichier principal
                 cover, mime = cover_of(t)
                 tag_file(p, t, new, cover, mime, key_for_tag(t, p, cfg), bpm_for_tag(p, cfg, t))
             if n == norm_path(t.get("local_path") or ""):
@@ -563,7 +568,7 @@ def _retitle_version(lib: dict, cfg: dict, t: dict, path: str, old: str | None, 
             retitle(copy, old, new)
         except Exception as e:
             log(f"⚠ titre non écrit dans {copy.name} (dossier AIFF) : {e}")
-    if t.get("local_path"):
+    if versions.of(t) or versions.others(t):
         try:
             mirror_track(t, cfg, mirror_taken(lib, t))
         except Exception as e:
@@ -591,18 +596,22 @@ def _other_version(t: dict, path) -> str | None:
 def _unfile_losses(t: dict, alt: str) -> dict:
     """Ce que l'autre version `alt` du son `t` perd en sortant de ses versions, sans rien modifier (l'aperçu et l'action
     le calculent de la même façon) : `mix`, son nom de mix saisi ; `copy`, sa copie du dossier AIFF, dont seule la
-    correspondance part (la copie reste sur le disque). None : rien de ce côté-là."""
+    correspondance part (la copie reste sur le disque) ; `grid`, sa grille calée à la main ; `key`, sa tonalité
+    corrigée : versions.prune oublie sa fiche de version (les corrections sont attachées à ce fichier). None : rien
+    de ce côté-là."""
     n = norm_path(alt)
     return {"mix": versions.typed_mix(t, alt),
-            "copy": next((c for s, c in (t.get("mirror") or {}).items() if norm_path(s) == n), None)}
+            "copy": next((c for s, c in (t.get("mirror") or {}).items() if norm_path(s) == n), None),
+            "grid": versions.typed_grid(t, alt), "key": versions.typed_key(t, alt)}
 
 
 def _unfile_version(t: dict, alt: str) -> dict:
     """Sort l'autre version `alt` (chemin tel que cité dans alt_paths) des versions du son `t` : elle quitte
     alt_paths et entre dans alt_rejected (la synchro ne la rattache plus à ce son), sa correspondance AIFF, devenue
-    morte, est retirée (la copie reste sur le disque), et son nom de mix saisi est purgé (versions.prune). Aucun
-    fichier n'est touché. Une seule logique pour « Ce n'est pas une version… » (api_not_version) et la sortie des
-    remixes (api_unfile_remixes). Renvoie ce qui a été perdu (_unfile_losses)."""
+    morte, est retirée (la copie reste sur le disque), et sa fiche de version est purgée (versions.prune) : nom de mix
+    saisi, grille calée à la main, tonalité corrigée. Aucun fichier n'est touché. Une seule logique pour « Ce n'est
+    pas une version… » (api_not_version) et la sortie des remixes (api_unfile_remixes). Renvoie ce qui a été perdu
+    (_unfile_losses)."""
     lost = _unfile_losses(t, alt)
     n = norm_path(alt)
     t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) != n]
@@ -616,13 +625,14 @@ def api_not_version(body: dict) -> dict:
     """« Ce n'est pas une version… » (fiche, section Versions) : {id, path} d'une autre version de ce son, un remix ou
     l'edit d'un autre DJ rangé là par erreur. Refusé pour un fichier qui n'est pas une autre version de ce son (la
     principale, le fichier d'un autre son ; comparé avec norm_path).
-    {preview: true} (défaut) : ne touche à rien, même pendant une synchro. {preview, path, name, title, mix, copy} :
-    ce qui sera perdu, son nom de mix saisi (`mix`) et la correspondance avec sa copie AIFF (`copy`, la copie reste),
-    None quand il n'y en a pas.
+    {preview: true} (défaut) : ne touche à rien, même pendant une synchro. {preview, path, name, title, mix, copy,
+    grid, key} : ce qui sera perdu : son nom de mix saisi (`mix`), la correspondance avec sa copie AIFF (`copy`, la
+    copie reste), sa grille calée à la main (`grid`) et sa tonalité corrigée (`key`), None quand il n'y en a pas.
     {preview: false} : recalculé sous le verrou (un aperçu peut avoir vieilli), refusé pendant une synchro. Le fichier
-    sort des versions (_unfile_version) : alt_rejected, correspondance AIFF et nom de mix oubliés, aucun fichier
-    touché. Il repasse dans Fichiers non liés et sort de rekordbox.xml ; c'est définitif : pour le retrouver, il faut le
-    lier de nouveau (et renommer son mix). Renvoie {ok, path, mix, copy} : ce qui a vraiment été perdu."""
+    sort des versions (_unfile_version) : alt_rejected, correspondance AIFF et fiche de version (nom de mix, grille,
+    tonalité) oubliés, aucun fichier touché. Il repasse dans Fichiers non liés et sort de rekordbox.xml ; c'est
+    définitif : pour le retrouver, il faut le lier de nouveau (et refaire nom de mix, grille et tonalité). Renvoie
+    {ok, path, mix, copy, grid, key} : ce qui a vraiment été perdu."""
     preview = body.get("preview", True) is not False
     with LOCK:
         if not preview:
@@ -642,6 +652,8 @@ def api_not_version(body: dict) -> dict:
     log(f"{Path(alt).name} n'est pas une version de « {t.get('title')} » : sorti de ses versions, dans Fichiers non "
         f"liés (fichier conservé, la synchro ne le rattache plus à ce son)"
         + (f" · nom de mix « {lost['mix']} » oublié" if lost["mix"] else "")
+        + (f" · grille calée à la main ({lost['grid']['bpm']:g} BPM) oubliée" if lost["grid"] else "")
+        + (f" · tonalité corrigée {lost['key']} oubliée" if lost["key"] else "")
         + (f" · sa copie AIFF reste : {Path(lost['copy']).name}" if lost["copy"] else ""))
     return {"ok": True, "path": alt, **lost}
 
@@ -656,11 +668,12 @@ def _unlink_path_everywhere(lib, p: Path, keep=None, adopt_alts: bool = False) -
         if o is keep:
             continue
         if o.get("local_path") and norm_path(o["local_path"]) == norm_path(p):
+            versions.demote(o, o["local_path"])  # ses corrections restent attachées au fichier qui s'en va
             o["local_path"], o["match"], o["file"] = None, None, None
             lost.append(o)
         o["alt_paths"] = [a for a in o.get("alt_paths") or [] if norm_path(a) != norm_path(p)]
         _give_mirror(o, keep, p)
-        versions.give(o, keep, p)  # son nom de mix le suit aussi
+        versions.give(o, keep, p)  # nom de mix, grille et tonalité corrigés le suivent
         if o in lost and adopt_alts and keep is not None:
             mine = {norm_path(x) for x in [keep.get("local_path"), str(p), *(keep.get("alt_paths") or [])] if x}
             for a in o["alt_paths"]:
@@ -707,10 +720,14 @@ def _grid_carry(t: dict, old, new, cache: dict | None = None) -> dict | None | b
 def _grid_preview(t: dict, old, new, giver: dict | None = None, cache: dict | None = None) -> str | None:
     """Ce que deviendrait la grille calée à la main quand `t` passe de `old` à `new`, sans rien modifier : celle que
     `giver` avait calée sur ce fichier même (« Prendre » : elle suit le fichier, sans décalage), sinon la sienne si
-    elle peut suivre (voir _grid_carry). "suit", "perdue" ou None."""
+    elle peut suivre (voir _grid_carry) et si `new` n'a pas déjà sa propre grille (fiche de version, qui la remplace).
+    "suit", "perdue" ou None."""
     g = (giver or {}).get("grid_manual")
     if g and g.get("file") == norm_path(new):
         return "suit"
+    if versions.typed_grid(t, new):  # le fichier repris a déjà sa grille : celle de l'ancien est remplacée
+        gm = t.get("grid_manual")
+        return "perdue" if gm and gm.get("file") == norm_path(old) else None
     c = _grid_carry(t, old, new, cache)
     return "suit" if c else "perdue" if c is False else None
 
@@ -737,14 +754,16 @@ def api_link(body: dict) -> dict:
     {id, path: null} délie (le fichier principal et les autres versions) ; {id, make_main: path} échange (sans
     fichier principal, pris par un autre son : cette version le devient, comme à la synchro).
     {id, path, take_alts: true} (« Prendre » de l'écran Doublons, même morceau) : le son qui avait ce fichier lui
-    donne aussi ses autres versions. Le fichier garde sa copie AIFF et son nom de mix saisi (un fichier remplacé ou
-    délié perd le sien : versions.prune) ; une grille calée à la main suit quand c'est
-    sûr (même mix, même calage) ; sinon `grid: "perdue"` (elle reste enregistrée, pour l'ancien fichier)."""
+    donne aussi ses autres versions. Le fichier garde sa copie AIFF, son nom de mix saisi et ses corrections
+    (grille calée à la main, tonalité corrigée : version_data le suivent et redeviennent ceux de la principale). Une
+    grille calée à la main de l'ancien principal suit le nouveau quand c'est sûr (même mix, même calage) ; sinon
+    `grid: "perdue"` : elle est oubliée avec l'ancien fichier, qui sort des versions (versions.prune)."""
     if "alt_remove" in body:  # une page pas rechargée : sans ce refus, le corps passerait pour un « Délier »
         raise ApiError("Recharge la page : « Ce n'est pas une version… » montre maintenant un aperçu avant d'agir")
     require_idle()
     cfg = load_config()
     note, grid = None, None
+    lost_info = {"grid": None, "key": None}
     with LOCK:
         lib = load_lib()
         t = find_track(lib, int(body["id"]))
@@ -773,45 +792,56 @@ def api_link(body: dict) -> dict:
                     t["alt_paths"] = [*(t.get("alt_paths") or []), str(p)]
             else:
                 previous = t.get("local_path")
+                old_key = t.get("key_manual") if previous else None
+                old_grid = (t.get("grid_manual") if previous and norm_path(previous) != norm_path(p)
+                            and (t.get("grid_manual") or {}).get("file") == norm_path(previous) else None)
                 # même mix dans un autre fichier : la grille calée à la main peut suivre (calculée avant l'échange)
                 carry = _grid_carry(t, previous, p) if previous and norm_path(previous) != norm_path(p) else None
                 n_alts = len(t.get("alt_paths") or [])
                 versions.demote(t, previous)  # les corrections de l'ancien fichier restent les siennes
                 lost = _unlink_path_everywhere(lib, p, keep=t, adopt_alts=bool(body.get("take_alts")))
-                giver = lost[0] if lost else None
-                giver_grid = (giver or {}).get("grid_manual")
-                giver_grid = giver_grid if giver_grid and giver_grid.get("file") == norm_path(p) else None
                 t["alt_paths"] = [a for a in t.get("alt_paths") or [] if norm_path(a) != norm_path(p)]
                 _mark_replaced(t, previous, p)
                 t["local_path"] = str(p)
                 versions.promote(t, p)  # ses corrections (reprises avec le fichier) deviennent celles de la principale
-                if not t.get("grid_manual") and giver_grid:
-                    t["grid_manual"] = {**giver_grid, "from_track": giver.get("title")}
-                    grid = "suit"
-                elif not t.get("grid_manual") and isinstance(carry, dict):
-                    t["grid_manual"] = carry
+                recovered = bool(t.get("grid_manual")) and (not previous or norm_path(previous) != norm_path(p))
+                if recovered or (not t.get("grid_manual") and isinstance(carry, dict)):
+                    if not recovered:
+                        t["grid_manual"] = carry
                     grid = "suit"
                 elif not t.get("grid_manual") and carry is False:
                     grid = "perdue"
+                if previous and norm_path(previous) != norm_path(p):
+                    preserved = not recovered and grid == "suit"  # seule la grille reportée de l'ancien garde sa grille
+                    lost_info = {"grid": None if preserved else old_grid, "key": old_key}
                 t["match"] = {"method": "manual", "at": now_iso()}
                 adopted = len(t["alt_paths"]) - n_alts
                 # deux uploads du même morceau portent souvent le même titre : l'uploader les distingue
                 who = lambda x: f"« {x.get('title')} »" + (f" ({x['uploader']})" if x.get("uploader") and any(  # noqa: E731
                     o.get("title") == t.get("title") for o in lost) else "")
+                grid_note = {"suit": ", grille calée à la main " + ("du fichier repris reprise" if recovered else "reportée"),
+                             "perdue": " · ⚠ la grille calée à la main ne suit pas"
+                                        " (calage différent ou pas encore analysé) : recale-la"}.get(grid, "")
+                if grid == "suit" and recovered and lost_info["grid"]:
+                    grid_note += " (celle de l'ancien fichier est perdue)"
                 note = (f"Lié : {p.name} → {who(t)}"
                         + "".join(f" (pris à {who(o)}, qui n'a plus de fichier)" for o in lost)
                         + (f", {adopted} autre(s) version(s) reprise(s) avec lui" if adopted > 0 else "")
                         + (f", ancien fichier conservé : {Path(previous).name}" if previous and norm_path(previous) != norm_path(p) else "")
-                        + {"suit": ", grille calée à la main reportée", "perdue": " · ⚠ la grille calée à la main ne suit pas"
-                           " (calage différent ou pas encore analysé) : recale-la"}.get(grid, ""))
+                        + grid_note
+                        + (f" · tonalité corrigée {lost_info['key']} oubliée" if lost_info["key"] else ""))
         else:  # délié : ses autres versions repartent avec lui dans Fichiers non liés
-            versions.demote(t, t.get("local_path"))  # ses corrections partent avec lui
+            prev = t.get("local_path")
+            old_key = t.get("key_manual")
+            old_grid = (t.get("grid_manual") if prev and (t.get("grid_manual") or {}).get("file") == norm_path(prev) else None)
+            versions.demote(t, prev)  # ses corrections partent avec lui
             t["local_path"], t["alt_paths"] = None, []
             t["match"] = {"method": "unlinked", "at": now_iso()}
+            lost_info = {"grid": old_grid, "key": old_key}
         _after_change(lib, cfg, t)
     if note:
         log(note)
-    return {"ok": True, "grid": grid}
+    return {"ok": True, "grid": grid, "lost": lost_info}
 
 
 def _duration(p, cache: dict) -> float | None:
@@ -846,6 +876,30 @@ def _group_id(tid: int, keep: str, gone: list) -> str:
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
+def _gone_lost(t: dict, path: str, was_main: bool, grid: str | None) -> dict:
+    """Corrections attachées au fichier `path` qui seront perdues en le mettant de côté (Doublons : versions.prune
+    efface sa fiche de version) : `grid`, sa grille calée à la main, et `key`, sa tonalité corrigée. Pour l'ancien
+    fichier principal (`was_main`, échangé contre un meilleur fichier), sa grille n'est gardée que si `grid` vaut
+    "suit" (elle suit le nouveau) ; sa tonalité est perdue (elle ne suit pas un autre fichier)."""
+    if was_main:
+        gm = t.get("grid_manual")
+        gm = gm if grid != "suit" and gm and gm.get("file") == norm_path(path) else None
+        return {"grid": gm, "key": t.get("key_manual")}
+    return {"grid": versions.typed_grid(t, path), "key": versions.typed_key(t, path)}
+
+
+def _take_lost(x: dict, y: dict, grid: str | None) -> dict:
+    """Corrections de l'ancien fichier principal du son `x` perdues quand `x` prend le fichier de `y` (« Prendre »
+    de l'écran Doublons, api_link take_alts) : sa grille calée à la main, sauf si elle suit le nouveau fichier (ni
+    remplacée par celle que le fichier pris avait déjà : `grid` "suit" vient alors du fichier pris), et sa tonalité
+    corrigée (elle ne suit jamais un autre fichier). Même règle que l'action."""
+    old, p = x.get("local_path"), norm_path(y.get("local_path") or "")
+    gm = x.get("grid_manual")
+    gm = gm if gm and gm.get("file") == norm_path(old) else None
+    giver_grid = bool((y.get("grid_manual") or {}).get("file") == p and y.get("grid_manual"))
+    return {"grid": gm if gm and (giver_grid or grid == "perdue") else None, "key": x.get("key_manual")}
+
+
 def dup_versions(lib: dict, cfg: dict | None = None) -> dict:
     """Doublons d'un même son (écran Doublons) :
       - groups / duplicates : « autres versions » qui sont le même mix que le fichier principal (même durée à 2 s
@@ -871,6 +925,7 @@ def dup_versions(lib: dict, cfg: dict | None = None) -> dict:
         best = next((a for a in twins_ if not lossy(a)), None) if lossy(main) else None
         keep = best or main
         gone_list = [g for g in [main, *twins_] if g != keep]
+        grid = _grid_preview(t, main, keep, cache=cache) if keep != main else None
         for gone in gone_list:
             dups.append({"id": t["id"], "title": label(t), "path": gone,
                          "action": "swap" if gone == main else "detach", "gone": gone, "name": Path(gone).name,
@@ -878,9 +933,10 @@ def dup_versions(lib: dict, cfg: dict | None = None) -> dict:
                          "rekordbox_name": versions.name_of(t, gone),
                          "duration": round(_duration(gone, cache) or 0, 1)})
         groups.append({"id": _group_id(t["id"], keep, gone_list), "track_id": t["id"], "title": label(t),
-                       "swap": keep != main, "grid": _grid_preview(t, main, keep, cache=cache) if keep != main else None,
+                       "swap": keep != main, "grid": grid,
                        "keep": {**_file_info(keep, cache, cfg), "was_main": keep == main},
-                       "gone": [{**_file_info(g, cache, cfg), "was_main": g == main} for g in gone_list]})
+                       "gone": [{**_file_info(g, cache, cfg), "was_main": g == main,
+                                 "lost": _gone_lost(t, g, g == main, grid)} for g in gone_list]})
     m = Matcher(local)
     seen = set()
     side = lambda t: {"track_id": t["id"], "title": label(t), "uploader": t.get("uploader"), "url": t.get("url"),  # noqa: E731
@@ -900,9 +956,11 @@ def dup_versions(lib: dict, cfg: dict | None = None) -> dict:
                 seen.add(pair)
                 # « Prendre » : ce que devient la grille calée à la main de celui qui prend le fichier de l'autre
                 take = lambda x, y: _grid_preview(x, x["local_path"], y["local_path"], giver=y, cache=cache)  # noqa: E731
+                gt, go = take(t, o), take(o, t)
                 twins.append({"id": t["id"], "title": label(t), "file": Path(t["local_path"]).name,
                               "other_id": o["id"], "other_file": Path(o["local_path"]).name,
-                              "a": {**side(t), "grid_take": take(t, o)}, "b": {**side(o), "grid_take": take(o, t)}})
+                              "a": {**side(t), "grid_take": gt, "lost_take": _take_lost(t, o, gt)},
+                              "b": {**side(o), "grid_take": go, "lost_take": _take_lost(o, t, go)}})
                 break
     return {"duplicates": dups, "groups": groups, "twins": twins}
 
@@ -942,8 +1000,11 @@ def api_dedupe_versions(body: dict) -> dict:
     un MP3/M4A. Liste recalculée à l'action : un groupe qui a changé depuis l'aperçu (autre fichier gardé ou mis de
     côté) n'est pas appliqué (compté dans `changed`). Les fichiers ne sont pas touchés : les autres passent dans
     « Fichiers non liés » (marqués remplacés, la synchro ne les rattache plus) ; leur copie AIFF reste sur le disque,
-    sans référence. Une grille calée à la main sur l'ancien principal suit le nouveau quand c'est sûr (_grid_carry) ;
-    sinon le groupe l'annonce (`grid: "perdue"`) et le son est listé dans `grids_lost`."""
+    sans référence. Leur fiche de version est oubliée avec eux (versions.prune) : l'aperçu annonce les corrections
+    perdues (gone[].lost : grid, key). Une grille calée à la main sur l'ancien principal suit le nouveau quand c'est
+    sûr (_grid_carry) et que celui-ci n'a pas déjà sa grille (`grid: "suit"`) ; sinon elle est perdue (`grid:
+    "perdue"`, le son est listé dans `grids_lost`). La tonalité corrigée de l'ancien principal ne suit pas un
+    autre fichier : elle est perdue."""
     preview = body.get("preview", True) is not False
     accept = body.get("accept")
     if not preview:
@@ -968,7 +1029,7 @@ def api_dedupe_versions(body: dict) -> dict:
             ds = [d["path"] for d in g["gone"]]
             gone = {norm_path(p) for p in ds}
             swap = norm_path(keep) != norm_path(t["local_path"])
-            old_main, old_key = t.get("local_path"), t.get("key_manual")
+            old_main = t.get("local_path")
             carry = _grid_carry(t, old_main, keep) if swap else None  # calculée avant l'échange
             if swap:
                 versions.demote(t, old_main)  # ses corrections restent attachées à l'ancien fichier (mis de côté)
@@ -976,11 +1037,9 @@ def api_dedupe_versions(body: dict) -> dict:
             if swap:  # le meilleur fichier devient le principal ; l'ancien principal est mis de côté
                 t["local_path"], t["match"] = keep, {"method": "manual", "at": now_iso()}
                 versions.promote(t, keep)  # les corrections de ce fichier deviennent celles de la principale
-                if not t.get("grid_manual") and isinstance(carry, dict):
+                if not t.get("grid_manual") and g.get("grid") == "suit" and isinstance(carry, dict):
                     t["grid_manual"] = carry  # même mix dans un autre fichier : elle suit si c'est sûr
-                if not t.get("key_manual") and old_key:
-                    t["key_manual"] = old_key  # même mix : la tonalité corrigée vaut pour ce fichier aussi
-                g["grid_result"] = "suit" if t.get("grid_manual") else "perdue" if carry is False else None
+                g["grid_result"] = g.get("grid")  # "suit" ou "perdue" : l'ancienne grille est gardée ou oubliée
                 t["file"] = probe_audio(Path(keep), t.get("duration"), cfg["lq_kbps"])
             t["alt_rejected"] = list({*(t.get("alt_rejected") or []), *ds})
             for p in ds:
@@ -1012,8 +1071,13 @@ def api_dedupe_versions(body: dict) -> dict:
             log(f"  grille calée à la main de « {g['title']} » reportée sur {g['keep']['name']}")
         elif g.get("grid_result") == "perdue":
             log(f"  ⚠ grille calée à la main de « {g['title']} » : elle ne suit pas {g['keep']['name']}, recale-la")
+        for d in g["gone"]:
+            if (d.get("lost") or {}).get("key"):
+                log(f"  tonalité corrigée de {d['name']} (« {g['title']} ») perdue avec lui")
     lost = [g["title"] for g in applied if g.get("grid_result") == "perdue"]
-    return {"ok": True, "detached": done, "tracks": len(applied), "changed": changed, "grids_lost": lost}
+    keys_lost = [g["title"] for g in applied if any((d.get("lost") or {}).get("key") for d in g["gone"])]
+    return {"ok": True, "detached": done, "tracks": len(applied), "changed": changed, "grids_lost": lost,
+            "keys_lost": keys_lost}
 
 
 def api_dup_distinct(body: dict) -> dict:
@@ -1047,24 +1111,33 @@ def api_dup_distinct(body: dict) -> dict:
 def _remixes_to_unfile(lib: dict, cfg: dict) -> list[dict]:
     """Remixes rangés comme versions (versions.misfiled_remixes) que l'on peut sortir des versions : ceux dont le
     fichier est sur le disque, directement dans le dossier de sons, là où Fichiers non liés les montrera ensuite. Un
-    remix rangé dans un sous-dossier ou ailleurs reste tel quel (une fois sorti, il ne serait plus visible nulle part)."""
+    remix rangé dans un sous-dossier ou ailleurs reste tel quel (une fois sorti, il ne serait plus visible nulle part).
+    Chaque entrée porte aussi `lost` : ce que sa sortie fera perdre (_unfile_losses : nom de mix saisi, grille calée
+    à la main, tonalité corrigée, et sa correspondance AIFF dont la copie reste sur le disque)."""
     root = norm_path(cfg["tracks_dir"])
-    return [r for r in versions.misfiled_remixes(lib["tracks"])
-            if Path(r["path"]).is_file() and norm_path(Path(r["path"]).parent) == root]
+    by_id = {t["id"]: t for t in lib["tracks"]}
+    out = []
+    for r in versions.misfiled_remixes(lib["tracks"]):
+        if Path(r["path"]).is_file() and norm_path(Path(r["path"]).parent) == root:
+            out.append({**r, "lost": _unfile_losses(by_id[r["id"]], r["path"])})
+    return out
 
 
 def api_unfile_remixes(body: dict) -> dict:
     """Remixes rangés comme versions (versions.misfiled_remixes : crédit de remix absent du son).
-    {preview: true} (défaut) : {remixes: [{id, title, artist, path, credit}]}. Ne touche à rien.
+    {preview: true} (défaut) : {remixes: [{id, title, artist, path, credit, lost}]} (`lost` : nom de mix saisi,
+    grille calée à la main, tonalité corrigée et correspondance AIFF qui partiront avec sa sortie ; la copie AIFF
+    reste sur le disque). Ne touche à rien.
     {preview: false, files: [{id, path}] de l'aperçu confirmé} : liste recalculée sous le verrou (un aperçu peut avoir
     vieilli) ; seuls les fichiers confirmés ET encore dans la liste sortent des versions (_unfile_version, comme « Ce
     n'est pas une version… ») : ils quittent alt_paths et entrent dans alt_rejected (la synchro ne les rattache plus à
-    ce son), leur correspondance AIFF (mirror), devenue morte, est retirée (la copie reste sur le disque) et leur nom
-    de mix saisi est oublié. Aucun fichier n'est touché : ils repassent dans « Fichiers non
-    liés » et sortent de rekordbox.xml jusqu'à ce que tu les lies ; leurs analyses restent dans keys.json (par
-    fichier). Pas touchés : un fichier confirmé disparu du disque (`missing`, ses noms), un fichier confirmé qui n'est
-    plus dans la liste (`changed` : lié ailleurs, déjà sorti), un remix rangé depuis l'aperçu (`not_shown`).
-    Refusé pendant une synchro. Une ligne par fichier sorti dans le Journal."""
+    ce son), leur correspondance AIFF (mirror), devenue morte, est retirée (la copie reste sur le disque) et leur
+    fiche de version est oubliée (nom de mix saisi, grille calée à la main, tonalité corrigée). Aucun fichier n'est
+    touché : ils repassent dans « Fichiers non liés » et sortent de rekordbox.xml jusqu'à ce que tu les lies ; leurs
+    analyses restent dans keys.json (par fichier). Pas touchés : un fichier confirmé disparu du disque (`missing`, ses
+    noms), un fichier confirmé qui n'est plus dans la liste (`changed` : lié ailleurs, déjà sorti), un remix rangé
+    depuis l'aperçu (`not_shown`). Refusé pendant une synchro. Renvoie aussi `lost` : les pertes réellement subies
+    ([{id, title, path, name, mix, copy, grid, key}]). Une ligne par fichier sorti dans le Journal."""
     preview = body.get("preview", True) is not False
     confirmed = body.get("files")
     if not preview and (not isinstance(confirmed, list) or not confirmed):
@@ -1090,8 +1163,11 @@ def api_unfile_remixes(body: dict) -> dict:
         changed = len(shown) - len(todo) - len(missing)
         not_shown = sum(1 for r in found if key(r) not in shown)
         by_id = {t["id"]: t for t in lib["tracks"]}
+        lost_rows = []
         for r in todo:  # r["path"] : tel que cité dans alt_paths (versions.misfiled_remixes)
-            _unfile_version(by_id[r["id"]], r["path"])
+            lost = _unfile_version(by_id[r["id"]], r["path"])
+            lost_rows.append({"id": r["id"], "title": r["title"], "path": r["path"],
+                              "name": Path(r["path"]).name, **lost})
         if todo:
             save_lib(lib)
     if todo:
@@ -1100,12 +1176,17 @@ def api_unfile_remixes(body: dict) -> dict:
         + (f" · {len(missing)} introuvable(s) sur le disque, pas touché(s)" if missing else "")
         + (f" · {changed} plus dans la liste depuis l'aperçu, pas touché(s)" if changed else "")
         + (f" · {not_shown} rangé(s) depuis l'aperçu, pas touché(s)" if not_shown else ""))
-    for r in todo:
-        log(f"  {Path(r['path']).name} sorti des versions de « {r['title']} » (« {r['credit']} » : un autre son) ; "
-            f"aucun fichier touché, hors de rekordbox.xml jusqu'à ce que tu le lies")
+    for r in lost_rows:
+        log(f"  {r['name']} sorti des versions de « {r['title']} » : un autre son ; aucun fichier touché, hors de "
+            f"rekordbox.xml jusqu'à ce que tu le lies"
+            + (f" · nom de mix « {r['mix']} » oublié" if r.get("mix") else "")
+            + (f" · grille calée à la main ({r['grid']['bpm']:g} BPM) oubliée" if r.get("grid") else "")
+            + (f" · tonalité corrigée {r['key']} oubliée" if r.get("key") else "")
+            + (f" · sa copie AIFF reste : {Path(r['copy']).name}" if r.get("copy") else ""))
     for name in missing:
         log(f"  ⚠ {name} : introuvable sur le disque, pas touché")
-    return {"ok": True, "unfiled": len(todo), "missing": missing, "changed": changed, "not_shown": not_shown}
+    return {"ok": True, "unfiled": len(todo), "missing": missing, "changed": changed, "not_shown": not_shown,
+            "lost": lost_rows}
 
 
 def api_ignore_file(body: dict) -> dict:

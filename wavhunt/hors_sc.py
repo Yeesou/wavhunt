@@ -18,9 +18,11 @@ library.json).
     fichier que la création refuserait (pris par un son, ignoré, déjà importé, caché).
   - api_create : crée le son depuis un fichier ou sans fichier. Avec un fichier, il est lié sur place (dossier de
     sons) ou importé (Inbox, membre de zip compris) avec les règles et les contrôles `within` d'api_link /
-    api_import. Sans fichier (`path` absent), le son rejoint ta liste avec le statut de son lien d'origine ; sa cover
-    ne peut être qu'une image du disque ou aucune. Dans les deux cas, la cover choisie (celle du fichier, une image
-    du disque, ou aucune) est copiée dans le dossier des covers. Refusé sans rien écrire : pendant une synchro ;
+    api_import ; aucun réseau n'est ouvert et links.json n'est pas écrit. Sans fichier (`path` absent), le son
+    rejoint ta liste avec le statut de son lien d'origine, analysé hors du verrou dans une copie du cache des liens ;
+    links.json n'est écrit sous LOCK qu'après le succès de la création. Sa cover ne peut être qu'une image du disque
+    ou aucune. Dans les deux cas, la cover choisie (celle du fichier, une image du disque, ou aucune) est copiée dans
+    le dossier des covers. Refusé sans rien écrire : pendant une synchro ;
     fiche invalide (artiste et titre obligatoires : ils nomment le fichier importé et la cover) ; fichier hors du
     dossier permis, caché (nom en « . », attribut caché), déjà lié à un son (même écrit autrement ou par un lien
     dur), ignoré ou déjà importé (cleanup.taken) ; dossier des covers introuvable ou impossible à écrire. Si
@@ -28,44 +30,52 @@ library.json).
     laisse pas de copie à moitié faite. Noté dans le Journal.
   - api_update : modifie la fiche d'un son hors SoundCloud (artiste, titre, genre, label, année, lien d'origine,
     cover : l'actuelle conservée si `cover` est absent, « celle du fichier », une image du disque ou aucune). Un
-    changement de lien recalcule le statut d'un son sans fichier (même analyse, même cache). Refusé pour un son
-    SoundCloud (sa fiche vient de SoundCloud), pendant une synchro, ou si la fiche est invalide ; rien n'est écrit en
-    cas de refus (la nouvelle cover copiée est effacée si l'enregistrement échoue). Un changement d'artiste ou de
-    titre se répercute sur les noms affichés des versions, rekordbox.xml, les tags des fichiers (seulement si le
-    réglage « taguer les fichiers » est actif, et sans écraser un tag à toi) et les copies du dossier AIFF (quand il
-    est tenu à jour). Une cover changée laisse l'ancienne copie sur le disque (aucune suppression). Noté dans le
-    Journal.
+    changement de lien recalcule le statut d'un son sans fichier seulement (même analyse que la création, hors du
+    verrou dans une copie du cache ; links.json n'est écrit sous LOCK qu'après le succès, jamais en cas de refus ou
+    d'échec ; si la fiche ou le lien a changé entre-temps, refusé avec un message clair). Un son avec fichier ne
+    déclenche aucune analyse de lien. Refusé pour un son SoundCloud (sa fiche vient de SoundCloud), pendant une
+    synchro, ou si la fiche est invalide ; rien n'est écrit en cas de refus (la nouvelle cover copiée est effacée si
+    l'enregistrement échoue). Un changement d'artiste ou de titre se répercute sur les noms affichés des versions,
+    rekordbox.xml, les tags des fichiers (seulement si le réglage « taguer les fichiers » est actif, et sans écraser
+    un tag à toi) et les copies du dossier AIFF (quand il est tenu à jour), même sans fichier principal (versions
+    restantes). Une cover changée laisse l'ancienne copie sur le disque (aucune suppression). Noté dans le Journal.
   - api_remove : « Retirer de ma liste » sur un son hors SoundCloud, en aperçu par défaut (`preview` absent ou vrai :
-    ne touche à rien, même pendant une synchro, et montre ce qui est perdu — la fiche saisie, les notes — et ce qui
-    reste : fichiers liés et autres versions qui repassent dans Fichiers non liés, cover copiée, copies AIFF). Avec
-    `preview: false`, recalculé sous le verrou et refusé pendant une synchro : le son quitte library.json (ses
-    références croisées mortes, comme les ids `twin_ok` d'autres sons, sont retirées) ; aucun fichier n'est supprimé
-    ni déplacé. Noté dans le Journal.
+    ne touche à rien, même pendant une synchro, et montre ce qui est perdu — la fiche saisie, les notes, la grille
+    calée à la main et la tonalité corrigée de la principale, le nom de mix saisi, la grille et la tonalité des
+    autres versions — et ce qui reste : fichiers liés et autres versions qui repassent dans Fichiers non liés, cover
+    copiée, copies AIFF, avec leur taille). Avec `preview: false`, recalculé sous le verrou et refusé pendant une
+    synchro : le son quitte library.json (ses références croisées mortes, comme les ids `twin_ok` d'autres sons, sont
+    retirées) ; aucun fichier n'est supprimé ni déplacé. Noté dans le Journal.
   - api_link_sc : lie un son hors SoundCloud à un son SoundCloud (id ou lien de sa page), en aperçu par défaut
     (`preview` absent ou vrai : ne touche à rien, même pendant une synchro ; ni library.json, ni links.json, ni aucun
     fichier). L'aperçu dit lequel des deux cas s'applique - `case` : « absent » (le son SoundCloud n'est pas dans la
     bibliothèque) ou « merge » (il y est déjà : playlist, like, ajout à la main) -, la fiche avant et après, ce qui
     change et ce qui est gardé. Avec `preview: false`, la résolution SoundCloud et l'analyse des liens de la fiche
-    (même cache links.json que les « Buy it », écrit seulement s'il a changé) se font hors du verrou, puis tout est
-    recalculé sous `LOCK` et `require_idle()` (refusé pendant une synchro, ou si `id` n'est pas un son hors
-    SoundCloud, si le son SoundCloud est introuvable ou si le lien n'est pas celui d'un son). Noté dans le Journal.
-    Absent : le son prend l'id et la fiche SoundCloud et devient un son ajouté à la main (`manual`, plus de marqueur
-    `hors_sc` ; « hors playlists » tant qu'il n'est dans aucune playlist) ; il garde ses fichiers, versions et leurs
-    données, corrections, notes, et sa cover copiée si SoundCloud n'en fournit pas (sinon l'artwork SoundCloud est
-    utilisé et l'ancienne copie reste sur le disque) ; les autres sons qui citaient son id dans `twin_ok` citent le
-    nouvel id. Fusion : la fiche du son SoundCloud est reconstruite, ses playlists, son like, son état « retiré » et
-    sa fiche d'ajout à la main sont gardés ; sans fichier il reçoit la version principale et les autres versions du
-    son hors SoundCloud, sinon il garde sa principale, ses corrections et ses versions et les fichiers du son hors
-    SoundCloud deviennent ses autres versions (sauf ceux qu'il cite déjà : principale, autres versions, fichiers
-    écartés ou remplacés) ; les données de version et les corrections (grille, tonalité) suivent leurs fichiers,
-    reprises par le son SoundCloud en cas de collision ; les notes sont mises bout à bout ; `alt_rejected`,
+    (même cache links.json que les « Buy it », lu dans une copie hors du verrou) se font hors du verrou, puis tout
+    est recalculé sous `LOCK` et `require_idle()` (refusé pendant une synchro, ou si `id` n'est pas un son hors
+    SoundCloud, si le son SoundCloud est introuvable ou si le lien n'est pas celui d'un son) ; sous le verrou,
+    l'analyse n'utilise que les résultats déjà en cache, sans réseau (un lien qui changerait entre-temps est refusé
+    avec un message clair), et links.json n'est écrit sous LOCK qu'après le succès de la liaison. Noté dans le
+    Journal. Absent : le son prend l'id et la fiche SoundCloud et devient un son ajouté à la main (`manual`, plus de
+    marqueur `hors_sc` ; « hors playlists » tant qu'il n'est dans aucune playlist) ; il garde ses fichiers, versions et
+    leurs données, corrections, notes, et sa cover copiée si SoundCloud ne fournit pas de vrai artwork SoundCloud
+    (`raw.artwork_url`, pas seulement l'avatar de l'uploader que build_entry met dans `artwork_url` par défaut ; sinon
+    l'artwork SoundCloud est utilisé et l'ancienne copie reste sur le disque) ; les autres sons qui citaient son id
+    dans `twin_ok` citent le nouvel id. Fusion : la fiche du son SoundCloud est reconstruite, ses playlists, son
+    like, son état « retiré » et sa fiche d'ajout à la main sont gardés ; sans fichier il reçoit la version
+    principale et les autres versions du son hors SoundCloud, sinon il garde sa principale, ses corrections et ses
+    versions et les fichiers du son hors SoundCloud deviennent ses autres versions (sauf ceux qu'il cite déjà :
+    principale, autres versions, fichiers écartés ou remplacés) ; les données de version et les corrections (grille,
+    tonalité) suivent leurs fichiers, y compris pour des fichiers déjà cités par la cible quand celle-ci n'avait pas
+    de données pour eux (celles de la cible priment) ; les notes sont mises bout à bout ; `alt_rejected`,
     `replaced_files`, `not_dup` et `twin_ok` sont unis (sans le son hors SoundCloud) ; les correspondances AIFF
     (`mirror`) des fichiers repris suivent, puis le dossier AIFF est mis à jour si le réglage est actif ; la cover
-    du son hors SoundCloud n'est reprise que si la cible n'a ni cover ni artwork ; le son hors SoundCloud quitte
-    library.json et les autres sons qui le citaient dans `twin_ok` citent l'id SoundCloud ; le même mix dans deux
-    fichiers est ensuite proposé par l'écran Doublons. La synchro suivante traite le son comme n'importe quel son
-    SoundCloud (ajouté à la main ou dans ses playlists). L'aperçu et l'action partagent la même fonction de
-    construction (`_link_entry`).
+    du son hors SoundCloud n'est reprise que si la cible n'a ni cover ni vrai artwork SoundCloud ; un son SoundCloud
+    qui ne serait pas dans ta liste (like hors playlist, sans fichier) devient ajouté à la main (`manual`) pour y
+    rester ; le son hors SoundCloud quitte library.json et les autres sons qui le citaient dans `twin_ok` citent
+    l'id SoundCloud ; le même mix dans deux fichiers est ensuite proposé par l'écran Doublons. La synchro suivante
+    traite le son comme n'importe quel son SoundCloud (ajouté à la main ou dans ses playlists). L'aperçu et l'action
+    partagent la même fonction de construction (`_link_entry`).
 
 L'image choisie comme cover (`image`, chemin donné par toi ou par le sélecteur natif) est la seule exception à
 within() : elle peut être n'importe où sur le disque, parce que c'est toi qui la désignes. Elle n'est que lue (jamais
@@ -76,6 +86,7 @@ from __future__ import annotations
 import base64
 import copy
 import re
+import time
 import urllib.parse as up
 from pathlib import Path
 
@@ -86,11 +97,11 @@ from .core import (
     AUDIO_EXT, IMG_EXT, LINKS_PATH, LOCK, UA, ApiError, find_track, load_config, load_lib, log, make_basename,
     norm_path, now_iso, read_json, require_idle, save_lib, unique_path, within, write_json
 )
-from .links import classify, inspect_link
+from .links import LINK_TTL, LINK_VERSION, classify, inspect_link, is_smart, service_of
 from .matching import split_artist_title
 from .tags import COVER_MAX, bpm_for_tag, cover_of, key_for_tag, read_tags, retag, tag_file
 from .audio import probe_audio
-from .library import build_entry, derive
+from .library import build_entry, derive, in_scope
 from .soundcloud import SoundCloud
 from .adopt import _resolve_track
 from .rekordbox import aiff_folder, export_soon, mirror_taken, mirror_track
@@ -265,22 +276,38 @@ def _no_acq() -> dict:
     return {"acquire": "none", "acquire_url": None, "acquire_note": None, "stores": [], "link_alive": None}
 
 
-def _link_acq(url: str | None) -> dict:
+def _link_acq(url: str | None, cache: dict | None = None) -> dict:
     """Champs d'acquisition d'un son hors SoundCloud sans fichier : son lien d'origine passe par la même analyse que
     les « Buy it » SoundCloud (links.classify / inspect_link, cache links.json) — boutique « À acheter », gate
     « Free DL », sinon « Aucun DL ». Le réseau n'est ouvert que si le lien n'est pas déjà dans le cache (ou s'il
-    s'agit d'une gate, comme pour un Buy it) ; le cache est réécrit s'il a changé."""
+    s'agit d'une gate, comme pour un Buy it). Ne touche à aucun fichier : `cache` (copie fournie par l'appelant) est
+    rempli, et l'appelant l'écrit sous LOCK après le succès de l'action (_save_links) ; sans `cache`, l'analyse reste
+    en mémoire et rien n'est écrit."""
     if not url:
         return _no_acq()
-    cache = read_json(LINKS_PATH, {})
-    before = dict(cache)
+    cache = read_json(LINKS_PATH, {}) if cache is None else cache
     s = requests.Session()
     s.headers["User-Agent"] = UA
     out = classify({"purchase_url": url, "purchase_title": None},
                    lambda u: inspect_link(u, cache, s))
-    if cache != before:
-        write_json(LINKS_PATH, cache)
     return {k: out.get(k) for k in _ACQ_FIELDS}
+
+
+def _save_links(cache: dict) -> None:
+    """Écrit le cache des liens (`links.json`) sous LOCK, après le succès d'une action seulement : fusionne avec ce
+    qui est sur le disque entre-temps (une entrée plus récente n'est jamais écrasée par une plus ancienne). Rien
+    n'est écrit si le cache n'a pas changé."""
+    if not cache:
+        return
+    with LOCK:
+        cur = read_json(LINKS_PATH, {}) or {}
+        before = copy.deepcopy(cur)
+        for k, v in cache.items():
+            old = cur.get(k)
+            if not old or (isinstance(v, dict) and (v.get("ts") or 0) >= (old.get("ts") or 0)):
+                cur[k] = v
+        if cur != before:
+            write_json(LINKS_PATH, cur)
 
 
 def new_entry(tid: int, f: dict, acq: dict | None = None) -> dict:
@@ -316,8 +343,10 @@ def api_create(body: dict) -> dict:
         « À acheter », gate « Free DL », sinon « Aucun DL ») ; sa cover ne peut être qu'une image ou aucune.
     Refusé, sans rien écrire : pendant une synchro ; fiche invalide ; fichier introuvable, pas audio, hors du dossier
     permis, caché, déjà lié à un son (même écrit autrement ou par un lien dur), ignoré ou déjà importé ; dossier des
-    covers introuvable ou impossible à écrire. Si la liaison ou l'import échoue ensuite, le son est retiré et la cover
-    copiée par cette action effacée (api_import remet le fichier en place)."""
+    covers introuvable ou impossible à écrire. Le lien d'origine n'est analysé (réseau éventuel, hors verrou) que pour
+    un son sans fichier : un son créé depuis un fichier ne déclenche ni réseau ni écriture de links.json. Le cache des
+    liens n'est écrit sous LOCK qu'après le succès de la création. Si la liaison ou l'import échoue ensuite, le son
+    est retiré et la cover copiée par cette action effacée (api_import remet le fichier en place)."""
     require_idle()
     cfg = load_config()
     f = _fiche(body)
@@ -337,7 +366,10 @@ def api_create(body: dict) -> dict:
         if body.get("member"):
             raise ApiError("Fichier introuvable")
     cover = _cover(body, src, member)
-    acq = _link_acq(f["source_url"])  # hors du verrou : réseau éventuel (gate, raccourci)
+    # sans fichier seulement : le statut du lien (réseau éventuel pour une gate ou un raccourci) est analysé hors du
+    # verrou, dans une copie du cache ; links.json n'est écrit qu'après le succès de la création
+    cache = read_json(LINKS_PATH, {}) if src is None else None
+    acq = _link_acq(f["source_url"], cache) if src is None else _no_acq()
     with LOCK:
         require_idle()  # sous le verrou : une synchro ne peut pas démarrer entre ce contrôle et l'écriture
         lib = load_lib()
@@ -367,6 +399,8 @@ def api_create(body: dict) -> dict:
             if written:
                 written.unlink(missing_ok=True)
             raise
+    if cache is not None:  # le son est créé : le cache des liens peut être enregistré (sous LOCK)
+        _save_links(cache)
     if mode == "import":
         how = f"fichier importé : {Path(res['dest']).name}"
     elif mode == "link":
@@ -409,9 +443,10 @@ def _propagate_fiche(cfg: dict, lib: dict, t: dict, old_versions: list[tuple[str
     """Répercute un changement d'artiste ou de titre d'un son hors SoundCloud sur ses tags déjà écrits (si le réglage
     « taguer les fichiers » est actif : `retag` remplace titre, artiste et album quand ils valaient l'ancienne fiche,
     `tag_file` complète ce qui manque) et sur les copies du dossier AIFF (quand il est tenu à jour ; un titre à toi
-    reste). Met ensuite le dossier AIFF à jour (mirror_track). Un fichier verrouillé est noté au Journal."""
+    reste), y compris pour les versions restantes quand le son n'a plus de fichier principal. Met ensuite le dossier
+    AIFF à jour (mirror_track). Un fichier verrouillé est noté au Journal."""
     renamed = t.get("artist") != old_artist or t.get("title") != old_title
-    new_names = {v["path"]: v["name"] for v in versions.of(t)}
+    new_names = {v["path"]: v["name"] for v in versions.of(t) or versions.others(t)}
     cover, mime = cover_of(t)
     main = norm_path(t["local_path"]) if t.get("local_path") else None
     for path, old_vname in old_versions:
@@ -433,7 +468,7 @@ def _propagate_fiche(cfg: dict, lib: dict, t: dict, old_versions: list[tuple[str
                     retag(copy, old_vname, new_vname, old_artist, t.get("artist"))
                 except Exception as e:
                     log(f"⚠ fiche non écrite dans {copy.name} (dossier AIFF) : {e}")
-    if cfg.get("aiff_enabled") and t.get("local_path"):
+    if cfg.get("aiff_enabled"):  # même sans fichier principal : les versions restantes ont leur copie
         try:
             mirror_track(t, cfg, mirror_taken(lib, t))
         except Exception as e:
@@ -457,12 +492,15 @@ def api_update(body: dict) -> dict:
     à jour la fiche d'un son hors SoundCloud. Un champ absent garde sa valeur actuelle ; `cover` absent ou « keep »
     garde la cover actuelle, « none » la retire, « file » reprend celle intégrée au fichier principal, « image » copie
     l'image du disque (mêmes contrôles que api_create). Un changement de lien recalcule le statut d'un son sans
-    fichier (même analyse et même cache que la création), hors du verrou. Refusé, sans rien écrire : pour un son
-    SoundCloud (sa fiche vient de SoundCloud), pendant une synchro, ou si la fiche est invalide ; en cas d'échec après
-    la copie de la nouvelle cover, celle-ci est effacée. Un changement d'artiste ou de titre se répercute sur les noms
-    affichés des versions, rekordbox.xml, les tags des fichiers (si « taguer les fichiers ») et les copies AIFF (si le
-    dossier AIFF est tenu à jour) ; l'ancienne cover copiée n'est jamais supprimée. Noté dans le Journal. Renvoie
-    {ok, track}."""
+    fichier seulement (même analyse que la création), hors du verrou, dans une copie du cache ; links.json n'est
+    écrit sous LOCK qu'après le succès de la modification (jamais en cas de refus ou d'échec, et pas de réseau sous le
+    verrou : un changement entre les deux lectures est refusé avec un message clair). Un son avec fichier ne
+    déclenche aucune analyse de lien. Refusé, sans rien écrire : pour un son SoundCloud (sa fiche vient de
+    SoundCloud), pendant une synchro, ou si la fiche est invalide ; en cas d'échec après la copie de la nouvelle
+    cover, celle-ci est effacée. Un changement d'artiste ou de titre se répercute sur les noms affichés des versions,
+    rekordbox.xml, les tags des fichiers (si « taguer les fichiers ») et les copies AIFF (si le dossier AIFF est tenu
+    à jour), même sans fichier principal (versions restantes) ; l'ancienne cover copiée n'est jamais supprimée. Noté
+    dans le Journal. Renvoie {ok, track}."""
     require_idle()
     cfg = load_config()
     with LOCK:
@@ -470,8 +508,11 @@ def api_update(body: dict) -> dict:
         if not t0.get("hors_sc"):
             raise ApiError("Ce son vient de SoundCloud : sa fiche ne se modifie pas ici")
         f0 = _merged_fiche(t0, body)
-        need_acq = f0["source_url"] != t0.get("source_url")
-    acq = _link_acq(f0["source_url"]) if need_acq else None  # hors du verrou : réseau éventuel (gate, raccourci)
+        need_acq = f0["source_url"] != t0.get("source_url") and not t0.get("local_path")
+    # hors du verrou : réseau éventuel (gate, raccourci), dans une copie du cache ; links.json n'est écrit
+    # qu'après le succès de la modification
+    cache = read_json(LINKS_PATH, {}) if need_acq else None
+    acq = _link_acq(f0["source_url"], cache) if need_acq else None
     written, changes, unchanged = None, [], False
     with LOCK:
         require_idle()  # sous le verrou : une synchro ne peut pas démarrer entre ce contrôle et l'écriture
@@ -481,10 +522,14 @@ def api_update(body: dict) -> dict:
             raise ApiError("Ce son vient de SoundCloud : sa fiche ne se modifie pas ici")
         f = _merged_fiche(t, body)
         old_artist, old_title, old_cover = t.get("artist"), t.get("title"), t.get("cover_path")
-        old_versions = [(v["path"], v["name"]) for v in versions.of(t)]
+        old_versions = [(v["path"], v["name"]) for v in versions.of(t) or versions.others(t)]
         if f["source_url"] != t.get("source_url"):
-            if not need_acq or f["source_url"] != f0["source_url"]:
-                acq = _link_acq(f["source_url"])  # rare : le lien a changé entre les deux lectures
+            if not t.get("local_path"):
+                if not need_acq or f["source_url"] != f0["source_url"]:
+                    # le lien a changé entre les deux lectures : pas de réseau sous le verrou
+                    raise ApiError("La fiche a changé entre-temps : rouvre-la pour changer le lien")
+            else:
+                acq = None  # un son avec fichier n'a pas de statut à recalculer
         else:
             acq = None
         fields = {"artist": f["artist"], "title": f["title"], "genre": f["genre"], "label": f["label"],
@@ -520,6 +565,8 @@ def api_update(body: dict) -> dict:
                     except OSError:
                         pass
                 raise
+    if cache is not None:  # la modification a réussi : le cache des liens peut être enregistré (sous LOCK)
+        _save_links(cache)
     if unchanged:
         return {"ok": True, "track": track_view(t, cfg)}
     export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
@@ -527,10 +574,37 @@ def api_update(body: dict) -> dict:
     return {"ok": True, "track": track_view(t, cfg)}
 
 
+def _lost_version_data(t: dict) -> dict:
+    """Ce que le retrait du son `t` de la liste fait perdre comme réglages de version : la grille calée à la main
+    (`grid`) et la tonalité corrigée (`key`) de la principale, et sa fiche `version_data` (`versions` : une ligne par
+    fichier, avec son nom affiché, son nom de mix saisi, sa grille calée à la main et sa tonalité corrigée)."""
+    vers = []
+    for p, data in sorted((t.get("version_data") or {}).items()):
+        if not isinstance(data, dict):
+            continue
+        row = {"path": p, "name": versions.name_of(t, p) or Path(p).name,
+               "mix": data.get("mix"), "grid": data.get("grid"), "key": data.get("key")}
+        if row["mix"] or row["grid"] or row["key"]:
+            vers.append(row)
+    return {"grid": t.get("grid_manual") or None, "key": t.get("key_manual") or None, "versions": vers}
+
+
+def _remain_file(p) -> dict:
+    """Un fichier laissé sur le disque par un retrait : chemin, nom, présence et taille (0 s'il a disparu)."""
+    P = Path(p)
+    exists = P.is_file()
+    try:
+        size = P.stat().st_size if exists else 0
+    except OSError:
+        size = 0
+    return {"path": str(p), "name": P.name, "exists": exists, "size": size}
+
+
 def _removal_info(t: dict) -> dict:
     """Ce qu'un retrait de la liste perd et ce qu'il conserve, pour l'aperçu comme pour l'action réelle : la fiche
-    saisie (`lost`) et les fichiers liés (principal et autres versions), la cover copiée et les copies AIFF
-    (`remain`), tous laissés sur le disque."""
+    saisie, les notes et les réglages de version (`lost` : grille et tonalité de la principale, fiche version_data
+    des autres versions) et les fichiers liés (principal et autres versions), la cover copiée et les copies AIFF
+    (`remain`, avec leur taille), tous laissés sur le disque."""
     files = [p for p in [t.get("local_path"), *(t.get("alt_paths") or [])] if p]
     cp = t.get("cover_path")
     copies = list((t.get("mirror") or {}).values())
@@ -539,22 +613,24 @@ def _removal_info(t: dict) -> dict:
         "name": t.get("name") or label(t.get("artist"), t.get("title")),
         "lost": {"artist": t.get("artist"), "title": t.get("title"), "genre": t.get("genre"),
                  "label": t.get("label"), "year": t.get("release_date"), "source_url": t.get("source_url"),
-                 "notes": t.get("notes") or ""},
+                 "notes": t.get("notes") or "", **_lost_version_data(t)},
         "remain": {
-            "files": [{"path": p, "name": Path(p).name, "exists": Path(p).exists()} for p in files],
-            "cover": {"path": cp, "name": Path(cp).name, "exists": Path(cp).is_file()} if cp else None,
-            "copies": [{"path": c, "name": Path(c).name, "exists": Path(c).exists()} for c in copies],
+            "files": [_remain_file(p) for p in files],
+            "cover": _remain_file(cp) if cp else None,
+            "copies": [_remain_file(c) for c in copies],
         },
     }
 
 
 def api_remove(body: dict) -> dict:
     """{id, preview?: true} : « Retirer de ma liste » sur un son hors SoundCloud. L'aperçu (défaut) ne touche à rien,
-    même pendant une synchro, et montre ce qui est perdu (`lost` : fiche saisie, notes) et ce qui reste (`remain` :
-    fichiers liés et autres versions qui repassent dans Fichiers non liés, cover copiée, copies AIFF). {preview: false}
-    recalcule sous le verrou, refusé pendant une synchro : le son quitte library.json (les références mortes à son id,
-    comme `twin_ok` sur d'autres sons, sont retirées) ; aucun fichier n'est supprimé ni déplacé. Noté dans le Journal.
-    Refusé pour un son SoundCloud. Renvoie {preview: true, …} ou {ok: true, preview: false, …}."""
+    même pendant une synchro, et montre ce qui est perdu (`lost` : fiche saisie, notes, réglages de version : grille
+    et tonalité de la principale, nom de mix, grille et tonalité des autres versions) et ce qui reste (`remain` :
+    fichiers liés et autres versions qui repassent dans Fichiers non liés, cover copiée, copies AIFF, avec leur
+    taille). {preview: false} recalcule sous le verrou, refusé pendant une synchro : le son quitte library.json (les
+    références mortes à son id, comme `twin_ok` sur d'autres sons, sont retirées) ; aucun fichier n'est supprimé ni
+    déplacé. Noté dans le Journal. Refusé pour un son SoundCloud. Renvoie {preview: true, …} ou
+    {ok: true, preview: false, …}."""
     preview = body.get("preview", True) is not False
     if not preview:
         require_idle()
@@ -577,8 +653,11 @@ def api_remove(body: dict) -> dict:
         save_lib(lib)
     export_soon()  # rekordbox.xml : un instant plus tard, hors du verrou
     cover = info["remain"]["cover"]
-    log(f"Retiré de ta liste : « {info['name']} » (son hors SoundCloud : fiche saisie perdue, "
-        f"{len(info['remain']['files'])} fichier(s) conservé(s) dans le dossier de sons et repassés dans « Fichiers non "
+    lost = info["lost"]
+    lost_vd = sum(1 for v in lost.get("versions") or [] if v.get("mix") or v.get("grid") or v.get("key"))
+    log(f"Retiré de ta liste : « {info['name']} » (son hors SoundCloud : fiche saisie perdue"
+        + (f", {lost_vd} réglage(s) de version perdu(s)" if lost_vd or lost.get("grid") or lost.get("key") else "")
+        + f", {len(info['remain']['files'])} fichier(s) conservé(s) dans le dossier de sons et repassés dans « Fichiers non "
         f"liés »" + (f", cover conservée : {cover['name']}" if cover else "") + ")")
     return {"ok": True, "preview": False, **info}
 
@@ -621,13 +700,15 @@ def _link_entry(raw: dict, src: dict, dst: dict | None, cfg: dict, link_info) ->
 
       - absent : le son prend l'id et la fiche SoundCloud ; fichiers, versions et leurs données, corrections, notes et
         cover sont repris par build_entry ; il devient un son ajouté à la main, la cover copiée est abandonnée si
-        SoundCloud fournit un artwork (la copie reste sur le disque) ; les correspondances AIFF suivent.
+        SoundCloud fournit un vrai artwork (`raw.artwork_url`, pas seulement l'avatar de l'uploader que build_entry
+        met dans `artwork_url` par défaut ; la copie reste sur le disque) ; les correspondances AIFF suivent.
       - fusion : playlists, like et état « retiré » du son SoundCloud sont gardés ; sans fichier il reçoit la
         principale, les autres versions et les corrections du son hors SoundCloud ; avec un fichier il garde sa
         principale, ses corrections et ses versions, et les fichiers du son hors SoundCloud deviennent ses autres
         versions sauf ceux déjà cités, leurs données de version et corrections (versions.give, après demote de la
         principale du hors-sc) suivant leurs fichiers ; notes mises bout à bout ; listes unies ; cover du hors-sc
-        reprise seulement si la cible n'a ni cover ni artwork."""
+        reprise seulement si la cible n'a ni cover ni vrai artwork SoundCloud ; un son SoundCloud qui ne serait pas
+        dans ta liste (like hors playlist, sans fichier) devient ajouté à la main (`manual`) pour y rester."""
     s = copy.deepcopy(src)
     d = copy.deepcopy(dst) if dst is not None else None
     if d is None:
@@ -640,7 +721,7 @@ def _link_entry(raw: dict, src: dict, dst: dict | None, cfg: dict, link_info) ->
                      url=raw.get("permalink_url"))
         e["manual"], e["manual_at"] = True, s.get("manual_at") or now_iso()
         e["removed"] = False
-        if e.get("artwork_url"):
+        if raw.get("artwork_url"):  # vrai artwork SoundCloud seulement (pas l'avatar uploader mis par build_entry)
             e["cover_path"] = None
         e["mirror"] = dict(s.get("mirror") or {})
         e["twin_ok"] = [i for i in dict.fromkeys(e.get("twin_ok") or []) if i not in (s["id"], e["id"])]
@@ -677,8 +758,10 @@ def _link_entry(raw: dict, src: dict, dst: dict | None, cfg: dict, link_info) ->
                 continue
             added.append(p)
         e["alt_paths"] = [*(e.get("alt_paths") or []), *added]
-        for p in added:
-            versions.give(s, e, p)
+        kept = {norm_path(p) for p in [e.get("local_path"), *(e.get("alt_paths") or [])] if p}
+        for p in src_files:  # données de version des fichiers repris ou déjà cités par la cible (celles de la cible priment)
+            if norm_path(p) in kept:
+                versions.give(s, e, p)
         _mirror_paths(e, s.get("mirror"), added)
     a, b = e.get("notes") or "", s.get("notes") or ""
     e["notes"] = "\n\n".join(x for x in (a, b) if x)
@@ -686,8 +769,10 @@ def _link_entry(raw: dict, src: dict, dst: dict | None, cfg: dict, link_info) ->
         e[k] = _union_paths(e.get(k), s.get(k))
     e["twin_ok"] = [i for i in dict.fromkeys([*(e.get("twin_ok") or []), *(s.get("twin_ok") or [])])
                     if i not in (s["id"], e["id"])]
-    if not e.get("cover_path") and not e.get("artwork_url") and s.get("cover_path"):
-        e["cover_path"] = s["cover_path"]
+    if not e.get("cover_path") and not raw.get("artwork_url") and s.get("cover_path"):
+        e["cover_path"] = s["cover_path"]  # ni cover cible ni vrai artwork SoundCloud (avatar uploader non compté)
+    if not in_scope(e):  # like SoundCloud hors playlist, sans fichier : le son fusionné reste dans ta liste
+        e["manual"], e["manual_at"] = True, e.get("manual_at") or now_iso()
     versions.prune(e)
     return e
 
@@ -707,11 +792,14 @@ def _remap_twins(lib: dict, old_id: int, new_id: int) -> None:
         o["twin_ok"] = out
 
 
-def _link_info(src: dict, dst: dict | None, entry: dict) -> dict:
+def _link_info(src: dict, dst: dict | None, entry: dict, raw: dict) -> dict:
     """Ce que l'aperçu (et la réponse de l'action) dit d'une liaison : cas (« absent » ou « fusion »), noms avant et
-    après, fichiers et versions résultants, ce qui change et ce qui est gardé (listes de phrases, pour l'interface)."""
+    après, fichiers et versions résultants, ce qui change et ce qui est gardé (listes de phrases, pour l'interface).
+    `raw` : la fiche SoundCloud, pour distinguer son vrai artwork de l'avatar de l'uploader que build_entry met dans
+    `artwork_url` par défaut."""
     src_name, entry_name = _display(src), _display(entry)
     dst_name = _display(dst) if dst is not None else None
+    real_art = bool(raw.get("artwork_url"))
     files = [p for p in [entry.get("local_path"), *(entry.get("alt_paths") or [])] if p]
     vers = versions.of(entry) if entry.get("local_path") else versions.others(entry)
     changes, kept = [], []
@@ -732,7 +820,7 @@ def _link_info(src: dict, dst: dict | None, entry: dict) -> dict:
         if src.get("cover_path"):
             if entry.get("cover_path") and norm_path(entry["cover_path"]) == norm_path(src["cover_path"]):
                 kept.append(f"cover : {Path(entry['cover_path']).name}")
-            elif entry.get("artwork_url"):
+            elif real_art:
                 changes.append("cover : artwork SoundCloud à la place de la copie (l'ancienne copie reste sur le disque)")
     else:
         changes.append(f"fusion : « {src_name} » (id {src['id']}) dans « {dst_name} » (id {entry['id']}) ; "
@@ -760,7 +848,7 @@ def _link_info(src: dict, dst: dict | None, entry: dict) -> dict:
         elif entry.get("cover_path") and src.get("cover_path") and norm_path(entry["cover_path"]) == norm_path(src["cover_path"]):
             changes.append(f"cover : {Path(entry['cover_path']).name} reprise du son hors SoundCloud "
                            "(SoundCloud n'en fournit pas)")
-        elif src.get("cover_path") and not dst.get("cover_path") and entry.get("artwork_url"):
+        elif src.get("cover_path") and not dst.get("cover_path") and real_art:
             changes.append("cover : artwork SoundCloud (la cover copiée du son hors SoundCloud n'est pas reprise et "
                            "reste sur le disque)")
         if files:
@@ -787,6 +875,23 @@ def _link_info(src: dict, dst: dict | None, entry: dict) -> dict:
     }
 
 
+def _frozen_link_info(cache: dict, session):
+    """`link_info` pour recalculer une fiche sous LOCK sans jamais ouvrir de réseau : seulement ce que l'analyse
+    hors verrou a déjà mis dans `cache`. Un lien qui devrait être visité sans y être (changé entre-temps) est
+    refusé avec un message clair, sans toucher au cache."""
+    def link_info(url):
+        direct = service_of(url)
+        smart = is_smart(url)
+        if (direct and direct["kind"] != "gate" and not smart) or (not direct and not smart):
+            return inspect_link(url, cache, session)  # ce lien ne visite jamais le réseau
+        c = cache.get(url)
+        ttl = LINK_TTL["gate" if direct else "smart"]
+        if not c or c.get("v") != LINK_VERSION or time.time() - c.get("ts", 0) >= ttl:
+            raise ApiError("Le lien a changé entre-temps : rouvre la liaison")
+        return c  # déjà analysé hors du verrou : renvoyé tel quel, aucun réseau sous le verrou
+    return link_info
+
+
 def api_link_sc(body: dict) -> dict:
     """{id, sc_id? | url?, preview?: true} : lie un son hors SoundCloud à un son SoundCloud (son SoundCloud donné par
     son id `sc_id` ou par le lien `url` de sa page). L'aperçu (défaut) ne touche à rien — ni library.json, ni
@@ -794,10 +899,13 @@ def api_link_sc(body: dict) -> dict:
     son SoundCloud n'est pas dans la bibliothèque ; « fusion » : il y est déjà), la fiche avant et après, ce qui
     change et ce qui est gardé. {preview: false} recalcule tout sous le verrou, refusé pendant une synchro ou si le
     son n'est pas un son hors SoundCloud, si le son SoundCloud est introuvable ou si le lien n'est pas celui d'un
-    son ; le son SoundCloud et l'analyse des liens de sa fiche (cache links.json, écrit seulement s'il a changé) sont
-    lus hors du verrou. Le Journal note la liaison. Renvoie {preview: true, …} ou {ok: true, preview: false, case,
-    from, into, to, files, versions, notes, changes, kept, track} (`track` : track_view du son lié). Voir le
-    docstring du module pour ce qui est gardé, fusionné ou refusé."""
+    son ; le son SoundCloud et l'analyse des liens de sa fiche (réseau éventuel) sont lus hors du verrou, dans une
+    copie du cache links.json ; sous le verrou, la fiche est recalculée avec ces seules analyses en cache (aucun
+    réseau : un lien changé entre-temps est refusé avec un message clair), et links.json n'est écrit sous LOCK
+    qu'après le succès de la liaison (jamais en aperçu ni en cas de refus). Le Journal note la liaison. Renvoie
+    {preview: true, …} ou {ok: true, preview: false, case, from, into, to, files, versions, notes, changes, kept,
+    track} (`track` : track_view du son lié). Voir le docstring du module pour ce qui est gardé, fusionné ou
+    refusé."""
     preview = body.get("preview", True) is not False
     if not preview:
         require_idle()
@@ -834,12 +942,11 @@ def api_link_sc(body: dict) -> dict:
             raise ApiError("Ce son n'est pas un son hors SoundCloud")
         dst0 = next((x for x in lib0["tracks"] if x["id"] == raw["id"]), None)
     cache = read_json(LINKS_PATH, {})
-    cache_before = copy.deepcopy(cache)
     link_info = lambda u: inspect_link(u, cache, sc.s)  # noqa: E731
     if preview:
         entry0 = _link_entry(raw, src0, dst0, cfg, link_info)  # hors du verrou : réseau éventuel de la fiche
-        return {"preview": True, **_link_info(src0, dst0, entry0)}
-    _link_entry(raw, src0, dst0, cfg, link_info)  # remplit le cache des liens hors du verrou
+        return {"preview": True, **_link_info(src0, dst0, entry0, raw)}
+    _link_entry(raw, src0, dst0, cfg, link_info)  # remplit le cache des liens hors du verrou (rien n'est écrit)
     with LOCK:
         require_idle()  # sous le verrou : une synchro ne peut pas démarrer entre ce contrôle et l'écriture
         lib = load_lib()
@@ -847,16 +954,16 @@ def api_link_sc(body: dict) -> dict:
         if not src.get("hors_sc"):
             raise ApiError("Ce son n'est pas un son hors SoundCloud")
         dst = next((x for x in lib["tracks"] if x["id"] == raw["id"]), None)
-        entry = _link_entry(raw, src, dst, cfg, link_info)  # recalculé sur la bibliothèque du moment
-        info = _link_info(src, dst, entry)
+        # recalculé sur la bibliothèque du moment ; les analyses de liens viennent du cache : aucun réseau ici
+        entry = _link_entry(raw, src, dst, cfg, _frozen_link_info(cache, sc.s))
+        info = _link_info(src, dst, entry, raw)
         if dst is None:
             lib["tracks"] = [entry if x is src else x for x in lib["tracks"]]
         else:
             lib["tracks"] = [entry if x is dst else x for x in lib["tracks"] if x is not src]
         _remap_twins(lib, src_id, entry["id"])
         _after_change(lib, cfg, entry)  # tags, dossier AIFF, derive, enregistrement, rekordbox.xml, analyse
-    if cache != cache_before:
-        write_json(LINKS_PATH, cache)
+    _save_links(cache)  # la liaison a réussi : le cache des liens est écrit (sous LOCK), jamais en aperçu
     files = [p for p in [entry.get("local_path"), *(entry.get("alt_paths") or [])] if p]
     if info["case"] == "absent":
         log(f"Son hors SoundCloud lié à SoundCloud : « {info['from']['name']} » (id {src_id} → {entry['id']}, fiche "

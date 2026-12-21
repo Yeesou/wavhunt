@@ -796,12 +796,13 @@ def read_tags(path, member: str | None = None) -> dict:
 
 
 def tag_track_files(t: dict, cfg: dict, analyze: bool = False) -> dict:
-    """Complète les tags du fichier principal et des autres versions d'un son (seulement dans le dossier de sons).
-    Le titre écrit est le nom affiché de chaque version (module versions). analyze=True : analyse la tonalité des
-    fichiers qui ne l'ont pas encore été (nouveaux fichiers)."""
+    """Complète les tags du fichier principal et des autres versions d'un son (seulement dans le dossier de sons),
+    y compris les versions restantes quand le son n'a plus de fichier principal (versions.others). Le titre écrit
+    est le nom affiché de chaque version (module versions). analyze=True : analyse la tonalité des fichiers qui ne
+    l'ont pas encore été (nouveaux fichiers)."""
     out = {"ok": 0, "already": 0, "unsupported": 0, "odd": 0, "errors": 0}
     cover, mime = cover_of(t)
-    for v in versions.of(t):
+    for v in versions.of(t) or versions.others(t):
         p, title = Path(v["path"]), v["name"]
         if not p.is_file() or not within(p, [cfg["tracks_dir"]]):
             continue

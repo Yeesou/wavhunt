@@ -1,12 +1,14 @@
 /* Liste des sons : une ligne par version, recherche, tri et compteurs, sur une bibliothèque en mémoire ; et ce que la
-fiche (drawer.js) et l'écran Doublons (dups.js) montrent des sons hors SoundCloud.
+fiche (drawer.js), l'écran Doublons (dups.js), Fichiers non liés (files.js) et la liaison à SoundCloud (sc-find.js)
+montrent ou annoncent des sons hors SoundCloud et des réglages de version perdus.
 
     node tests/test_list_rows.js
 
-Charge les vrais ui/js/core.js, grid-model.js, tracks.js, drawer.js et dups.js dans un contexte isolé (node:vm), avec une page
-factice : chaque élément demandé par l'interface ($("#rows")…) garde ce qu'on y écrit. La bibliothèque est celle que renvoie l'API
-(/api/library, une entrée par son avec ses versions). Aucun fichier n'est lu ni écrit, aucun appel réseau. Lit le
-HTML des lignes et les compteurs affichés, et sort avec un code non nul si un test échoue. */
+Charge les vrais ui/js/core.js, grid-model.js, tracks.js, drawer.js, dups.js, files.js et sc-find.js dans un contexte
+isolé (node:vm), avec une page factice : chaque élément demandé par l'interface ($("#rows")…) garde ce qu'on y écrit.
+La bibliothèque est celle que renvoie l'API (/api/library, une entrée par son avec ses versions). Aucun fichier n'est
+lu ni écrit, aucun appel réseau. Lit le HTML des lignes, les compteurs affichés, les confirmations et les toasts, et
+sort avec un code non nul si un test échoue. */
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
@@ -20,6 +22,20 @@ function check(name, got, want) {
 }
 
 /* ── page factice ─────────────────────────────────────── */
+const CALLS = {api: [], confirm: [], toast: [], toastErr: [], act: 0};
+function elem(tag = "div") {
+  return {
+    tagName: String(tag).toUpperCase(), innerHTML: "", textContent: "", hidden: false, checked: false, value: "", title: "",
+    placeholder: "", disabled: false, dataset: {}, children: [], style: {},
+    classList: {add() {}, remove() {}, toggle() {}, contains: () => false},
+    setAttribute() {}, getAttribute: () => null, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+    appendChild(c) { this.children.push(c); return c; }, remove() {},
+    querySelector: () => null, querySelectorAll: () => [], contains: () => false,
+    closest: () => null, matches: () => false, focus() {}, blur() {}, scrollIntoView() {}, dispatchEvent() { return true; },
+    showModal() {}, close() {}, select() {},
+    getBoundingClientRect: () => ({left: 0, top: 0, bottom: 0, width: 0, height: 0, right: 0}),
+  };
+}
 const ELS = new Map();
 function el(sel) {
   if (!ELS.has(sel)) ELS.set(sel, {
@@ -27,20 +43,29 @@ function el(sel) {
     style: {setProperty() {}}, classList: {add() {}, remove() {}, toggle() {}, contains: () => false},
     setAttribute() {}, getAttribute: () => null, removeAttribute() {}, addEventListener() {},
     querySelector: s => el(`${sel} ${s}`), querySelectorAll: () => [],
+    appendChild: d => { if (sel === "#toast") { CALLS.toast.push(d.textContent); CALLS.toastErr.push(d.className); } },
   });
   return ELS.get(sel);
 }
 const ctx = vm.createContext({
-  console, URL, document: {querySelector: el, querySelectorAll: () => [], addEventListener() {}, body: el("body")},
+  console, URL, setTimeout: () => 0, clearTimeout: () => 0, innerWidth: 1200, innerHeight: 800, MouseEvent: class {},
+  document: {querySelector: el, querySelectorAll: () => [], addEventListener() {}, body: el("body"),
+             createElement: tag => elem(tag), contains: () => false, hidden: false, activeElement: null},
   localStorage: {getItem: () => null, setItem() {}}, addEventListener() {}, HTMLImageElement: class {},
   audio: {paused: true}, PLAYING: null, SEL: null,      // player.js
+  CALLS, CONFIRM: true,
+  confirm: msg => { CALLS.confirm.push(msg); return ctx.CONFIRM; },
+  act: async (fn, okMsg) => { CALLS.act++; const r = await fn(); CALLS.ok = typeof okMsg === "function" ? okMsg(r) : okMsg; },
+  load: async () => {},
   updateOrphBadge() {}, renderRb() {},                  // files.js, app.js : hors de ce banc
 });
-for (const f of ["grid-model.js", "core.js", "tracks.js", "drawer.js", "dups.js"]) {
+for (const f of ["grid-model.js", "core.js", "tracks.js", "drawer.js", "dups.js", "files.js", "sc-find.js"]) {
   const file = path.join(__dirname, "..", "ui", "js", f);
   vm.runInContext(fs.readFileSync(file, "utf8"), ctx, {filename: file});
 }
 const run = code => vm.runInContext(code, ctx);
+ctx.REPLY = () => null;
+run(`REPLY = () => null; api = async (p, body) => { CALLS.api.push([p, body]); return REPLY(p, body) || {ok: true}; };`);
 
 /* ── bibliothèque renvoyée par l'API ──────────────────── */
 const S_ = "D:/Sons/";
@@ -281,5 +306,122 @@ run(`LIB.tracks = LIB.tracks.filter(t => !t.hors_sc); BYID = new Map(LIB.tracks.
 check("plus aucun son hors SoundCloud : l'entrée disparaît et la vue revient à tous les sons",
   [el("[data-nav='__hsc']").hidden, run("S.playlist")], [true, null]);
 
+(async () => {
+/* ── Doublons (dups.js) : corrections d'une version perdues annoncées ──────── */
+const gKeep = (name, path) => ({name, path, size: 31e6, duration: 210, file: wav(16, 44.1, 31e6), was_main: true, path});
+run(`DUPS = ${JSON.stringify({groups: [
+  {id: "g1", track_id: 4, title: "KUKO - RAVE ALARM", swap: false, grid: "perdue",
+   keep: gKeep("KUKO - RAVE ALARM.wav", S_ + "KUKO - RAVE ALARM.wav"),
+   gone: [{name: "KUKO - RAVE ALARM (2).wav", path: S_ + "KUKO - RAVE ALARM (2).wav", size: 30e6, duration: 210,
+           file: wav(16, 44.1, 30e6), was_main: false, lost: {grid: {bpm: 145, inizio: 0.15, battito: 2}, key: "6A"}},
+          {name: "KUKO - RAVE ALARM (3).wav", path: S_ + "KUKO - RAVE ALARM (3).wav", size: 29e6, duration: 210,
+           file: wav(16, 44.1, 29e6), was_main: false, lost: {grid: null, key: null}}]},
+  {id: "g2", track_id: 5, title: "Restricted, Nik Sitz - Tunnel Vision", swap: false, grid: null,
+   keep: gKeep("Restricted, Nik Sitz - Tunnel Vision.wav", S_ + "Restricted, Nik Sitz - Tunnel Vision.wav"),
+   gone: [{name: "Restricted, Nik Sitz - Tunnel Vision (2).wav", path: S_ + "Restricted, Nik Sitz - Tunnel Vision (2).wav",
+           size: 28e6, duration: 277, file: wav(16, 44.1, 28e6), was_main: false, lost: {grid: null, key: "11A"}}]}
+], twins: [], replaced: []})};`);
+const gHtml = run("dupGroupsHtml()");
+check("Doublons : une version mise de côté dit sa grille calée à la main et sa tonalité corrigées perdues",
+  [run("dupLostBits(DUPS.groups[0].gone[0].lost)"), txt(run("dupGroupLostHtml(DUPS.groups[0])"))],
+  ["grille calée à la main (145 BPM), tonalité corrigée (6A)",
+   "Perdu avec le fichier mis de côté : KUKO - RAVE ALARM (2).wav : grille calée à la main (145 BPM), tonalité corrigée (6A)."]);
+check("Doublons : rien d'annoncé pour un fichier sans correction perdue",
+  [run("dupLostBits(DUPS.groups[0].gone[1].lost)"), run("dupGroupLostHtml({gone: [{name: 'x', lost: {}}]})")], ["", ""]);
+check("Doublons : la note de grille perdue dit qu'elle est oubliée avec l'ancien fichier (et si le fichier gardé a déjà sa grille)",
+  [/déjà sa grille/.test(txt(gHtml)), /Elle est oubliée avec l'ancien fichier/.test(txt(gHtml))], [true, true]);
+check("Doublons : la liste des corrections à refaire couvre tous les fichiers concernés",
+  run("dupLostNotes(DUPS.groups[0])"),
+  ["• KUKO - RAVE ALARM (2).wav (KUKO - RAVE ALARM) : grille calée à la main (145 BPM), tonalité corrigée (6A)"]);
+ctx.CONFIRM = false;
+run("__btn = {disabled: false, innerHTML: '', textContent: ''}");
+await run("dupApply(__btn)");
+let dmsg = CALLS.confirm.at(-1) || "";
+check("Doublons : la confirmation de mise de côté annonce grille et tonalité perdues",
+  [/Corrections perdues avec les fichiers mis de côté/, /KUKO - RAVE ALARM \(2\)\.wav \(KUKO - RAVE ALARM\) : grille calée à la main \(145 BPM\), tonalité corrigée \(6A\)/,
+   /Tunnel Vision \(2\)\.wav \(Restricted, Nik Sitz - Tunnel Vision\) : tonalité corrigée \(11A\)/].map(w => w.test(dmsg)),
+  [true, true, true]);
+ctx.CONFIRM = true;
+ctx.REPLY = (p, body) => p === "/api/dedupe-versions" && body.preview === false
+  ? {detached: 1, tracks: 1, changed: 0, grids_lost: ["KUKO - RAVE ALARM"], keys_lost: ["KUKO - RAVE ALARM"]} : null;
+const nDup = CALLS.api.length;
+await run("dupApply(__btn)");
+check("Doublons : le toast dit la grille à recaler et la tonalité corrigée perdue", CALLS.toast.at(-1),
+  "1 fichier(s) mis de côté · grille à recaler : KUKO - RAVE ALARM · tonalité corrigée perdue : KUKO - RAVE ALARM");
+check("Doublons : le toast d'avertissement est rouge et l'action envoie les groupes cochés",
+  [CALLS.toastErr.at(-1), CALLS.api.at(-1)], ["err", ["/api/dedupe-versions", {preview: false, accept: ["g1", "g2"]}]]);
+
+/* ── Doublons : « Prendre » (dupTake) annonce les corrections perdues ──────── */
+const fromSide = {track_id: 1, title: "HOMICIDE", uploader: "beebo & Fyloh", playlists: ["p1"],
+  path: homicide.versions[0].path, name: "beebo & Fyloh - HOMICIDE (DJ Cut Mix).wav", file: wav(16, 44.1, 31e6), size: 31e6};
+const toSide = {track_id: 2, title: "Alpha", uploader: "Nik Sitz", playlists: ["p1"],
+  path: alpha.versions[0].path, name: "Nik Sitz - Alpha.wav", file: wav(16, 44.1, 42e6), size: 42e6,
+  grid_take: "suit", lost_take: {grid: {file: "x", bpm: 140}, key: "5A"}};
+run(`DUPS = ${JSON.stringify({twins: [{a: toSide, b: fromSide}], groups: [], replaced: []})};`);
+ctx.CONFIRM = false;
+run(`__btn = {disabled: false, innerHTML: '', textContent: '', dataset: {dupTake: "2", from: "1", path: ${JSON.stringify(fromSide.path)}}}`);
+await run("dupTake(__btn)");
+dmsg = CALLS.confirm.at(-1) || "";
+check("Prendre : la confirmation annonce la grille de l'ancien fichier remplacée par celle du fichier pris, et la tonalité perdue",
+  [/La grille calée à la main du fichier pris devient la grille principale/, /celle que tu avais calée sur l'ancien fichier de « Alpha » est perdue/,
+   /Tonalité corrigée de « Alpha » perdue avec son ancien fichier : 5A/].map(w => w.test(dmsg)), [true, true, true]);
+ctx.CONFIRM = true;
+ctx.REPLY = (p, body) => p === "/api/link" && body.take_alts ? {ok: true, grid: "suit", lost: {grid: {bpm: 140}, key: "5A"}} : null;
+await run("dupTake(__btn)");
+check("Prendre : le toast dit la grille calée à la main et la tonalité corrigée perdues",
+  [CALLS.toast.at(-1), CALLS.toastErr.at(-1), CALLS.api.at(-1)],
+  ["« Alpha » → " + fromSide.path.split(/[\\/]/).pop() + " · grille calée à la main perdue · tonalité corrigée 5A perdue", "err",
+   ["/api/link", {id: 2, path: fromSide.path, take_alts: true}]]);
+
+/* ── Fichiers non liés : remixes rangés comme versions, réglages perdus ───── */
+const remixPath = S_ + "Restricted, Nik Sitz - Tunnel Vision (Ikkhi Remix).wav";
+const remixLost = {mix: "Ikkhi", copy: "D:/Sons AIFF/Restricted, Nik Sitz - Tunnel Vision (Ikkhi Remix).aiff",
+  grid: {bpm: 172, inizio: 0.05, battito: 2}, key: "11A"};
+run(`LIB.remixes = ${JSON.stringify([{id: 5, title: "Tunnel Vision", artist: "Restricted, Nik Sitz",
+  path: remixPath, credit: "Ikkhi Remix", lost: remixLost}])};`);
+const rHtml = txt(run("remixesHtml()"));
+check("Fichiers non liés : un remix à sortir annonce son nom de mix, sa grille, sa tonalité perdus et que sa copie AIFF reste",
+  [/nom de mix saisi « Ikkhi »/, /grille calée à la main \(172 BPM\)/, /tonalité corrigée \(11A\)/, /sa copie AIFF reste sur le disque/]
+    .map(w => w.test(rHtml)), [true, true, true, true]);
+ctx.CONFIRM = false;
+run("__btn = {disabled: false, innerHTML: '', textContent: ''}");
+const nRemix = CALLS.api.length;
+await run("unfileRemixes(__btn)");
+dmsg = CALLS.confirm.at(-1) || "";
+check("Fichiers non liés : la confirmation de sortie des remixes annonce les réglages perdus et les copies AIFF conservées",
+  [/Réglages perdus avec ces fichiers/, /Ikkhi Remix\)\.wav : nom de mix saisi « Ikkhi », grille calée à la main \(172 BPM\), tonalité corrigée \(11A\)/,
+   /Leurs copies AIFF restent sur le disque/].map(w => w.test(dmsg)), [true, true, true]);
+check("Fichiers non liés : confirmation annulée, rien n'est envoyé", CALLS.api.length, nRemix);
+ctx.CONFIRM = true;
+ctx.REPLY = (p, body) => p === "/api/unfile-remixes" && body.preview === false
+  ? {unfiled: 1, missing: [], changed: 0, not_shown: 0,
+     lost: [{name: "Restricted, Nik Sitz - Tunnel Vision (Ikkhi Remix).wav", ...remixLost}]} : null;
+await run("unfileRemixes(__btn)");
+check("Fichiers non liés : le toast de sortie dit les réglages perdus et avertit",
+  [/réglages perdus : Restricted, Nik Sitz - Tunnel Vision \(Ikkhi Remix\)\.wav \(nom de mix saisi « Ikkhi », grille calée à la main \(172 BPM\), tonalité corrigée \(11A\)\)/.test(CALLS.toast.at(-1) || ""),
+   CALLS.toastErr.at(-1), CALLS.api.at(-1)],
+  [true, "err", ["/api/unfile-remixes", {preview: false, files: [{id: 5, path: remixPath}]}]]);
+
+/* ── « Lier à SoundCloud » : la confirmation dit que la liaison est irréversible ── */
+run(`SCF = {path: null, member: null, file: null, name: "Zed & Co - New", duration: 0, mode: "hsc-link",
+  link: {id: 9, name: "Zed & Co - New"}};`);
+ctx.REPLY = (p, body) => p === "/api/hors-sc-link" && body.preview !== false
+  ? {case: "absent", from: {name: "Zed & Co - New", id: 9}, to: {id: 1, name: "Zed & Co - New", playlists: ["p1"]},
+     changes: [], kept: []}
+  : {ok: true, to: {id: 1, name: "Zed & Co - New"}};
+ctx.CONFIRM = false;
+run(`__btn = {dataset: {adopt: "1", title: "Zed"}, textContent: "", disabled: false}`);
+const nLink = CALLS.api.length;
+await run("hscLinkPick(__btn)");
+dmsg = CALLS.confirm.at(-1) || "";
+check("Lier à SoundCloud : la confirmation dit que la liaison est irréversible (aucun fichier supprimé)",
+  [/Aucun fichier n'est supprimé, mais cette liaison est irréversible : confirmer \?/.test(dmsg),
+   CALLS.api.length === nLink + 1], [true, true]);
+ctx.CONFIRM = true;
+await run("hscLinkPick(__btn)");
+check("Lier à SoundCloud confirmé : l'action réelle est envoyée",
+  CALLS.api.at(-1), ["/api/hors-sc-link", {id: 9, sc_id: 1, preview: false}]);
+
 console.log(`\n${RESULTS.PASS} PASS, ${RESULTS.FAIL} FAIL`);
 process.exit(RESULTS.FAIL ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

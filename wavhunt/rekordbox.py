@@ -101,11 +101,14 @@ def mirror_track(t: dict, cfg: dict, taken: set | None = None) -> dict:
     """Copie les fichiers d'un son dans le dossier AIFF : WAV 16/24 bits → AIFF (même son, vérifié), autres formats
     copiés tels quels, puis titre, artiste, album et cover dans la copie. Les fichiers d'origine ne sont JAMAIS
     modifiés. Rien n'est refait si la copie est plus récente que l'original. `taken` : copies des autres sons.
+    Avec ou sans fichier principal : les versions restantes (versions.others) ont leur copie aussi ; sans aucune
+    version, rien n'est fait et `mirror` n'est pas écrasé.
     Sous FILE_LOCK (un son à la fois) : peut tourner hors de LOCK (mirror_library) pendant que l'interface tague un
     fichier. Une copie prise par un autre original depuis le lancement (_CLAIMED) n'est jamais réutilisée, même si
     ce son-là n'est pas encore enregistré dans library.json."""
     out = {"converted": 0, "copied": 0, "linked": 0, "uptodate": 0, "errors": 0}
-    if not t.get("local_path"):
+    files = versions.of(t) or versions.others(t)
+    if not files:
         return out
     d = aiff_folder(cfg)
     d.mkdir(parents=True, exist_ok=True)
@@ -113,7 +116,7 @@ def mirror_track(t: dict, cfg: dict, taken: set | None = None) -> dict:
     old, new = t.get("mirror") or {}, {}
     cover: list = []
     with FILE_LOCK:
-        for v in versions.of(t):
+        for v in files:
             src_s, title = v["path"], v["name"]
             src = Path(src_s)
             if not src.is_file():
@@ -166,7 +169,7 @@ def mirror_taken(lib: dict, t: dict) -> set:
 def mirror_all(lib: dict, cfg: dict) -> dict:
     total = {"converted": 0, "copied": 0, "linked": 0, "uptodate": 0, "errors": 0}
     for t in lib["tracks"]:
-        if t.get("local_path"):
+        if versions.of(t) or versions.others(t):
             r = mirror_track(t, cfg, mirror_taken(lib, t))
             for k in total:
                 total[k] += r[k]
@@ -182,13 +185,14 @@ def mirror_library(cfg: dict) -> dict:
     with LOCK:
         snap = load_lib()
     total = mirror_all(snap, cfg)
-    done = {t["id"]: (versions.of(t), t.get("mirror") or {}) for t in snap["tracks"] if t.get("local_path")}
+    done = {t["id"]: (versions.of(t) or versions.others(t), t.get("mirror") or {}) for t in snap["tracks"]
+            if versions.of(t) or versions.others(t)}
     with LOCK:
         lib = load_lib()
         changed = False
         for t in lib["tracks"]:
             r = done.get(t["id"])
-            if r and t.get("local_path") and versions.of(t) == r[0] and (t.get("mirror") or {}) != r[1]:
+            if r and (versions.of(t) or versions.others(t)) == r[0] and (t.get("mirror") or {}) != r[1]:
                 t["mirror"] = r[1]
                 changed = True
         if changed:

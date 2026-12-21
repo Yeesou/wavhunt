@@ -159,37 +159,50 @@ Then **Créer le son**:
   acheter* or *Introuvables* according to that status with their filters, and changing its link in the sheet
   recomputes it. When a matching file arrives in the *Inbox*, the Inbox offers it and it's imported like a SoundCloud
   track's file; a file dropped in your sounds folder is attached automatically by the next sync, with the same
-  threshold as for a SoundCloud track. Its creation is written to the *Journal*.
+  threshold as for a SoundCloud track. Its creation is written to the *Journal*. Creating from a file checks no
+  origin link (no network); the link-check cache (`links.json`) is written only once a creation or change succeeds,
+  never on a refusal or failure.
 
   A track that isn't on SoundCloud keeps an editable sheet: change its artist, title, genre, label, year, link or cover
   whenever you want (artist and title still required). Its cover can be kept, taken from its main file, picked as an
   image from anywhere on your disk or removed; the new cover is copied into your covers folder and the previous copy
   stays on disk (nothing is deleted). A new artist or title follows everywhere: the names shown for its versions,
   `rekordbox.xml`, the title, artist and album tags of its files (when *taguer les fichiers* is on, without overwriting a
-  tag you put yourself) and its AIFF-folder copies (when that folder is kept up to date). The change is refused while
-  a sync is running, and written to the *Journal*. SoundCloud tracks keep a read-only sheet. **Retirer de ma liste** in
-  the same sheet removes the track only after a confirmation: the server first shows an overview of what is lost (the
-  typed sheet, its notes) and what stays (the linked files and other versions, if any, which go back to *Fichiers non
-  liés*, the copied cover, the AIFF copies). Once confirmed, the list is checked again (refused while a sync is
-  running), the track leaves your list and `rekordbox.xml`, and no file is deleted or moved; the removal is written to
-  the *Journal*. It's final: to get the track back, create it again or link its file.
+  tag you put yourself) and its AIFF-folder copies (when that folder is kept up to date), including for versions
+  remaining after its main file is gone. Changing its link only checks it again when the track has no file yet (a track
+  with a file keeps its status and no link is visited); if the sheet or the link changed in the meantime the save is
+  refused — reopen the sheet. The change is refused while a sync is running, and written to the *Journal*. SoundCloud
+  tracks keep a read-only sheet. **Retirer de ma liste** in the same sheet removes the track only after a confirmation:
+  the server first shows an overview of what is lost (the typed sheet, its notes, the hand-set grid and corrected key
+  of its main version, and for each other version its typed mix name, hand-set grid and corrected key) and what stays
+  (the linked files and other versions, if any, which go back to *Fichiers non liés* with their sizes — a file missing
+  on disk is marked as such —, the copied cover, and the AIFF copies, each with its size). Once confirmed, the list is
+  checked again (refused while a sync is running), the track leaves your list and `rekordbox.xml`, and no file is
+  deleted or moved; the removal is written to the *Journal*. It's final: to get the track back, create it again or
+  link its file.
 
   When the track turns up on SoundCloud, click **Lier à SoundCloud…** in its sheet: search SoundCloud or paste the
   track's link (the same search as *Trouver sur SoundCloud*), pick the track, then check the overview and confirm.
   The overview says which case applies, what changes in the sheet and what is kept; nothing is written before you
-  confirm, and the overview itself never writes anything (it also works during a sync). The real action is refused
-  while a sync is running, and the server checks everything again at that moment (an overview can have gone stale):
+  confirm, and the overview itself never writes anything (it also works during a sync). The confirmation says no file
+  is deleted but that the link is irreversible. The real action is refused while a sync is running, and the server
+  checks everything again at that moment (an overview can have gone stale; if a link it has to check changed in the
+  meantime it is refused — reopen the link). The link-check cache is written only once the link succeeds. The action:
 
 - if the SoundCloud track isn't in your library yet, your track takes its SoundCloud id and sheet, built like a
   SoundCloud track added by hand (it becomes a track added by hand, *hors playlists* when it's in none of your
   playlists), and loses the *hors SoundCloud* tag and its origin link. It keeps its files, versions, mix names,
-  manual grids and keys, notes, and its copied cover unless SoundCloud provides artwork (the old copy stays on disk);
+  manual grids and keys, notes, and its copied cover unless SoundCloud provides real artwork (the uploader's avatar
+  doesn't count; the old copy stays on disk);
 - if the SoundCloud track is already in your library, the two merge into it and the *hors SoundCloud* track leaves
   the list. If the SoundCloud track had no file, it gets the main file and other versions of your track; if it
   already had one, it keeps it and your files become other versions, except those it already cites. Version data and
-  corrections follow their files, notes are joined end to end, and the lists (*Pas un doublon*, rejected and replaced
-  files, twin references) are merged; your copied cover is kept only when the SoundCloud track has neither its own
-  cover nor artwork. Two files of the same mix are then offered by the *Doublons* screen like any others.
+  corrections follow their files (for files the SoundCloud track already cites too, unless it has its own data for
+  them), notes are joined end to end, and the lists (*Pas un doublon*, rejected and replaced files, twin references)
+  are merged; your copied cover is kept only when the SoundCloud track has neither its own cover nor real SoundCloud
+  artwork. A SoundCloud track that isn't in your list (a like outside your playlists without a file, say) becomes
+  added by hand so the merged track stays in your list. Two files of the same mix are then offered by the *Doublons*
+  screen like any others.
   No file is deleted or moved: files, the old copied cover and the AIFF copies stay on disk. The next sync treats
   the linked track as any SoundCloud track (added by hand, or in its playlists). The link is written to the *Journal*.
 
@@ -204,7 +217,8 @@ Then **Créer le son**:
   The *Original Mix* a main file gets when its name has no mix in it is shown nowhere, so it isn't searched either.
 - A track whose main file is gone (deleted, or linked to another track) keeps its row, without a file and not
   *En local*, and its other versions still on disk keep theirs, playable, until the sync makes one of them the main
-  file. *Principale* in the sheet does it right away.
+  file. *Principale* in the sheet does it right away. While it has no main file, its remaining versions still get
+  their names in `rekordbox.xml`, their tags and their AIFF-folder copies, and follow an artist or title change.
 - Sorting applies to rows. When rows tie, a track's versions stay together, the main one first.
 - The counts (sidebar, status chips, total under the list) count tracks, not rows: HOMICIDE and its Extended Mix
   count as one.
@@ -212,7 +226,9 @@ Then **Créer le son**:
   that version selected: its file comes first in *Fichier local*, and its row is highlighted in *Versions*.
 - The key correction and the grid editor work per version: click an other version's row (or its BPM in the list) and
   key and grid changes apply to that version's file only. Each version has its own manual grid and key, its own tags
-  and its own AIFF copy; they follow the file when it becomes the main one or is renamed.
+  and its own AIFF copy; they follow the file when it becomes the main one, is renamed or moves to another track.
+  Changes tied to a version's file (mix name, grid, key, *Ce n'est pas une version…*) are only accepted for a file
+  of the track inside your sounds folder.
 
 **The Versions section of the sheet.** As soon as a track has a choice to make (two versions or more, or other
 versions left without a main file), its sheet has a *Versions* section, one row per file, the main one first:
@@ -221,12 +237,14 @@ versions left without a main file), its sheet has a *Versions* section, one row 
   Under it, the name the version gets everywhere, its duration and its file;
 - **Écouter** plays that version; **Principale** makes it the main file (the main row is tagged *principale*);
 - **Ce n'est pas une version…** is for a remix or another DJ's edit filed here by mistake. Nothing happens before
-  you confirm: the confirmation says what goes with it, the mix name you typed for it and the link to its AIFF-folder
-  copy (the copy itself stays in the AIFF folder). Once confirmed (the list is checked again at that moment; refused
-  while a sync is running), the file leaves the track's versions and goes back to *Fichiers non liés*, where you can
-  import it as a track of its own. It isn't moved or deleted, and the sync never attaches it to this track again.
-  It's final: to make it a version of the track again, link the file again (*Lier comme version*) and retype its mix
-  name. The main row has no such button: use *Délier*, or make another version the main one first.
+  you confirm: the confirmation says what goes with it (the mix name you typed for it, its hand-set grid, its
+  corrected key), the link to its AIFF-folder copy (the copy itself stays in the AIFF folder), and what you'll have
+  to do again if you ever link it back (type the mix name, set the grid, set the key again). Once confirmed (the list
+  is checked again at that moment; refused while a sync is running), the file leaves the track's versions and goes
+  back to *Fichiers non liés*, where you can import it as a track of its own. It isn't moved or deleted, and the sync
+  never attaches it to this track again. It's final: to make it a version of the track again, link the file again
+  (*Lier comme version*) and redo its settings. The main row has no such button: use *Délier*, or make another
+  version the main one first.
 
 **Replaced files and other versions.** When a better file replaces a track's file (import, link), the old one stays
 in your sounds folder, in *Fichiers non liés*: Wavhunt remembers it was replaced, and the sync never links it again
@@ -242,14 +260,17 @@ spots an *other version* whose file name carries a remix credit (a group in pare
 Remix)` is that remix, so its files stay versions; the main file is never picked. Only files directly in your sounds
 folder are picked, where *Fichiers non liés* will show them afterwards; one in a sub-folder or elsewhere stays as it
 is. When there are some, they're listed at the top of *Fichiers non liés*, under *Remixes rangés comme versions (N)*,
-grouped by track.
-**Les sortir des versions…** asks for confirmation, then takes them out of the track's versions:
+grouped by track; each shows what leaving the versions will lose (typed mix name, hand-set grid, corrected key) and
+that its AIFF copy stays on disk. **Les sortir des versions…** asks for confirmation (listing those lost settings and
+noting that the AIFF copies remain), then takes them out of the track's versions:
 - no file is touched (moved, renamed or deleted). They go back to the *Fichiers non liés* list, and leave
   `rekordbox.xml` until you link them to their own track;
 - their AIFF-folder copy stays on disk (only its link to the old track goes), and so do their key and grid analyses
-  (kept per file);
+  in `keys.json` (kept per file); their track-level version settings (typed mix name, hand-set grid, corrected key)
+  are forgotten, like with *Ce n'est pas une version…*;
 - Wavhunt recomputes the list when you confirm, and only touches the files you saw that are still filed as remixes.
-  A file gone from disk in the meantime is reported and left alone, without stopping the others;
+  A file gone from disk in the meantime is reported and left alone, without stopping the others; the result toast
+  warns and lists the settings actually lost;
 - it's refused while a sync is running, and each file is written to the *Journal*.
 
 The sync never attaches such a file as an other version, whether you took it out or it just arrived. It stays in
@@ -264,7 +285,8 @@ version…* in the *Versions* section of the track's sheet.
   message and changes nothing. Plug the drive back in, or pick the right folder in *Paramètres*.
 - *A file moved or renamed inside your sounds folder* (same name in a moved folder, or the same audio under another
   name, recognised from its key analysis): everything follows it: link, other versions, AIFF copy, hand-set grid,
-  typed mix name, ignored files, key analysis and rekordbox settings. A file already linked to another track is never taken.
+  corrected key, typed mix name, ignored files, key analysis and rekordbox settings. A file already linked to another
+  track is never taken.
 - *A main file that's gone*: its link is kept while its folder is missing (unplugged drive), otherwise for 3 syncs
   (time to bring it back from the Recycle Bin). Meanwhile it doesn't count as *En local*, and another file that matches
   the track can take its place. After that, the link goes, and one of the track's other versions, if any, becomes the
@@ -280,7 +302,8 @@ Changes you make while a sync is running are kept: the sync only writes what it 
 between two lossless files, no fewer bits and no lower sample rate. The track is the one the old file was replaced in,
 otherwise the one whose name matches closely. Never offered: a file better than the main file (link it instead), a
 file whose track has no file left, another mix (other duration), a file marked **Pas un doublon**, a file holding a
-grid you set by hand, and everything the safe clean-up below protects. The confirmation lists each file with the file
+correction you set by hand (a grid or a corrected key, on the main file or on one of its versions), and everything
+the safe clean-up below protects. The confirmation lists each file with the file
 that is kept, and says it can't be undone. At deletion time Wavhunt checks each file again: still unlinked, same
 size, and still a duplicate of the same kept file. Otherwise the file is kept.
 Linking a file that belongs to another track moves it there, with its AIFF-folder copy; the other track keeps its
@@ -295,32 +318,41 @@ of things to sort out) gathers three cases, and does nothing without your confir
   *Fichiers non liés* and the sync never links them again. Untick a track to leave it alone. **Pas un doublon** (not a
   duplicate) on a file that really is another mix with the same duration (a VIP, an edit) keeps it as an *other
   version* and it is never offered again. Wavhunt recomputes the list when you confirm and only touches the ticked
-  tracks that haven't changed since the list was shown.
+  tracks that haven't changed since the list was shown. The confirmation lists the corrections lost with the files
+  set aside (hand-set grid, corrected key), and the result toast warns with the grids to set again and corrected
+  keys lost.
 - *Même morceau, deux sons SoundCloud*: the same song uploaded twice on SoundCloud (by the artist and a label, say),
   each upload with its own file of the same mix, so rekordbox gets both. The better file is marked. **Prendre le
   FLAC** (take the FLAC…) gives one upload the other's file, with its other versions and its AIFF-folder copy: its
   current file is set aside (*Fichiers non liés*) and the other upload keeps no file (it stays in its playlists as a
-  track to find, or, if it's a like, goes back to *Likes à trier*: the confirmation says which). **Pas un doublon** if
-  they're two different songs. When one of the two is a track that isn't on SoundCloud (see *Tracks that aren't on
-  SoundCloud* above), the section reads *Même morceau, deux sons* and that track carries its *hors SoundCloud* tag.
+  track to find, or, if it's a like, goes back to *Likes à trier*: the confirmation says which). The file taken
+  brings its own saved corrections (hand-set grid, corrected key), which become the main ones; the old main's
+  hand-set grid only follows when it's safe and not replaced by the taken file's own grid, and its corrected key is
+  lost with the old file. The confirmation says so, and the result toast warns about what was lost. **Pas un
+  doublon** if they're two different songs. When one of the two is a track that isn't on SoundCloud (see *Tracks
+  that aren't on SoundCloud* above), the section reads *Même morceau, deux sons* and that track carries its *hors
+  SoundCloud* tag.
 - *Anciens fichiers remplacés, encore sur le disque*: old files replaced by a better one (import, link, duplicate set
   aside), still in your sounds folder. **Supprimer ces N fichier(s)…** deletes them for good, after a confirmation
   listing them, with the same safe clean-up as below. Files you ignored (×), files linked to another track and files
   the clean-up keeps for another reason (hidden, in a subfolder, being analysed: the reason is shown) are listed but
   kept.
 
-When a better file becomes a track's main file (*Mettre de côté…*, *Prendre*, *Principale*), a grid you set by hand
-follows it if that's safe: same mix, and the analyses of both files agree to within 0.1 s (the grid is shifted by the
-measured gap). Otherwise the screen says so before you confirm, and the grid stays saved for the old file: set it
-again on the new one. rekordbox keeps the duplicates it already imported: remove them from its collection.
+When a better file becomes a track's main file (*Mettre de côté…*, *Prendre*, *Principale*), the new file's own saved
+corrections (hand-set grid, corrected key) become the main ones. A grid set by hand on the old file follows it only if
+that's safe: same mix, the analyses of both files agree to within 0.1 s (the grid is shifted by the measured gap), and
+the kept file doesn't already have its own grid; a corrected key never follows another file. Otherwise the screen
+says so before you confirm, and the grid/key is forgotten with the old file: set it again on the new one. rekordbox
+keeps the duplicates it already imported: remove them from its collection.
 
 Audio files left in your sounds folder after a better version replaced them can be removed with *Paramètres →
 Fichiers → Fichiers non liés → Supprimer…*. Wavhunt lists exactly what it would delete (with a confirmation), and
 deletes only the files of that list that are still unlinked at deletion time: a file linked, changed or added since
 the list was shown is kept. Linked files, ignored files (×), files brought in by *Reprendre de rekordbox* (your
 rekordbox collection uses them), hidden files and the AIFF folder copies are never touched; the key/BPM analysis
-and rekordbox settings of the deleted files are removed too. Paramètres shows how many files it would delete, and
-how many it keeps because your rekordbox collection uses them.
+and rekordbox settings of the deleted files are removed too, as are the version settings saved for them (typed mix
+name, hand-set grid, corrected key). Paramètres shows how many files it would delete, and how many it keeps because
+your rekordbox collection uses them.
 
 <p align="center"><img src="docs/screenshots/soundcloud-search.png" alt="Finding a local file's track on SoundCloud" width="900"></p>
 
@@ -370,19 +402,22 @@ Wavhunt writes into the files:
 
 A mix name you type in the sheet's *Versions* section replaces the guess everywhere: `FOREVER X SAY MY NAME
 (No Predrop)` in the list, the player, `rekordbox.xml` and the title tag (see below for a title already written). It's
-your choice, not a cache, so
-`library.json` keeps it per file, in the track's version table (`version_data`):
-- it stays with the file: *Principale* changes nothing (each file keeps its mix name), a file moved or renamed in your
-  sounds folder keeps it after the sync, and a file linked to another track (or taken with *Prendre* on the
-  *Doublons* screen) takes it along;
-- it stays while the file is a version of the track, even when the file can't be found for a while (unplugged drive,
+your choice, not a cache, so `library.json` keeps it per file, in the track's version table (`version_data`), where
+the hand-set grid and corrected key of another version are kept too (those of the main version have their own fields
+and move with the file when it is demoted or promoted):
+- they stay with the file: *Principale* gives each file's own corrections back (a version becoming the main one
+  brings its mix name, grid and key; the old main's stay with it), a file moved or renamed in your sounds folder
+  keeps them after the sync, and a file linked to another track (or taken with *Prendre* on the *Doublons* screen)
+  takes them along — unless the receiving track already has its own data for that file;
+- they stay while the file is a version of the track, even when the file can't be found for a while (unplugged drive,
   the 3-sync grace for a missing main file);
-- it goes only when the file is no longer a version of the track: *Ce n'est pas une version…*, a remix taken out, a
+- they go only when the file is no longer a version of the track: *Ce n'est pas une version…*, a remix taken out, a
   file set aside on the *Doublons* screen, a file replaced or unlinked, a file the sync forgets (gone, its folder still
   there, or a missing main file another file replaces during its 3-sync grace), a file deleted by the clean-up of
-  unlinked files;
-- it's refused for a file that isn't one of the track's versions, and while a sync is running. Typing the same name
-  again (extra spaces, parentheses around it) changes nothing.
+  unlinked files — the screens announce those losses before you confirm. Choosing *Analyse* again clears a key
+  correction, and *Revenir à l'analyse* clears a grid (for that file only);
+- they're refused for a file that isn't one of the track's versions or is outside your sounds folder, and while a sync
+  is running. Typing the same mix name again (extra spaces, parentheses around it) changes nothing.
 
 A track with a single version keeps exactly its name. As with every tag, a title you set yourself is never
 overwritten, and a file without a title gets the version's name. The one title Wavhunt rewrites is its own: when you
@@ -394,9 +429,9 @@ elsewhere (rekordbox…) keeps its title; the Journal says so, and the mix name 
 
 Known limit: a version given a new file name on disk before Wavhunt has analysed it (or while the key analysis is
 turned off) can't be recognised by the sync: it has no fingerprint yet. It comes back as a new unlinked file and its
-typed mix name is lost, like every other reference to that file (AIFF copy link, ignored file…). A file moved to
-another folder under the same name is still followed, and renaming after the analysis (a few seconds per file, in the
-background) is safe.
+typed mix name, hand-set grid and corrected key are lost, like every other reference to that file (AIFF copy link,
+ignored file…). A file moved to another folder under the same name is still followed, and renaming after the analysis
+(a few seconds per file, in the background) is safe.
 
 ### Keys
 
@@ -414,7 +449,8 @@ and when it ends.
 - The key appears in the *Clé* column and in the track sheet, in the notation you pick in *Paramètres* → *rekordbox*
   (Camelot `8A`, classic `Am`, Open Key `1m`). A **?** means the model hesitated (confidence under 40 %): check it by
   ear, the sheet shows its second choice. Pick another key in the sheet (or on a version's row) to correct it; the
-  correction is kept for that file and follows it if it becomes the main file or is renamed.
+  correction is kept for that file and follows it if it becomes the main file, is renamed or moves to another track;
+  it is forgotten when the file leaves the track's versions or is replaced.
 - It goes into `rekordbox.xml` (*Tonality*) and, with **Écrire les tags** or for every new file, into the file's
   `TKEY` tag (classic notation; `initialkey` in M4A), which rekordbox, Serato and Traktor read. A key already in the file (from the label
   or another tool) is never overwritten, unless you correct the key by hand; the sheet shows it if it differs.
@@ -471,9 +507,9 @@ instead of 160, or "almost round" tempos like 159.97 that drift. Wavhunt places 
   playhead stays put), which beat is the first of the bar (Alt+click a beat), Ctrl+Z to undo. **Enregistrer** writes
   the grid to `rekordbox.xml` and the BPM to the file (when tags are written; a file locked by rekordbox keeps its
   old tag and you get a message). The manual grid belongs to the version's file it was set on (the main one, or the
-  version selected in the sheet; the editor shows its name): relinking that track to another file, or **Revenir à
-  l'analyse**, drops that file's grid; the other versions keep their own manual or analysed grid. Saving is refused
-  while a sync runs.
+  version selected in the sheet; the editor shows its name): **Revenir à l'analyse** drops that file's grid, and when
+  another file replaces the track's main file the grid follows or is forgotten with the old file under the rules
+  above; the other versions keep their own manual or analysed grid. Saving is refused while a sync runs.
 - The grid goes into `rekordbox.xml` (`TEMPO`) and the BPM into the file's `TBPM` tag. For MP3s with a gapless
   header (LAME, FFmpeg), the grid is shifted by the encoder delay (about 25 ms), which rekordbox doesn't trim.
 - A grid can't travel inside an audio file, only in `rekordbox.xml`: a folder brought in with *Import Folder*
@@ -568,7 +604,8 @@ then only within the same drive: a file on a USB stick or another drive is copie
 closed, nothing is watched; when you open it again, the Inbox still finds everything.
 
 The only network requests go to SoundCloud (playlists, likes, search, covers) and to the *Buy it* links of the tracks
-you don't have yet and the origin links of tracks that aren't on SoundCloud without a file (to see where they lead).
+you don't have yet and the origin links of tracks that aren't on SoundCloud without a file (to see where they lead);
+a track that has a file never checks its origin link, even when you change it.
 
 ## Command line
 
@@ -650,9 +687,11 @@ tools/keymodel/   export_onnx.py (PyTorch → ONNX) and parity.py (checks Wavhun
 tests/            scripts run on throwaway data (python tests/test_waveform.py, test_segment_whole.py, test_versions.py,
                   test_export_versions.py, test_remixes.py, test_library_versions.py, test_mix_names.py,
                   test_version_settings.py, test_missing_main.py, test_hors_sc.py…; node tests/test_list_rows.js for
-                  the list's rows, the track sheet and Doublons, node tests/test_sheet_versions.js for the sheet's
-                  Versions section, node --test tests/test_grid_model.js for the grid model, node tests/test_grid_ui.mjs
-                  for the grid editor in headless Chrome), PASS/FAIL count, non-zero exit on failure
+                  the list's rows, the track sheet, Doublons, unlinked files/remixes and the link-to-SoundCloud
+                  confirmation, node tests/test_sheet_versions.js for the sheet's Versions section and its
+                  removal/not-version previews, node --test tests/test_grid_model.js for the grid model, node
+                  tests/test_grid_ui.mjs for the grid editor in headless Chrome), PASS/FAIL count, non-zero exit on
+                  failure
 tests/ui/         browser harness for tests/test_grid_ui.mjs: harness.mjs (throwaway folder, server, Chrome),
                   fixtures.mjs and fixtures.py (throwaway fixtures), cdp.mjs (Chrome DevTools client)
 ui/index.html     the page structure and the icon set

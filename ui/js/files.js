@@ -77,6 +77,14 @@ async function renderOrphans(loadDownloads = false) {
 const orphanTopHtml = () => remixesHtml() + orphanFolderHtml();
 /* remixes rangés comme versions (LIB.remixes : la sélection du serveur, la même que l'action) : en tête de la vue,
    seulement s'il y en a. Groupés par son ; « Les sortir des versions… » les renvoie dans la liste ci-dessous. */
+/* Ce qu'un remix perd en sortant des versions (même forme que _unfile_losses du serveur) */
+const remixLostTxt = l => {
+  const bits = [];
+  if (l?.mix) bits.push(`nom de mix saisi « ${l.mix} »`);
+  if (l?.grid) bits.push(`grille calée à la main (${l.grid.bpm} BPM)`);
+  if (l?.key) bits.push(`tonalité corrigée (${fmtKey(l.key)})`);
+  return bits.join(", ");
+};
 function remixesHtml() {
   const list = LIB.remixes || [];
   if (!list.length) return "";
@@ -89,7 +97,8 @@ function remixesHtml() {
       ${rs.map(r => `<div class="dup-file"><span class="dup-role gone" title="Crédit de remix absent du son">${esc(r.credit)}</span>
         <span class="grow dup-name">${esc(fname(r))}</span>
         <button class="btn-icon" data-prev="${esc(r.path)}" aria-label="Écouter ${esc(fname(r))}" title="Écouter">${ic("play")}</button>
-        <button class="btn-icon" data-reveal="${esc(r.path)}" aria-label="Afficher dans l'explorateur" title="Afficher dans l'explorateur">${ic("folder")}</button></div>`).join("")}</section>`).join("")
+        <button class="btn-icon" data-reveal="${esc(r.path)}" aria-label="Afficher dans l'explorateur" title="Afficher dans l'explorateur">${ic("folder")}</button></div>`
+        + (remixLostTxt(r.lost) ? `<p class="dup-note warn">Perdu en sortant des versions : ${esc(fname(r))} — ${esc(remixLostTxt(r.lost))}${r.lost?.copy ? " · sa copie AIFF reste sur le disque" : ""}.</p>` : "")).join("")}</section>`).join("")
     + `<div class="dup-foot"><span class="muted">${list.length} fichier${list.length > 1 ? "s" : ""} de ${groups.size} son${groups.size > 1 ? "s" : ""}</span><span class="grow"></span>
       <button class="btn btn-primary sm" id="remixUnfile">Les sortir des versions…</button></div>`;
 }
@@ -101,17 +110,22 @@ async function unfileRemixes(btn) {
   if (!list.length || REMIX_BUSY) return;
   const lines = list.map(r => `• ${r.path.split(/[\\/]/).pop()}  (rangé sous « ${r.title} »)`);
   const shown = lines.slice(0, 14).join("\n") + (lines.length > 14 ? `\n… et ${lines.length - 14} autre(s)` : "");
+  const lost = list.filter(r => remixLostTxt(r.lost)).map(r => `• ${r.path.split(/[\\/]/).pop()} : ${remixLostTxt(r.lost)}`);
   const n = (one, many) => list.length > 1 ? many : one;  // singulier ou pluriel
-  if (!confirm(`Sortir ${list.length} ${n("remix", "remixes")} des versions :\n\n${shown}\n\nAucun fichier n'est touché : ${n("il passe", "ils passent")} dans Fichiers non liés, et la synchro ne ${n("le", "les")} range plus comme version. ${n("Il sort", "Ils sortent")} de rekordbox.xml jusqu'à ce que tu ${n("le lies à son", "les lies à leur")} propre son.\n\nContinuer ?`)) return;
+  if (!confirm(`Sortir ${list.length} ${n("remix", "remixes")} des versions :\n\n${shown}`
+    + (lost.length ? `\n\n⚠ Réglages perdus avec ces fichiers (à refaire si besoin) :\n${lost.join("\n")}` : "")
+    + `\n\nAucun fichier n'est touché : ${n("il passe", "ils passent")} dans Fichiers non liés, et la synchro ne ${n("le", "les")} range plus comme version. ${n("Il sort", "Ils sortent")} de rekordbox.xml jusqu'à ce que tu ${n("le lies à son", "les lies à leur")} propre son.${lost.length ? " Leurs copies AIFF restent sur le disque." : ""}\n\nContinuer ?`)) return;
   REMIX_BUSY = true;
   btn.disabled = true; btn.textContent = "En cours…";
   await act(async () => {
     const r = await api("/api/unfile-remixes", {preview: false, files: list.map(x => ({id: x.id, path: x.path}))});
-    const warn = r.missing.length || r.changed || r.not_shown;
+    const rl = (r.lost || []).filter(x => remixLostTxt(x)).map(x => `${x.name} (${remixLostTxt(x)})`);
+    const warn = r.missing.length || r.changed || r.not_shown || rl.length;
     toast(`${r.unfiled} remix${r.unfiled > 1 ? "es" : ""} sorti${r.unfiled > 1 ? "s" : ""} des versions : dans Fichiers non liés`
       + (r.missing.length ? ` · introuvable${r.missing.length > 1 ? "s" : ""}, pas touché${r.missing.length > 1 ? "s" : ""} : ${r.missing.join(", ")}` : "")
       + (r.changed ? ` · ${r.changed} pas touché(s) : changé(s) depuis l'affichage` : "")
-      + (r.not_shown ? ` · ${r.not_shown} nouveau(x), pas touché(s) : vérifie la liste` : ""), !!warn);
+      + (r.not_shown ? ` · ${r.not_shown} nouveau(x), pas touché(s) : vérifie la liste` : "")
+      + (rl.length ? ` · réglages perdus : ${rl.join(" · ")}` : ""), !!warn);
   });
   REMIX_BUSY = false;
 }

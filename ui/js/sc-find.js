@@ -125,7 +125,7 @@ async function hscLinkPick(b) {
     ...(p.changes || []).map(x => `• ${x}`),
   ];
   if (p.kept?.length) lines.push("", "Ce qui est gardé :", ...p.kept.map(x => `• ${x}`));
-  lines.push("", "Aucun fichier n'est supprimé. Confirmer cette liaison ?");
+  lines.push("", "Aucun fichier n'est supprimé, mais cette liaison est irréversible : confirmer ?");
   if (!confirm(lines.join("\n"))) { restore(); return; }
   b.textContent = "Liaison…";
   try {

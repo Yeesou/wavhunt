@@ -19,15 +19,17 @@ liste est recalculée : un fichier lié, modifié ou apparu entre-temps n'est pa
 Après suppression, les analyses de ces fichiers sont retirées de keys.json, ainsi que les anciennes entrées mortes
 du dossier (fichier disparu dont le dossier parent existe encore), et leurs réglages repris de rekordbox
 (rekordbox_reprise.json, même règle). Une copie AIFF dont la source disparaît n'est pas
-supprimée : seule la correspondance devenue morte est retirée de library.json. Un nom de mix resté sur un fichier
-supprimé (table version_data, module versions) est purgé ; celui d'un fichier encore lié n'est jamais touché.
+supprimée : seule la correspondance devenue morte est retirée de library.json. La fiche de version restée sur un
+fichier supprimé (table version_data, module versions : nom de mix saisi, grille calée à la main, tonalité corrigée)
+est purgée ; celle d'un fichier encore lié n'est jamais touchée.
 
 Doublons (bouton « Supprimer » de Fichiers non liés) : un fichier de cette liste est un doublon quand un son a un
 fichier principal, présent sur le disque, du même mix (même durée à 2 s près) et au moins aussi bon (sans perte face à
 un MP3/M4A ; sinon débit égal ou meilleur, à 5 % près ; deux sans perte : pas moins de bits ni de fréquence). Le son
 est celui dont le fichier est l'ancien fichier remplacé (replaced_files), sinon celui auquel son nom ressemble le plus
 (score ≥ DUP_SCORE). Jamais proposé : un fichier marqué « Pas un doublon » sur ce son (not_dup), un fichier qui porte
-une grille calée à la main. La suppression d'un doublon recalcule tout au moment d'agir et ne touche qu'un fichier
+une correction à la main (grille ou tonalité de la principale, ou fiche de version d'une autre version : grid, key).
+La suppression d'un doublon recalcule tout au moment d'agir et ne touche qu'un fichier
 confirmé avec le même fichier gardé que dans l'aperçu : si le fichier gardé a disparu, changé de son ou de qualité,
 le doublon reste.
 """
@@ -310,8 +312,8 @@ def duplicate_of(f: dict, lib: dict, cfg: dict, best: tuple, cache: dict | None 
         return None  # le son n'a plus de fichier : ce fichier-là n'est pas un doublon, c'est peut-être le seul
     if n in {norm_path(p) for p in t.get("not_dup") or []}:
         return None  # « Pas un doublon » : même durée, autre mix
-    if any((x.get("grid_manual") or {}).get("file") == n or versions.typed_grid(x, n) or versions.typed_key(x, n)
-           for x in lib["tracks"]):
+    if any((x.get("grid_manual") or {}).get("file") == n or (x.get("key_manual") and versions.is_main(x, n))
+           or versions.typed_grid(x, n) or versions.typed_key(x, n) for x in lib["tracks"]):
         return None  # une grille ou une tonalité corrigée à la main est enregistrée sur ce fichier (version quelconque)
     keep = {"path": main, **media(main, cfg, cache)}
     fd = f.get("duration")

@@ -572,6 +572,11 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
 
     # ── 08 : retirer de ma liste un son hors SoundCloud (aperçu, recalcul, aucun fichier supprimé) ──────────────────
     api.api_track({"id": zid, "notes": "note perdue"})
+    api.api_grid({"id": zid, "bpm": 137, "inizio": 0.1, "battito": 2})
+    api.api_track({"id": zid, "key": "7A"})
+    api.api_version_mix({"id": zid, "path": str(zed_alt), "mix": "Club Mix"})
+    api.api_grid({"id": zid, "path": str(zed_alt), "bpm": 142, "inizio": 0.2, "battito": 3})
+    api.api_track({"id": zid, "path": str(zed_alt), "key": "8B"})
     lib = core.load_lib()
     next(x for x in lib["tracks"] if x["id"] == -2)["twin_ok"] = [zid, -4]
     core.save_lib(lib)
@@ -586,17 +591,29 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
     before = lib_bytes()
     core.LOG.clear()
     preview = hors_sc.api_remove({"id": zid})
-    check("08 : aperçu du retrait : ce qui est perdu (fiche saisie et notes)",
-          (preview.get("preview"), preview.get("name"), preview["lost"]),
-          (True, "Zed & Co - New", {"artist": "Zed & Co", "title": "New", "genre": "Techno", "label": "Label B",
-                                    "year": "2022", "source_url": "https://zed.bandcamp.com/new",
-                                    "notes": "note perdue"}))
+    l = preview.get("lost") or {}
+    check("08 : aperçu du retrait : ce qui est perdu (fiche saisie, notes et réglages de version)",
+          (preview.get("preview"), preview.get("name"),
+           {k: l.get(k) for k in ("artist", "title", "genre", "label", "year", "source_url", "notes", "key")},
+           ((l.get("grid") or {}).get("bpm"), (l.get("grid") or {}).get("inizio"), (l.get("grid") or {}).get("battito")),
+           [(Path(v["path"]).name.lower(), v["name"], v["mix"], (v["grid"] or {}).get("bpm"), v["key"])
+            for v in l.get("versions") or []]),
+          (True, "Zed & Co - New",
+           {"artist": "Zed & Co", "title": "New", "genre": "Techno", "label": "Label B", "year": "2022",
+            "source_url": "https://zed.bandcamp.com/new", "notes": "note perdue", "key": "7A"},
+           (137.0, 0.1, 2),
+           [("zed - old (extended mix).wav", "New (Club Mix)", "Club Mix", 142.0, "8B")]))
     rem = preview["remain"]
     check("08 : aperçu du retrait : ce qui reste (fichiers, cover copiée, copies AIFF)",
           ([(f["name"], f["exists"]) for f in rem["files"]], (rem["cover"]["name"], rem["cover"]["exists"]),
            sorted((c["name"], c["exists"]) for c in rem["copies"])),
           ([("Zed - Old.wav", True), ("Zed - Old (Extended Mix).wav", True)], ("Zed & Co - New (2).png", True),
            [("Zed - Old (Extended Mix).aiff", True), ("Zed - Old.aiff", True)]))
+    check("08 : aperçu du retrait : fichiers, cover et copies restants donnent leur taille réelle",
+          (all(f["size"] == Path(f["path"]).stat().st_size and f["size"] > 0 for f in rem["files"]),
+           rem["cover"]["size"] == cover_now.stat().st_size,
+           all(c["size"] == Path(c["path"]).stat().st_size and c["size"] > 0 for c in rem["copies"])),
+          (True, True, True))
     check("08 : l'aperçu du retrait n'écrit rien (library.json, fichiers, cover, copies, Journal)",
           (lib_bytes() == before, digest(zed_path) == files_before[str(zed_path)],
            digest(zed_alt) == files_before[str(zed_alt)], cover_now.is_file(), all(p.is_file() for p in copies_now),
@@ -699,6 +716,33 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
         httpd.shutdown()
         httpd.server_close()
 
+    # ── 08 bis : modifier un son dont la principale a été prise par un autre son (versions restantes) ───────────────
+    core.write_json(core.CONFIG_PATH, cfg_tags)
+    nb_main = audio(SONS / "Nova - Base.wav", 3)
+    nb_alt = audio(SONS / "Nova - Base (Extended Mix).wav", 5)
+    nbid = hors_sc.api_create({"artist": "Nova", "title": "Base", "cover": "none", "path": str(nb_main),
+                               "mode": "link"})["id"]
+    api.api_link({"id": nbid, "path": str(nb_alt), "alt": True})
+    taker_file = audio(SONS / "Taker - Fichier.wav", 3)
+    tid_take = hors_sc.api_create({"artist": "Taker", "title": "Fichier", "cover": "none",
+                                   "path": str(taker_file), "mode": "link"})["id"]
+    api.api_link({"id": tid_take, "path": str(nb_main)})  # l'autre son prend la principale de Nova
+    before_nb = by_id(nbid)
+    nb_copy = (before_nb.get("mirror") or {}).get(str(nb_alt))
+    check("08 bis préparation : Nova n'a plus de principale, son autre version et sa copie AIFF restent",
+          (before_nb.get("local_path"), before_nb.get("alt_paths"), bool(nb_copy) and Path(nb_copy).is_file()),
+          (None, [str(nb_alt)], True))
+    r = hors_sc.api_update({"id": nbid, "artist": "Nova Deux", "title": "Base Deux"})
+    nb = by_id(nbid)
+    check("08 bis : sans principale, un changement de titre/artiste met à jour le nom de l'autre version",
+          (r.get("ok"), [v["name"] for v in r["track"]["versions"]], nb.get("local_path")),
+          (True, ["Base Deux (Extended Mix)"], None))
+    check("08 bis : sans principale, les tags du fichier restant et de sa copie AIFF sont mis à jour",
+          [(tags.read_tags(nb_alt)["title"], tags.read_tags(nb_alt)["artist"]),
+           (tags.read_tags(nb_copy)["title"], tags.read_tags(nb_copy)["artist"])],
+          [("Base Deux (Extended Mix)", "Nova Deux"), ("Base Deux (Extended Mix)", "Nova Deux")])
+    core.write_json(core.CONFIG_PATH, cfg)
+
     # ── Doublons « même morceau, deux sons » : un son SoundCloud et un son hors SoundCloud ─────────────────────────
     lib = core.load_lib()
     next(t for t in lib["tracks"] if t["id"] == 500)["match"]["method"] = "auto"  # associé par la synchro
@@ -783,6 +827,24 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
               (n["acquire"], n["acquire_url"], n["acquire_note"], n["stores"], n["link_alive"]),
               ("none", None, None, [], None))
         check("09 : les créations et changements de lien n'ont fait aucun appel réseau", NoNetwork.calls, [])
+        links_before = core.LINKS_PATH.read_bytes()
+        GATE_FICHIER = "https://hypeddit.com/fichier/jamais"
+        fichier_lie = audio(SONS / "Fichier - Lien.wav", 3)
+        fid_file = hors_sc.api_create({"artist": "Fichier", "title": "Lien", "source_url": GATE_FICHIER,
+                                       "cover": "none", "path": str(fichier_lie), "mode": "link"})["id"]
+        ff = by_id(fid_file)
+        check("09 : créer un son depuis un fichier avec un lien de gate ne visite pas le réseau et n'écrit pas links.json",
+              (ff.get("local_path"), ff.get("source_url"), ff.get("acquire"), ff.get("link_alive"),
+               GATE_FICHIER in core.read_json(core.LINKS_PATH, {}), core.LINKS_PATH.read_bytes() == links_before,
+               NoNetwork.calls),
+              (str(fichier_lie), GATE_FICHIER, "none", None, False, True, []))
+        hors_sc.api_update({"id": fid_file, "source_url": "https://hypeddit.com/fichier/autre"})
+        ff = by_id(fid_file)
+        check("09 : modifier le lien d'un son avec fichier ne visite pas le réseau et n'écrit pas links.json",
+              (ff.get("source_url"), ff.get("acquire"), ff.get("link_alive"),
+               "https://hypeddit.com/fichier/autre" in core.read_json(core.LINKS_PATH, {}),
+               core.LINKS_PATH.read_bytes() == links_before, NoNetwork.calls),
+              ("https://hypeddit.com/fichier/autre", "none", None, False, True, []))
     finally:
         hors_sc.requests.Session = old_session
 
@@ -901,6 +963,15 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
         605: sc_raw(605, "Helios - Route", 3, genre="Techno", permalink_url="https://soundcloud.com/helios/route"),
         606: sc_raw(606, "Lune - Tardive", 3, genre="Ambient", permalink_url="https://soundcloud.com/lune/tardive"),
     }
+    FakeSC10.TRACKS[607] = sc_raw(607, "Avatar - Piste", 4, genre="Hardstyle",
+                                  user={"username": "Avatar", "avatar_url": "https://i1.sndcdn.com/avatars-607-large.jpg"},
+                                  permalink_url="https://soundcloud.com/avatar/piste")
+    FakeSC10.TRACKS[608] = sc_raw(608, "Avatar - Fusion", 4, genre="Hardstyle",
+                                  user={"username": "Avatar", "avatar_url": "https://i1.sndcdn.com/avatars-608-large.jpg"},
+                                  permalink_url="https://soundcloud.com/avatar/fusion")
+    FakeSC10.TRACKS[609] = sc_raw(609, "Cache - Tardif", 4, genre="Hardstyle",
+                                  purchase_url="https://hypeddit.com/stale/free",
+                                  permalink_url="https://soundcloud.com/cache/tardif")
     FakeSC10.RESOLVE = {
         "https://soundcloud.com/vega/horizonte": FakeSC10.TRACKS[602],
         "https://soundcloud.com/x/profil": {"kind": "user", "id": 7},
@@ -1009,6 +1080,46 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
               (True, "absent", str(vega), vcov, True, None, True, "https://soundcloud.com/vega/horizonte",
                "Vega - Horizonte"))
 
+        # avatar de l'uploader seul (pas de artwork SoundCloud) : la cover copiée du hors-sc n'est ni abandonnée ni perdue
+        av_main = audio(SONS / "Avatar - Piste.wav", 4)
+        av_id = hors_sc.api_create({"artist": "Avatar", "title": "Piste", "cover": "image", "image": str(image),
+                                    "source_url": "https://avatar.bandcamp.com/piste", "path": str(av_main),
+                                    "mode": "link"})["id"]
+        av_cov = by_id(av_id)["cover_path"]
+        pv = hors_sc.api_link_sc({"id": av_id, "sc_id": 607})
+        check("10 : avatar de l'uploader seul : l'aperçu ne dit pas que la cover copiée est abandonnée",
+              (pv.get("case"), pv.get("cover_path"), [x for x in pv.get("changes", []) if "cover" in x]),
+              ("absent", av_cov, []))
+        check("10 : avatar seul : aucun changement de cover annoncé, la cover copiée reste gardée",
+              any("cover" in x for x in pv.get("kept", [])), True)
+        r = hors_sc.api_link_sc({"id": av_id, "sc_id": 607, "preview": False})
+        t607 = by_id(607)
+        check("10 : avatar seul n'est pas un artwork SoundCloud : la cover copiée est gardée",
+              (r.get("ok"), t607.get("cover_path"), Path(av_cov).is_file(), bool(t607.get("artwork_url"))),
+              (True, av_cov, True, True))
+        lib = core.load_lib()
+        lib["tracks"].append({"id": 608, "name": "Avatar - Fusion", "artist": "Avatar", "title": "Fusion",
+                              "url": "https://soundcloud.com/x/608", "playlists": ["hardstyle"], "duration": 4.0,
+                              "acquire": "none", "first_seen": "2026-12-01T00:00:00", "local_path": None,
+                              "alt_paths": [], "alt_rejected": [], "manual": False, "removed": False, "notes": ""})
+        core.save_lib(lib)
+        av2_main = audio(SONS / "Avatar - Fusion.wav", 4)
+        av2_id = hors_sc.api_create({"artist": "Avatar", "title": "Fusion", "cover": "image", "image": str(image),
+                                     "source_url": "https://avatar.bandcamp.com/fusion", "path": str(av2_main),
+                                     "mode": "link"})["id"]
+        av2_cov = by_id(av2_id)["cover_path"]
+        pv = hors_sc.api_link_sc({"id": av2_id, "sc_id": 608})
+        check("10 : fusion avec avatar seul : l'aperçu annonce la cover copiée reprise (pas l'artwork SoundCloud)",
+              (pv.get("case"), pv.get("cover_path"),
+               any("reprise du son hors SoundCloud" in x for x in pv.get("changes", [])),
+               any("artwork SoundCloud" in x for x in pv.get("changes", []))),
+              ("merge", av2_cov, True, False))
+        r = hors_sc.api_link_sc({"id": av2_id, "sc_id": 608, "preview": False})
+        t608 = by_id(608)
+        check("10 : fusion avec avatar seul : la cover copiée du hors-sc est reprise, le fichier aussi",
+              (r.get("ok"), r.get("case"), t608.get("cover_path"), t608.get("local_path"), Path(av2_cov).is_file()),
+              (True, "merge", av2_cov, str(av2_main), True))
+
         # ── 10b : fusion dans un son SoundCloud déjà présent, sans fichier ───────────────────────────
         FakeSoundCloud.RAWS = [raw(500, "Zeta - Horizon", 5), raw(603, "Veteran - Fusion", 5)]
         sync.SoundCloud = FakeSC10
@@ -1098,6 +1209,9 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
         api.api_track({"id": cid, "key": "7A"})
         api.api_grid({"id": cid, "path": str(c_alt), "bpm": 125, "inizio": 0, "battito": 4})
         api.api_track({"id": cid, "key": "11B", "path": str(c_alt)})
+        api.api_version_mix({"id": cid, "path": str(c_cited), "mix": "Radio Edit"})
+        api.api_grid({"id": cid, "path": str(c_cited), "bpm": 126, "inizio": 0.1, "battito": 1})
+        api.api_track({"id": cid, "key": "10A", "path": str(c_cited)})
         ccov = by_id(cid)["cover_path"]
         lib = core.load_lib()
         t500 = next(x for x in lib["tracks"] if x["id"] == 500)
@@ -1135,6 +1249,10 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
                vc_alt.get("key"), (vc_alt.get("grid") or {}).get("bpm"),
                core.norm_path(str(c_main)) in vd, core.norm_path(str(c_alt)) in vd),
               ("7A", 150, core.norm_path(str(c_main)), "11B", 125, True, True))
+        v_cited = vd.get(core.norm_path(str(c_cited))) or {}
+        check("10 : fusion avec fichier : la fiche de version d'un fichier déjà cité par la cible suit (nom de mix, grille, tonalité)",
+              (v_cited.get("mix"), (v_cited.get("grid") or {}).get("bpm"), v_cited.get("key")),
+              ("Radio Edit", 126, "10A"))
         groups = [g for g in api.api_dedupe_versions({})["groups"] if g["track_id"] == 500]
         check("10 : après fusion avec fichier, le même mix (même durée) dans un autre fichier est proposé par l'écran Doublons",
               [(Path(g["keep"]["path"]).name, [Path(x["path"]).name for x in g["gone"]]) for g in groups],
@@ -1167,6 +1285,54 @@ try:  # dès la préparation : le dossier jetable est effacé même si elle éch
         check("10 : après les refus, library.json, links.json et le Journal n'ont pas bougé",
               (lib_bytes() == lib_b, core.LINKS_PATH.read_bytes() == links_b, len(core.LOG) == log_n),
               (True, True, True))
+
+        # ── 10d-bis : cache des liens écrit seulement après succès ; analyse sous le verrou depuis le cache ────────
+        fid_cache = hors_sc.api_create({"artist": "Cache", "title": "Essai", "cover": "none"})["id"]
+        links_b, lib_b = core.LINKS_PATH.read_bytes(), lib_bytes()
+        ECHEC_URL = "https://hypeddit.com/cache/echec"
+        old_session = hors_sc.requests.Session
+        hors_sc.requests.Session = LinkSession  # aucun réseau réel : la session de secours du faux SoundCloud
+        try:
+            LinkSession.calls.clear()
+            msg = refused(hors_sc.api_update, {"id": fid_cache, "source_url": ECHEC_URL, "cover": "mystère"})
+            check("10 : modification qui échoue après analyse du lien : refus, links.json et library.json inchangés, "
+                  "aucune entrée au cache",
+                  (msg, LinkSession.calls.count(ECHEC_URL) >= 1, ECHEC_URL in core.read_json(core.LINKS_PATH, {}),
+                   core.LINKS_PATH.read_bytes() == links_b, lib_bytes() == lib_b),
+                  ("Cover : celle du fichier, une image ou aucune", True, False, True, True))
+            REUSSI_URL = "https://hypeddit.com/cache/reussi"
+            r = hors_sc.api_update({"id": fid_cache, "source_url": REUSSI_URL})
+            check("10 : modification réussie : le statut du lien est analysé puis links.json est écrit",
+                  (r.get("ok"), by_id(fid_cache).get("acquire"), REUSSI_URL in core.read_json(core.LINKS_PATH, {})),
+                  (True, "free_gate", True))
+        finally:
+            hors_sc.requests.Session = old_session
+        hors_sc.api_remove({"id": fid_cache, "preview": False})
+
+        STALE_URL = FakeSC10.TRACKS[609]["purchase_url"]
+        check("10 : recalcul sous le verrou sans analyse en cache pour une gate : refus clair",
+              refused(hors_sc._frozen_link_info({}, None), STALE_URL), "Le lien a changé entre-temps : rouvre la liaison")
+        sid_stale = hors_sc.api_create({"artist": "Cache", "title": "Tardif", "cover": "none"})["id"]
+        links_stale, lib_stale = core.LINKS_PATH.read_bytes(), lib_bytes()
+        orig_inspect = hors_sc.inspect_link
+
+        def inspect_drop(u, cache, session):
+            out = orig_inspect(u, cache, session)
+            cache.pop(u, None)  # simule un lien changé entre l'analyse hors verrou et l'action
+            return out
+
+        hors_sc.inspect_link = inspect_drop
+        try:
+            LinkSession.calls.clear()
+            stale_msg = refused(hors_sc.api_link_sc, {"id": sid_stale, "sc_id": 609, "preview": False})
+        finally:
+            hors_sc.inspect_link = orig_inspect
+        check("10 : liaison dont le lien change entre l'analyse et l'action : refus clair, links.json et library.json "
+              "inchangés",
+              (stale_msg, LinkSession.calls.count(STALE_URL) >= 1, core.LINKS_PATH.read_bytes() == links_stale,
+               lib_bytes() == lib_stale),
+              ("Le lien a changé entre-temps : rouvre la liaison", True, True, True))
+        hors_sc.api_remove({"id": sid_stale, "preview": False})
 
         # ── 10e : la synchro suivante traite les sons liés comme des sons SoundCloud ────────────────
         FakeSC10.TRACKS[601] = {**FakeSC10.TRACKS[601], "genre": "Uplifting Trance"}

@@ -54,7 +54,7 @@ function hscFiche(t) {
       <button class="btn btn-primary sm" type="submit" id="dSave">Enregistrer la fiche</button></div>
   </form>
   <div class="btns" style="margin-top:14px"><button class="btn sm" type="button" data-hsc-link="${t.id}">${ic("link", "sm")}Lier à SoundCloud…</button><button class="btn sm" type="button" data-hsc-remove="${t.id}">${ic("x", "sm")}Retirer de ma liste</button></div>
-  <p class="set-note">La fiche est saisie à la main : la synchro ne la modifie jamais. « Retirer de ma liste » demande confirmation : la fiche saisie est perdue, les fichiers restent dans ton dossier de sons et la cover copiée est conservée.</p>`;
+  <p class="set-note">La fiche est saisie à la main : la synchro ne la modifie jamais. « Retirer de ma liste » demande confirmation : la fiche saisie et les réglages des versions (noms de mix, grilles, tonalités corrigées) sont perdus ; les fichiers restent dans ton dossier de sons et la cover copiée est conservée.</p>`;
 }
 async function saveHsc(t, form) {
   const val = id => ($("#" + id)?.value || "").trim();
@@ -78,11 +78,26 @@ async function removeHorsSc(t) {
   const l = p.lost || {};
   const lost = [["Artiste", l.artist], ["Titre", l.title], ["Genre", l.genre], ["Label", l.label], ["Année", l.year],
     ["Lien d'origine", l.source_url], ["Notes", l.notes]].filter(([, v]) => v).map(([k, v]) => `• ${k} : ${v}`).join("\n");
-  const files = p.remain.files.map(f => `• ${f.name}${f.exists ? "" : " (introuvable sur le disque)"}`).join("\n");
-  const cover = p.remain.cover ? `\nSa cover copiée reste dans le dossier des covers (${p.remain.cover.name}).` : "";
-  const copies = p.remain.copies?.length ? "\nSes copies du dossier AIFF restent aussi sur le disque." : "";
-  if (!confirm(`Retirer « ${p.name} » de ta liste ?\n\nLa fiche saisie est perdue :\n${lost || "• (vide)"}\n\n`
-    + `Aucun fichier n'est supprimé : ils restent dans ton dossier de sons et repassent dans « Fichiers non liés » :\n${files || "• aucun fichier lié"}${cover}${copies}`
+  const vd = [];
+  if (l.grid) vd.push(`• Grille calée à la main de la principale : ${l.grid.bpm} BPM`);
+  if (l.key) vd.push(`• Tonalité corrigée de la principale : ${fmtKey(l.key)}`);
+  for (const v of l.versions || []) {
+    const bits = [];
+    if (v.mix) bits.push(`nom de mix saisi « ${v.mix} »`);
+    if (v.grid) bits.push(`grille calée à la main ${v.grid.bpm} BPM`);
+    if (v.key) bits.push(`tonalité corrigée ${fmtKey(v.key)}`);
+    if (bits.length) vd.push(`• ${v.name} : ${bits.join(", ")}`);
+  }
+  const size = f => f.size ? ` (${fmtSize(f.size)})` : "";
+  const files = p.remain.files.map(f => `• ${f.name}${f.exists ? size(f) : " (introuvable sur le disque)"}`).join("\n");
+  const cover = p.remain.cover ? `\nSa cover copiée reste dans le dossier des covers (${p.remain.cover.name}${size(p.remain.cover)}).` : "";
+  const copies = p.remain.copies?.length
+    ? "\nSes copies du dossier AIFF restent aussi sur le disque :\n"
+      + p.remain.copies.map(c => `• ${c.name}${c.exists ? size(c) : " (introuvable sur le disque)"}`).join("\n")
+    : "";
+  if (!confirm(`Retirer « ${p.name} » de ta liste ?\n\nLa fiche saisie est perdue :\n${lost || "• (vide)"}`
+    + (vd.length ? `\n\nRéglages des versions perdus :\n${vd.join("\n")}` : "")
+    + `\n\nAucun fichier n'est supprimé : ils restent dans ton dossier de sons et repassent dans « Fichiers non liés » :\n${files || "• aucun fichier lié"}${cover}${copies}`
     + `\n\nC'est définitif : pour le retrouver dans ta liste, il faudra recréer le son ou lier le fichier.`)) return;
   closeDrawer();
   await act(() => api("/api/hors-sc-remove", {id: t.id, preview: false}),
@@ -226,18 +241,22 @@ async function saveMix(id, path, mix) {
   if (nv && PLAYING?.id === id && PLAYING.path === path) $("#plTitle").textContent = nv.name;  // le lecteur suit
 }
 /* « Ce n'est pas une version… » : l'aperçu du serveur (il ne touche à rien et dit ce qui sera perdu : nom de mix saisi,
-   lien avec la copie AIFF), une confirmation qui le montre, puis l'action, que le serveur recalcule */
+   grille calée à la main, tonalité corrigée, lien avec la copie AIFF), une confirmation qui le montre, puis l'action,
+   que le serveur recalcule */
 async function notVersion(id, path) {
   let p;
   try { p = await api("/api/not-version", {id, path}); } catch (e) { return toast(e.message, true); }
   const lost = [p.mix && `• le nom de mix saisi « ${p.mix} » ;`,
+                p.grid && `• la grille calée à la main (${p.grid.bpm} BPM, premier temps à ${Math.round((p.grid.inizio || 0) * 1000)} ms) ;`,
+                p.key && `• la tonalité corrigée (${fmtKey(p.key)}) ;`,
                 p.copy && `• le lien avec sa copie du dossier AIFF (${p.copy.split(/[\\/]/).pop()}) : la copie reste dans le dossier AIFF.`].filter(Boolean);
+  const redo = [p.mix && "retaper son nom de mix", p.grid && "recaler sa grille", p.key && "refaire sa tonalité"].filter(Boolean);
   if (!confirm(`« ${p.name} » n'est pas une version de « ${p.title} » ?\n\nUn remix, ou l'edit d'un autre DJ, est un autre son. `
     + `Ce fichier sort des versions de ce son et retourne dans Fichiers non liés, d'où tu peux l'importer comme un son à part. `
     + `Le fichier n'est ni déplacé ni supprimé, et la synchro ne le rattachera plus à ce son.\n\n`
     + (lost.length ? `Perdu :\n${lost.join("\n")}\n\n` : "")
     + `C'est définitif : pour en refaire une version de ce son, il faudra lier ce fichier de nouveau`
-    + (p.mix ? " et retaper son nom de mix." : "."))) return;
+    + (redo.length ? ` et ${redo.join(", ")}.` : "."))) return;
   await act(() => api("/api/not-version", {id, path, preview: false}), "Sorti des versions : le fichier est dans Fichiers non liés");
 }
 
